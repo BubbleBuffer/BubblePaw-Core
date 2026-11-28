@@ -19,6 +19,9 @@ models = [{ id = "deepseek-v4.1-flash", reasoning_replay = "all" }]
 [roles]
 summary = { models = ["main"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
 chapter = { models = ["summary"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
+# Compaction's episode decisions need a decider; without one the run ends at
+# the second compaction. Same model as the agent, so the comparison stays fair.
+decider = { models = ["llm/main"], reasoning_effort = "low" }
 
 [context]
 strategy = "lcm"
