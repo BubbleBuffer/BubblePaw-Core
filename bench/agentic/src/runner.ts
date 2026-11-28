@@ -116,6 +116,7 @@ export async function runSingleExecution(params: {
       timeoutMs: effectiveTimeout,
       maxRounds,
       contextWindow,
+      tools: task.meta.tools,
       artifactDir,
     });
 
@@ -169,6 +170,7 @@ export async function runSingleExecution(params: {
       context_window: contextWindow ?? null,
       compactions: agentRes.compactions ?? null,
       peak_request_input_tokens: agentRes.peakRequestInputTokens ?? null,
+      tools: task.meta.tools ?? null,
     };
   } finally {
     await rm(tempRoot, { recursive: true, force: true });

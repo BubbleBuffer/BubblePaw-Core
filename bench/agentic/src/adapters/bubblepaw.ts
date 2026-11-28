@@ -178,7 +178,6 @@ async function queryUsageExport(
 ): Promise<{
   requests: number;
   peakInputTokens: number;
-  summaryRows: number;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
@@ -233,7 +232,6 @@ async function queryUsageExport(
 
   let requests = 0;
   let peakInputTokens = 0;
-  let summaryRows = 0;
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
@@ -255,9 +253,6 @@ async function queryUsageExport(
     }
     requests += 1;
     peakInputTokens = Math.max(peakInputTokens, row.input_tokens ?? 0);
-    if (row.kind === "summary_fork") {
-      summaryRows += 1;
-    }
     inputTokens += row.input_tokens ?? 0;
     outputTokens += row.output_tokens ?? 0;
     cachedTokens += row.cache_read_tokens ?? 0;
@@ -279,7 +274,6 @@ async function queryUsageExport(
   return {
     requests,
     peakInputTokens,
-    summaryRows,
     inputTokens,
     outputTokens,
     cachedTokens,
@@ -325,6 +319,16 @@ export function bubblepawRunArgs(
       `context.window_tokens=${req.contextWindow}`,
       "--set",
       `context.compact_threshold_tokens=${req.contextWindow}`,
+    );
+  }
+  if (req.tools && req.tools.length > 0) {
+    // Restrict the main chat to the named tools through a [toolsets.<name>] entry (docs/config.md,
+    // "Toolsets"): a call to any other tool, exec included, fails with "not in the toolset".
+    args.push(
+      "--set",
+      `toolsets.bench_tools.tools=${JSON.stringify(req.tools)}`,
+      "--set",
+      "agent.toolset=bench_tools",
     );
   }
   args.push("run", "--prompt-file", req.promptFile);
@@ -557,11 +561,9 @@ export class BubblePawAdapter implements AgentAdapter {
       timedOut,
       unexplainedCacheMisses: traceSummary.unexplainedCacheMisses,
       repeatedToolCalls: traceSummary.repeatedToolCalls,
-      // Summaries without any applied event means the stream did not carry them: unknown, not 0.
-      compactions:
-        state.compactionsApplied === 0 && (usageExport?.summaryRows ?? 0) > 0
-          ? null
-          : state.compactionsApplied,
+      // Applied compactions only: an episode written under size pressure that was never applied to
+      // the serving view is not one, so a run without any reports 0, not unknown.
+      compactions: state.compactionsApplied,
       peakRequestInputTokens: usageExport ? usageExport.peakInputTokens : null,
     };
   }

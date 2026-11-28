@@ -46,6 +46,8 @@ export interface RunRecord {
   compactions: number | null;
   /** Largest single request prompt (input incl. cache) of the run. */
   peak_request_input_tokens: number | null;
+  /** Additive: the tool allowlist the run was restricted to (task.json `tools`), or null. */
+  tools: string[] | null;
 }
 
 export interface TaskMeta {
@@ -56,6 +58,8 @@ export interface TaskMeta {
   timeout_ms?: number;
   /** Round limit for BubblePaw when --max-rounds is not given. */
   max_rounds?: number;
+  /** Tools the agent may use, by BubblePaw's names (read, write, edit, search, exec); absent: all. */
+  tools?: string[];
   /** Only runs when named with --task; left out of the default set. */
   opt_in?: boolean;
   /** Script (relative to the task dir) run as `bun <script> <workspace>` after the seed is copied. */
@@ -96,6 +100,8 @@ export interface AgentRunRequest {
   maxRounds?: number;
   /** Context window in tokens the agent must be limited to (through its own configuration). */
   contextWindow?: number;
+  /** Tool allowlist from the task; an adapter restricts the agent to it through its own configuration. */
+  tools?: string[];
   artifactDir?: string;
 }
 

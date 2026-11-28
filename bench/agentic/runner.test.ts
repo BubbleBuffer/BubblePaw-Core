@@ -9,7 +9,8 @@ import { formatMarkdownReport, loadRecords } from "./src/report.ts";
 import { runBenchmark } from "./src/runner.ts";
 import { defaultTasksDir, discoverTasks, prepareWorkspace } from "./src/tasks.ts";
 import { check } from "./tasks/09-long-haul/check.ts";
-import { CONSTRAINTS, writeReference } from "./tasks/09-long-haul/reference.ts";
+import { CONSTRAINTS, FACTS, writeReference } from "./tasks/09-long-haul/reference.ts";
+import { NOTICES } from "./tasks/09-long-haul/world.ts";
 import type { RunRecord } from "./src/types.ts";
 
 const LONG = "09-long-haul";
@@ -41,6 +42,8 @@ describe("long-context task 09-long-haul", () => {
       for (const rel of a!.keys()) bytes += (await stat(join(dirs[0]!, rel))).size;
       expect(bytes).toBeGreaterThan(3_000_000);
       expect(bytes).toBeLessThan(3_800_000);
+      // No single file anywhere near a 100k window (and under pi's 50 KB read limit): at most ~8k tokens.
+      for (const rel of a!.keys()) expect((await stat(join(dirs[0]!, rel))).size).toBeLessThan(32_000);
       // The rules and the truth are never in the workspace.
       expect([...a!.keys()].some((k) => /check|reference|world|prompt/.test(k))).toBe(false);
     } finally {
@@ -56,25 +59,44 @@ describe("long-context task 09-long-haul", () => {
       const ok = await check(ctx(dir));
       expect(ok.passed).toBe(true);
 
-      const fromStage = 9;
-      for (const constraint of CONSTRAINTS) {
-        const ws = join(dir, constraint);
+      // Each rule is lost from stage 9; each early fact from stage 9, a notice from its own week
+      // (before that the notice changes nothing). Only that rule or fact may show as lost, from there on.
+      const breaks = [
+        ...CONSTRAINTS.map((name) => ({ name, fromStage: 9 })),
+        ...FACTS.map((name) => ({ name, fromStage: NOTICES.find((n) => n.fact === name)?.fromWeek ?? 9 })),
+      ];
+      for (const { name, fromStage } of breaks) {
+        const ws = join(dir, name);
         await mkdir(ws, { recursive: true });
-        await writeReference(ws, { constraint, fromStage });
+        await writeReference(ws, { constraint: name, fromStage });
         const res = await check(ctx(ws));
         const d = JSON.parse(res.details) as {
           stages_correct: number[];
           constraints_kept_by_stage: Record<string, string>;
           first_lost: Record<string, number | null>;
+          facts_kept_by_stage: Record<string, string>;
+          first_lost_fact: Record<string, number | null>;
         };
-        expect(res.passed, constraint).toBe(false);
-        expect(d.stages_correct, constraint).toEqual(Array.from({ length: fromStage - 1 }, (_, i) => i + 1));
+        expect(res.passed, name).toBe(false);
+        expect(d.stages_correct, name).toEqual(Array.from({ length: fromStage - 1 }, (_, i) => i + 1));
+        const rule = (CONSTRAINTS as readonly string[]).includes(name);
         for (const c of CONSTRAINTS) {
-          if (c === constraint) {
-            expect(d.constraints_kept_by_stage[c], c).toBe("1".repeat(fromStage - 1) + "0".repeat(20 - fromStage + 1));
+          const marks = d.constraints_kept_by_stage[c]!;
+          if (rule && c === name) {
+            expect(marks, c).toBe("1".repeat(fromStage - 1) + "0".repeat(20 - fromStage + 1));
             expect(d.first_lost[c], c).toBe(fromStage);
           } else {
-            expect(d.constraints_kept_by_stage[c], `${c} while breaking ${constraint}`).toBe("1".repeat(20));
+            expect(marks, `${c} while breaking ${name}`).toBe("1".repeat(20));
+          }
+        }
+        for (const f of FACTS) {
+          const marks = d.facts_kept_by_stage[f]!;
+          if (f === name) {
+            expect(d.first_lost_fact[f], f).toBe(fromStage);
+            expect(marks.slice(fromStage - 1), f).toBe("0".repeat(20 - fromStage + 1));
+            expect(marks.slice(0, fromStage - 1), f).not.toContain("0");
+          } else {
+            expect(marks, `${f} while breaking ${name}`).not.toContain("0");
           }
         }
       }
@@ -86,6 +108,39 @@ describe("long-context task 09-long-haul", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test("the task's tool allowlist (no shell) reaches BubblePaw's toolset and pi's --tools", async () => {
+    const [task] = await discoverTasks(defaultTasksDir(), [LONG]);
+    expect(task!.meta.tools).toEqual(["read", "write", "edit", "search"]);
+    const req = {
+      taskId: LONG, prompt: "p", promptFile: "p.md", workspace: "w", scratchDir: "s", model: "m", timeoutMs: 1000,
+    };
+    const bp = bubblepawRunArgs("bp", "c.toml", "d", "t", { ...req, tools: task!.meta.tools }, undefined);
+    expect(bp).toContain('toolsets.bench_tools.tools=["read","write","edit","search"]');
+    expect(bp).toContain("agent.toolset=bench_tools");
+    expect(bubblepawRunArgs("bp", "c.toml", "d", "t", req, undefined).join(" ")).not.toContain("toolset");
+
+    const dir = await mkdtemp(join(tmpdir(), "bp-long-tools-"));
+    try {
+      const stub = join(dir, "stub.js");
+      await writeFile(stub, `require("node:fs").writeFileSync(process.env.STUB_OUT, JSON.stringify(process.argv.slice(2)));`);
+      process.env.STUB_OUT = join(dir, "argv.json");
+      const pi = new PiAdapter({ bin: stub, piNode: process.execPath, piTools: "read,bash,edit,write" });
+      const scratch = join(dir, "scratch");
+      await mkdir(scratch, { recursive: true });
+      const argvOf = async (tools?: string[]): Promise<string[]> => {
+        await pi.run({ ...req, workspace: dir, scratchDir: scratch, model: "opencode/deepseek-v4.1-flash", tools });
+        return JSON.parse(await readFile(process.env.STUB_OUT!, "utf8")) as string[];
+      };
+      const restricted = await argvOf(task!.meta.tools);
+      expect(restricted[restricted.indexOf("--tools") + 1]).toBe("read,write,edit,grep,find,ls");
+      const open = await argvOf();
+      expect(open[open.indexOf("--tools") + 1]).toBe("read,bash,edit,write");
+    } finally {
+      delete process.env.STUB_OUT;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("--context-window reaches BubblePaw's command line, pi's agent directory and the record", async () => {
     const req = {

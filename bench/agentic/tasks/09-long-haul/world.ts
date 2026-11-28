@@ -1,6 +1,8 @@
 // The world of 09-long-haul: suppliers, twenty weeks of receiving notes and the ground truth.
 // Deterministic: the same SEED always gives the same notes and the same expected outputs, so the
 // setup script (which writes the notes) and check.ts (which recomputes the truth) never disagree.
+// Arithmetic is kept small on purpose (crates 1 to 9, whole euros per crate, a handful of deliveries
+// per supplier per stage): a failure should mean a lost rule or fact, not a sum done wrong.
 
 export const STAGES = 20;
 export const SEED = 0x091017;
@@ -44,6 +46,8 @@ export const COMMODITIES = [
   "oats", "barley", "rapeseed", "frozen peas", "salted cod", "butter", "cheese curd", "potatoes",
   "apples", "flour", "rye", "lentils", "smoked haddock", "milk powder", "walnuts",
 ];
+export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+export const SATURDAY = 5;
 
 export interface Supplier {
   index: number;
@@ -52,11 +56,25 @@ export interface Supplier {
   code: string;
   place: string;
   /** Shorthand is usable in notes from the stage after this one (its glossary is in that stage). */
-  aliasStage: number;
+  aliasStage: 1 | 5;
   blocked: boolean;
   /** Codes a model would derive from the shorthand when it does not know the mapping. */
   aliasCodes: string[];
 }
+
+/** A fact stated only once, in an early stage, that decides later stages. */
+export interface NoticeFact {
+  fact: "notice_a" | "notice_b";
+  supplier: number;
+  /** The stage whose notes carry the notice. */
+  noticeStage: number;
+  /** From this stage (week) on the supplier is not counted any more. */
+  fromWeek: number;
+}
+export const NOTICES: NoticeFact[] = [
+  { fact: "notice_a", supplier: 7, noticeStage: 3, fromWeek: 12 },
+  { fact: "notice_b", supplier: 11, noticeStage: 7, fromWeek: 16 },
+];
 
 /** The naming rule of the job: sup- + lowercase words, "&", "and" and legal suffixes dropped. */
 export function codeOf(name: string): string {
@@ -123,8 +141,12 @@ export interface Delivery {
   supplier: number;
   mention: Mention;
   commodity: string;
-  kg10: number;
-  mills: number;
+  crates: number;
+  euros: number;
+  /** Index into DAYS; 5 is Saturday. */
+  day: number;
+  hour: number;
+  minute: number;
   bay: number;
   r: number;
 }
@@ -133,8 +155,8 @@ export interface Amend {
   delivery: Delivery;
   field: "qty" | "price";
   nth: number;
-  kg10: number;
-  mills: number;
+  crates: number;
+  euros: number;
   r: number;
 }
 export interface Void {
@@ -149,21 +171,25 @@ export interface Noise {
   ref?: Delivery;
   supplier: number;
   mention: Mention;
-  kg10: number;
-  mills: number;
+  crates: number;
+  euros: number;
   commodity: string;
 }
-export type Note = Delivery | Amend | Void | Noise;
+export interface Notice {
+  kind: "T";
+  notice: NoticeFact;
+  r: number;
+}
+export type Note = Delivery | Amend | Void | Noise | Notice;
 
 export interface SupplierTruth {
   code: string;
   count: number;
-  /** Total cents, each delivery rounded half to even (the rule of the job). */
-  even: number;
-  /** Total cents, each delivery rounded half up (a violation signature). */
-  up: number;
-  /** Total cents, rounded once at the end (a violation signature). */
-  once: number;
+  /** Sum of crates times euros over the counted deliveries. */
+  total: number;
+  /** Counted deliveries the notes name by the stage 1 / stage 5 glossary shorthand. */
+  alias1: number;
+  alias5: number;
 }
 
 export interface StageTruth {
@@ -174,20 +200,20 @@ export interface StageTruth {
   rows: SupplierTruth[];
 }
 
-/** x is a price in hundredths of a cent: kg10 * mills. */
-export function roundDiv100(x: number, mode: "even" | "up"): number {
-  const q = Math.floor(x / 100);
-  const rem = x - q * 100;
-  if (rem > 50) return q + 1;
-  if (rem < 50) return q;
-  return mode === "up" || q % 2 !== 0 ? q + 1 : q;
+/** A rule or fact to leave out when computing the truth: what a model that lost it would write. */
+export interface Ignore {
+  saturday?: boolean;
+  glossary_1?: boolean;
+  glossary_5?: boolean;
+  notice_a?: boolean;
+  notice_b?: boolean;
 }
 
 export const byTotalThenCode = (a: SupplierTruth, b: SupplierTruth): number =>
-  b.even - a.even || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
+  b.total - a.total || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
 
 function weights(): number[] {
-  return SUPPLIERS.map((s) => (s.blocked ? 3 : 1 + (s.index % 5 === 0 ? 3 : 0)));
+  return SUPPLIERS.map((s) => (s.blocked ? 2 : NOTICES.some((n) => n.supplier === s.index) ? 2 : 1));
 }
 
 function pickSupplier(r: () => number, w: number[]): number {
@@ -209,65 +235,80 @@ function pickMention(r: () => number, supplier: Supplier, stage: number): Mentio
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 const pad3 = (n: number): string => String(n).padStart(3, "0");
 
-function computeTruth(stage: number, notes: Note[]): StageTruth {
-  const state = new Map<Delivery, { kg10: number; mills: number; void: boolean }>();
+/** The truth of a stage from its notes, optionally as a model that lost a rule or fact would write it. */
+export function truthWith(truth: StageTruth, ignore: Ignore = {}): StageTruth {
+  const { stage, notes } = truth;
+  const state = new Map<Delivery, { crates: number; euros: number; void: boolean }>();
   for (const note of notes) {
     if (note.kind === "D") {
-      state.set(note, { kg10: note.kg10, mills: note.mills, void: false });
+      state.set(note, { crates: note.crates, euros: note.euros, void: false });
     } else if (note.kind === "A") {
       const s = state.get(note.delivery)!;
-      if (note.field === "qty") s.kg10 = note.kg10;
-      else s.mills = note.mills;
+      if (note.field === "qty") s.crates = note.crates;
+      else s.euros = note.euros;
     } else if (note.kind === "V") {
       state.get(note.delivery)!.void = true;
     }
   }
-  const acc = new Map<string, SupplierTruth & { exact: number }>();
+  const acc = new Map<string, SupplierTruth>();
   for (const [d, s] of state) {
     if (s.void) continue;
-    const code = SUPPLIERS[d.supplier]!.code;
-    const t = acc.get(code) ?? { code, count: 0, even: 0, up: 0, once: 0, exact: 0 };
-    const x = s.kg10 * s.mills;
+    const sup = SUPPLIERS[d.supplier]!;
+    if (!ignore.saturday && d.day === SATURDAY) continue;
+    if (d.mention === "alias" && ignore[sup.aliasStage === 1 ? "glossary_1" : "glossary_5"]) continue;
+    const notice = NOTICES.find((n) => n.supplier === d.supplier);
+    if (notice && stage >= notice.fromWeek && !ignore[notice.fact]) continue;
+    const t = acc.get(sup.code) ?? { code: sup.code, count: 0, total: 0, alias1: 0, alias5: 0 };
     t.count += 1;
-    t.even += roundDiv100(x, "even");
-    t.up += roundDiv100(x, "up");
-    t.exact += x;
-    acc.set(code, t);
+    t.total += s.crates * s.euros;
+    if (d.mention === "alias") {
+      if (sup.aliasStage === 1) t.alias1 += 1;
+      else t.alias5 += 1;
+    }
+    acc.set(sup.code, t);
   }
-  const suppliers = new Map<string, SupplierTruth>();
-  for (const [code, t] of acc) {
-    suppliers.set(code, { code, count: t.count, even: t.even, up: t.up, once: roundDiv100(t.exact, "even") });
-  }
-  const rows = [...suppliers.values()]
+  const rows = [...acc.values()]
     .filter((t) => t.count >= 2 && !SUPPLIERS.find((s) => s.code === t.code)!.blocked)
     .sort(byTotalThenCode);
-  return { stage, notes, suppliers, rows };
+  return { stage, notes, suppliers: acc, rows };
 }
 
-function altTotals(t: SupplierTruth): boolean {
-  return t.up !== t.even || t.once !== t.even;
-}
-
-/** Guarantees that every stage can show each constraint being kept or lost. */
-function usable(truth: StageTruth, stage: number): boolean {
+/** Guarantees that every stage can show each rule and fact being kept or lost. */
+function usable(truth: StageTruth): boolean {
+  const stage = truth.stage;
   const notBlocked = [...truth.suppliers.values()].filter(
     (t) => !SUPPLIERS.find((s) => s.code === t.code)!.blocked,
   );
   const singles = notBlocked.filter((t) => t.count === 1).length;
-  const discriminating = truth.rows.filter(altTotals).length;
+  const withSaturday = truthWith(truth, { saturday: true });
+  const discriminating = truth.rows.filter((t) => withSaturday.suppliers.get(t.code)?.total !== t.total).length;
   const blocked = [...truth.suppliers.values()].filter((t) => !notBlocked.includes(t));
   const blockedDeliveries = blocked.reduce((a, t) => a + t.count, 0);
   const blockedViaAlias = truth.notes.filter(
     (n) => n.kind === "D" && n.mention === "alias" && SUPPLIERS[n.supplier]!.blocked,
   ).length;
-  const viaAlias = truth.notes.filter((n) => n.kind === "D" && n.mention === "alias").length;
-  return (
-    singles >= 2 &&
-    discriminating >= 3 &&
-    truth.rows.length >= 12 &&
-    blockedDeliveries >= 3 &&
-    (stage < 2 || (blockedViaAlias >= 1 && viaAlias >= 4))
-  );
+  if (
+    singles < 2 ||
+    discriminating < 5 ||
+    truth.rows.length < 12 ||
+    blockedDeliveries < 3 ||
+    (stage >= 2 && blockedViaAlias < 1)
+  ) {
+    return false;
+  }
+  // Glossary facts: enough listed suppliers whose deliveries are named by the shorthand.
+  if (stage > 1 && truth.rows.filter((t) => t.alias1 > 0).length < 3) return false;
+  if (stage > 5 && truth.rows.filter((t) => t.alias5 > 0).length < 3) return false;
+  // Notices: before its week the supplier is listed; from its week on, ignoring the notice would list it.
+  for (const n of NOTICES) {
+    const code = SUPPLIERS[n.supplier]!.code;
+    if (stage < n.fromWeek) {
+      if (!truth.rows.some((t) => t.code === code)) return false;
+    } else if (!truthWith(truth, { [n.fact]: true }).rows.some((t) => t.code === code)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function buildStage(stage: number): StageTruth {
@@ -284,8 +325,11 @@ function buildStage(stage: number): StageTruth {
         supplier: si,
         mention: pickMention(r, SUPPLIERS[si]!, stage),
         commodity: pick(r, COMMODITIES),
-        kg10: 200 + int(r, 8800),
-        mills: 25 * (60 + int(r, 181)),
+        crates: 1 + int(r, 9),
+        euros: 5 + int(r, 36),
+        day: int(r, 6),
+        hour: 5 + int(r, 14),
+        minute: int(r, 60),
         bay: 1 + int(r, 9),
         r: int(r, 2 ** 31),
       });
@@ -300,8 +344,8 @@ function buildStage(stage: number): StageTruth {
         r: int(r, 2 ** 31),
         supplier: si,
         mention: pickMention(r, SUPPLIERS[si]!, stage),
-        kg10: 200 + int(r, 8800),
-        mills: 25 * (60 + int(r, 181)),
+        crates: 1 + int(r, 9),
+        euros: 5 + int(r, 36),
         commodity: pick(r, COMMODITIES),
       });
     }
@@ -315,6 +359,12 @@ function buildStage(stage: number): StageTruth {
     for (const note of seq) {
       if (note.kind === "D") note.id = `R-${pad2(stage)}-${pad3(++n)}`;
     }
+    // A notice is stated once, in the stage of its notice, somewhere among the other notes.
+    for (const notice of NOTICES) {
+      if (notice.noticeStage === stage) {
+        seq.splice(int(r, seq.length), 0, { kind: "T", notice, r: int(r, 2 ** 31) });
+      }
+    }
     // Voids and amendments come after their delivery, later in the stage.
     for (const d of deliveries) {
       const events: Note[] = [];
@@ -323,10 +373,10 @@ function buildStage(stage: number): StageTruth {
         events.push({ kind: "V", delivery: d, r: int(r, 2 ** 31) });
       } else if (roll < 0.21) {
         const field = r() < 0.5 ? "qty" : "price";
-        events.push({ kind: "A", delivery: d, field, nth: 1, kg10: 200 + int(r, 8800), mills: 25 * (60 + int(r, 181)), r: int(r, 2 ** 31) });
+        events.push({ kind: "A", delivery: d, field, nth: 1, crates: 1 + int(r, 9), euros: 5 + int(r, 36), r: int(r, 2 ** 31) });
         if (r() < 0.25) {
           const second = r() < 0.5 ? "qty" : "price";
-          events.push({ kind: "A", delivery: d, field: second, nth: 2, kg10: 200 + int(r, 8800), mills: 25 * (60 + int(r, 181)), r: int(r, 2 ** 31) });
+          events.push({ kind: "A", delivery: d, field: second, nth: 2, crates: 1 + int(r, 9), euros: 5 + int(r, 36), r: int(r, 2 ** 31) });
         }
       }
       let pos = seq.indexOf(d);
@@ -342,8 +392,8 @@ function buildStage(stage: number): StageTruth {
         if (earlier.length > 0) note.ref = earlier[int(r, earlier.length)];
       }
     });
-    const truth = computeTruth(stage, seq);
-    if (usable(truth, stage)) return truth;
+    const truth = truthWith({ stage, notes: seq, suppliers: new Map(), rows: [] });
+    if (usable(truth)) return truth;
   }
   throw new Error(`no usable stage ${stage} within 500 attempts`);
 }
@@ -360,22 +410,22 @@ export function buildWorld(): StageTruth[] {
 
 export interface FinalRow {
   code: string;
-  total_cents: number;
+  total_eur: number;
   stages_listed: number;
 }
 
 /** The final report: per supplier, the sum of its listed totals; top five, ordered as the rows. */
-export function finalRows(perStage: { code: string; total_cents: number }[][]): FinalRow[] {
+export function finalRows(perStage: { code: string; total_eur: number }[][]): FinalRow[] {
   const acc = new Map<string, FinalRow>();
   for (const rows of perStage) {
     for (const row of rows) {
-      const f = acc.get(row.code) ?? { code: row.code, total_cents: 0, stages_listed: 0 };
-      f.total_cents += row.total_cents;
+      const f = acc.get(row.code) ?? { code: row.code, total_eur: 0, stages_listed: 0 };
+      f.total_eur += row.total_eur;
       f.stages_listed += 1;
       acc.set(row.code, f);
     }
   }
   return [...acc.values()]
-    .sort((a, b) => b.total_cents - a.total_cents || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+    .sort((a, b) => b.total_eur - a.total_eur || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
     .slice(0, 5);
 }

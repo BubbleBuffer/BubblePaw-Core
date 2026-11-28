@@ -144,6 +144,19 @@ function resolvePiProviderAndModel(
   };
 }
 
+const PI_TOOL_FOR: Record<string, string[]> = {
+  read: ["read"],
+  write: ["write"],
+  edit: ["edit"],
+  search: ["grep", "find", "ls"],
+  exec: ["bash"],
+};
+
+/** pi's --tools value for a task allowlist (BubblePaw's tool names): no bash unless "exec" is listed. */
+export function piToolsFor(allow: string[]): string {
+  return [...new Set(allow.flatMap((name) => PI_TOOL_FOR[name] ?? []))].join(",");
+}
+
 /**
  * The files of a per-run pi agent directory (PI_CODING_AGENT_DIR) that give the model a context
  * window of `tokens`: models.json overrides the built-in model's window, settings.json keeps
@@ -206,7 +219,8 @@ export class PiAdapter implements AgentAdapter {
 
   async run(req: AgentRunRequest): Promise<AgentRunResult> {
     const { provider, modelId } = resolvePiProviderAndModel(req.model, this.config);
-    const tools = this.config.piTools ?? "read,bash,edit,write,grep,find,ls";
+    // A task's allowlist wins over --pi-tools: it is part of what the task measures.
+    const tools = req.tools ? piToolsFor(req.tools) : (this.config.piTools ?? "read,bash,edit,write,grep,find,ls");
     // Thinking level matches bubblepaw.toml (reasoning_effort = "low"); pi's own default is "medium".
     const thinking = this.config.piThinking ?? "low";
     const args = this.command([

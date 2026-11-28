@@ -62,15 +62,15 @@ bun run bench/agentic/report.ts .run/bubblepaw-run.jsonl \
 | `06-constraint-fix` | `constraint-respect` | 5-8 | Fix banker's rounding & caps while leaving frozen config/tests untouched and no extra files |
 | `07-edit-precision-trap` | `harness-trap` | 8-14 | Fix AST compiler bugs amid repeated `switch` blocks and noisy test stdout |
 | `08-multi-step-migration` | `long-horizon` | 14-22 | Multi-file queue upgrade: priority lanes, DAG deps/`CycleError`, retries, dead/blocked cascade, CLI |
-| `09-long-haul` | `long-context` | 300-800 | **Opt-in.** Twenty generated stages of receiving notes (about 1M tokens of history); six rules given only in the prompt must hold in every stage file. Scores recall across compaction per stage and per constraint |
+| `09-long-haul` | `long-context` | 300-800 | **Opt-in, no shell.** Twenty generated stages of receiving notes (about 1M tokens of reading, file tools only); six rules given only in the prompt and four facts stated once in early notes must hold in the later stage files. Scores recall across compaction per stage, per rule and per fact |
 
 ### Long-context task `09-long-haul` (opt-in)
 
 It runs only when named with `--task 09-long-haul` (a run without `--task` keeps the 8 tasks; `--list` marks it).
 `task.json` sets `"opt_in": true`, a `"setup"` hook (the runner runs `bun <setup> <workspace>` after copying the seed,
-and the generated material does not count in `files_changed`), `timeout_ms` 5400000 and `max_rounds` 1500
-(`--timeout-ms` and `--max-rounds` override them). The notes are
-generated from a fixed seed; the rules are only in the prompt. Details, the token estimate and how the check scores:
+and the generated material does not count in `files_changed`), `timeout_ms` 14400000 (4 h) and `max_rounds` 1200
+(`--timeout-ms` and `--max-rounds` override them), and `"tools": ["read", "write", "edit", "search"]`: both agents run without a shell
+(see "Tool allowlist" below). The notes are generated from a fixed seed; the rules are only in the prompt. Details, the token estimate and how the check scores:
 [tasks/09-long-haul/README.md](tasks/09-long-haul/README.md).
 
 Planned comparison runs (same model; needs `OPENCODE_API_KEY`; one at a time, each about an hour):
@@ -104,7 +104,7 @@ bun run bench/agentic/run.ts --agent pi --pi-node <node.exe> --pi-bin <.../pi-co
 Each line in the output JSONL contains:
 - Identity & outcome: `schema`, `timestamp`, `task`, `task_category`, `agent`, `agent_version`, `model`, `rep`, `passed`, `check_details`
 - Timing & usage: `wall_ms`, `first_text_ms`, `requests`, `input_tokens`, `output_tokens`, `cached_tokens`, `cache_creation_tokens`, `reasoning_tokens`, `cost_usd`, `cost_source`
-- Context (additive, still v1; null when not applicable or not observable): `context_window` (the `--context-window` of the run), `compactions` (count, from each agent's own events), `peak_request_input_tokens` (largest single request prompt, cache included). `report.ts` prints a "Context Window And Compactions" table when any record has them
+- Context (additive, still v1; null when not applicable or not observable): `context_window` (the `--context-window` of the run), `compactions` (count, from each agent's own events; 0 when none happened), `peak_request_input_tokens` (largest single request prompt, cache included), `tools` (the task's tool allowlist, or null). `report.ts` prints a "Context Window And Compactions" table when any record has them
 - Execution & harness diagnostics: `tool_calls`, `tool_errors`, `exit_code`, `error`, `timed_out`, `files_changed`, `cache_hit_ratio`, `unexplained_cache_misses`, `repeated_tool_calls`, `answer_chars`
 
 ## Comparing the two agents
@@ -120,9 +120,16 @@ Each line in the output JSONL contains:
 
 `--context-window W` is applied only through each agent's configuration; neither agent is patched.
 
-- **BubblePaw:** `--set context.window_tokens=W --set context.compact_threshold_tokens=W` on the command line (on top of `bench/agentic/bubblepaw.toml`). BubblePaw compacts at the smaller of the cap and `W` minus `context.lcm.output_reserve_tokens` (16000), so the threshold is about `W` - 16k. `compactions` counts `context_compaction` events of kind `applied` in the `--json` event stream. It is null when summary requests exist but no event was seen. `peak_request_input_tokens` is the largest `input_tokens` of a `usage export` row (summary requests included).
+- **BubblePaw:** `--set context.window_tokens=W --set context.compact_threshold_tokens=W` on the command line (on top of `bench/agentic/bubblepaw.toml`). BubblePaw compacts at the smaller of the cap and `W` minus `context.lcm.output_reserve_tokens` (16000), so the threshold is about `W` - 16k. `compactions` counts `context_compaction` events of kind `applied` in the `--json` event stream (0 when there are none: an `episode_written` event alone, a summary written without being applied, is not a compaction). `peak_request_input_tokens` is the largest `input_tokens` of a `usage export` row (summary requests included).
 - **pi:** a per-run agent directory `<scratch>/pi-agent`, passed as `PI_CODING_AGENT_DIR` (the user's own `~/.pi/agent` is untouched; the API key comes from `OPENCODE_API_KEY`). Its `models.json` overrides the built-in model: `providers.opencode-go.modelOverrides["deepseek-v4.1-flash"].contextWindow = W`; its `settings.json` keeps `compaction.enabled` on. pi compacts when context exceeds `W` - `compaction.reserveTokens` (16384 by default). `compactions` counts `compaction_end` events with a result; the summary request's usage (when pi reports it) is added to the totals and to `requests`. `peak_request_input_tokens` is the largest assistant message prompt (input + cache read + cache write).
 - Without the option nothing changes: BubblePaw keeps `bubblepaw.toml`'s window and pi its own agent directory.
+
+## Tool allowlist per agent
+
+A task may set `"tools": [...]` in `task.json` (BubblePaw's tool names: `read`, `write`, `edit`, `search`, `exec`); absent means every tool. The record carries it as `tools`. `09-long-haul` lists the four file tools, so neither agent has a shell. Applied only through each agent's own configuration:
+
+- **BubblePaw:** `--set 'toolsets.bench_tools.tools=["read","write","edit","search"]' --set agent.toolset=bench_tools` (a `[toolsets.<name>]` entry and `agent.toolset`, see [config](../../docs/config.md)). The main chat then sees only those tools, and a call to another one, `exec` and the process tools included, fails with "not in the bench_tools toolset".
+- **pi:** `--tools read,write,edit,grep,find,ls` (`search` maps to pi's `grep`, `find` and `ls`; `exec` would map to `bash`). The task's list wins over `--pi-tools`.
 
 ## Adding a Task
 

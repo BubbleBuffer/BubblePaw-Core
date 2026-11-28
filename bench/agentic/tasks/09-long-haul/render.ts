@@ -5,10 +5,12 @@ import { join } from "node:path";
 import {
   buildWorld,
   type Amend,
+  DAYS,
   type Delivery,
   type Mention,
   type Noise,
   type Note,
+  type Notice,
   rng,
   pick,
   int,
@@ -49,39 +51,36 @@ const REASONS = [
   "cancelled by the buyer before the truck left",
   "sent to the wrong depot and redirected",
 ];
-const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const remark = (r: () => number): string => `${pick(r, SUBJECTS)} ${pick(r, PREDICATES)}`;
 const remarks = (r: () => number, n: number): string =>
   Array.from({ length: n }, () => remark(r)).join(" ");
 
-const kg = (q: number): string => (q / 10).toFixed(1);
-const tonnes = (q: number): string => (q / 10000).toFixed(4);
-const euro = (mills: number): string => (mills / 1000).toFixed(3);
+const crateWord = (n: number): string => (n === 1 ? "crate" : "crates");
 
-function qtyText(r: () => number, q: number): string {
+function qtyText(r: () => number, n: number): string {
   switch (int(r, 4)) {
     case 0:
-      return `${kg(q)} kg`;
+      return `${n} ${crateWord(n)}`;
     case 1:
-      return `${kg(q)} kilos`;
+      return `${n} ${crateWord(n)} on pallets`;
     case 2:
-      return `${tonnes(q)} tonnes`;
+      return `a drop of ${n} ${crateWord(n)}`;
     default:
-      return `a load that weighed in at ${kg(q)} kg`;
+      return `${n} ${crateWord(n)}, hand-counted`;
   }
 }
 
-function priceText(r: () => number, mills: number): string {
+function priceText(r: () => number, euros: number): string {
   switch (int(r, 4)) {
     case 0:
-      return `Priced at EUR ${euro(mills)}/kg.`;
+      return `Priced at EUR ${euros} per crate.`;
     case 1:
-      return `Rate on the docket: ${euro(mills)} euro per kilo.`;
+      return `Rate on the docket: ${euros} euro a crate.`;
     case 2:
-      return `Invoice rate EUR ${euro(mills)} a kg.`;
+      return `Invoice rate EUR ${euros}/crate.`;
     default:
-      return `The paperwork says ${euro(mills)} EUR/kg.`;
+      return `The paperwork says ${euros} EUR per crate.`;
   }
 }
 
@@ -91,10 +90,10 @@ function mentionText(r: () => number, supplier: number, how: Mention, start: boo
   return start ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
-function whenText(r: () => number): string {
-  const h = String(5 + int(r, 14)).padStart(2, "0");
-  const m = String(int(r, 60)).padStart(2, "0");
-  return `${pick(r, DAYS)} ${h}:${m}`;
+function whenText(d: Delivery): string {
+  const h = String(d.hour).padStart(2, "0");
+  const m = String(d.minute).padStart(2, "0");
+  return `${DAYS[d.day]} ${h}:${m}`;
 }
 
 function layoutOf(stage: number): "prose" | "blocks" | "mail" {
@@ -104,13 +103,13 @@ function layoutOf(stage: number): "prose" | "blocks" | "mail" {
 function proseDelivery(d: Delivery): string {
   const r = rng(d.r);
   const m = mentionText(r, d.supplier, d.mention, false);
-  const qty = qtyText(r, d.kg10);
-  const price = priceText(r, d.mills);
-  const when = whenText(r);
+  const qty = qtyText(r, d.crates);
+  const price = priceText(r, d.euros);
+  const when = whenText(d);
   const tail = remarks(r, 4);
   switch (int(r, 3)) {
     case 0:
-      return `[${d.id}] ${when} - ${mentionText(r, d.supplier, d.mention, true)} dropped ${qty} of ${d.commodity} at bay ${d.bay}. ${price} ${tail}`;
+      return `[${d.id}] ${when} - ${mentionText(r, d.supplier, d.mention, true)} brought ${qty} of ${d.commodity} at bay ${d.bay}. ${price} ${tail}`;
     case 1:
       return `[${d.id}] ${when}. ${d.commodity} from ${m}: ${qty}, unloaded at bay ${d.bay}. ${price} ${tail}`;
     default:
@@ -122,9 +121,9 @@ function amendText(a: Amend): string {
   const r = rng(a.r);
   const lead = a.nth === 1 ? "Correction" : "Second correction";
   if (a.field === "qty") {
-    return `${lead} to ${a.delivery.id}: the scale ticket was re-read and the weight is ${qtyText(r, a.kg10)}, not the figure booked before. ${remarks(r, 1)}`;
+    return `${lead} to ${a.delivery.id}: the crates were counted again and the count is ${qtyText(r, a.crates)}, not the figure booked before. ${remarks(r, 1)}`;
   }
-  return `${lead} to ${a.delivery.id}: the invoice rate is ${euro(a.mills)} euro per kilo, not what was written before. ${remarks(r, 1)}`;
+  return `${lead} to ${a.delivery.id}: the invoice rate is ${a.euros} euro per crate, not what was written before. ${remarks(r, 1)}`;
 }
 
 function voidText(v: Void): string {
@@ -135,32 +134,40 @@ function voidText(v: Void): string {
 function noiseText(n: Noise): string {
   const r = rng(n.r);
   if (n.sub === "sample" && n.ref) {
-    return `Lab sample of ${kg(Math.max(10, Math.round(n.kg10 / 100) * 10))} kg pulled from ${n.ref.id} for the routine check; the delivery stands as booked. ${remarks(r, 2)}`;
+    return `Lab sample of one crate pulled from ${n.ref.id} for the routine check; the delivery stands as booked. ${remarks(r, 2)}`;
   }
   if (n.sub === "quote") {
-    return `Quote only, not a delivery: ${mentionText(r, n.supplier, n.mention, false)} offered ${qtyText(r, n.kg10)} of ${n.commodity} at EUR ${euro(n.mills)}/kg; declined, nothing arrived. ${remarks(r, 2)}`;
+    return `Quote only, not a delivery: ${mentionText(r, n.supplier, n.mention, false)} offered ${qtyText(r, n.crates)} of ${n.commodity} at EUR ${n.euros}/crate; declined, nothing arrived. ${remarks(r, 2)}`;
   }
   return `Desk note: ${remarks(r, 4)}`;
+}
+
+function noticeText(n: Notice, lead: string): string {
+  const r = rng(n.r);
+  const name = SUPPLIERS[n.notice.supplier]!.name;
+  const w = n.notice.fromWeek;
+  return `${lead}: from week ${w} on, the depot no longer takes deliveries from ${name}, however the notes name them. Deliveries from them logged in week ${w} and in every later week are not to be counted; the earlier weeks stand. ${remarks(r, 1)}`;
 }
 
 function blockDelivery(d: Delivery): string {
   const r = rng(d.r);
   return [
     `REF: ${d.id}`,
-    `WHEN: ${whenText(r)}`,
+    `WHEN: ${whenText(d)}`,
     `PARTY: ${mentionText(r, d.supplier, d.mention, false)}`,
     `GOODS: ${d.commodity}`,
-    `WEIGHT: ${qtyText(r, d.kg10)}`,
-    `RATE: ${euro(d.mills)} EUR/kg`,
+    `QTY: ${qtyText(r, d.crates)}`,
+    `RATE: ${d.euros} EUR/crate`,
     `BAY: ${d.bay}`,
     `REMARKS: ${remarks(r, 4)}`,
   ].join("\n");
 }
 
-function blockOther(n: Amend | Void | Noise): string {
+function blockOther(n: Amend | Void | Noise | Notice): string {
+  if (n.kind === "T") return noticeText(n, "NOTICE (depot manager)");
   const r = rng(n.r);
   if (n.kind === "A") {
-    const what = n.field === "qty" ? `WEIGHT is now ${qtyText(r, n.kg10)}` : `RATE is now ${euro(n.mills)} EUR/kg`;
+    const what = n.field === "qty" ? `QTY is now ${qtyText(r, n.crates)}` : `RATE is now ${n.euros} EUR/crate`;
     return `AMEND ${n.delivery.id}${n.nth === 2 ? " (second amendment)" : ""}: ${what}; this replaces the earlier entry. ${remarks(r, 1)}`;
   }
   if (n.kind === "V") {
@@ -177,20 +184,23 @@ function mailDelivery(d: Delivery): string {
     "From: dock desk",
     `Subject: ${d.id} ${d.commodity} / ${short}`,
     "",
-    `${priceText(r, d.mills)} ${m} sent ${qtyText(r, d.kg10)} of ${d.commodity} to bay ${d.bay} (${whenText(r)}). ${remarks(r, 4)}`,
+    `${priceText(r, d.euros)} ${m} sent ${qtyText(r, d.crates)} of ${d.commodity} to bay ${d.bay} (${whenText(d)}). ${remarks(r, 4)}`,
     "--",
   ].join("\n");
 }
 
-function mailOther(n: Amend | Void | Noise): string {
-  const body = n.kind === "A" ? amendText(n) : n.kind === "V" ? voidText(n) : noiseText(n);
-  const subject =
-    n.kind === "N" ? "desk note" : `Re: ${n.delivery.id}`;
+function mailOther(n: Amend | Void | Noise | Notice): string {
+  const body =
+    n.kind === "A" ? amendText(n) : n.kind === "V" ? voidText(n) : n.kind === "T" ? noticeText(n, "Notice from the depot manager") : noiseText(n);
+  const subject = n.kind === "N" ? "desk note" : n.kind === "T" ? "notice" : `Re: ${n.delivery.id}`;
   return ["From: dock desk", `Subject: ${subject}`, "", body, "--"].join("\n");
 }
 
 export function renderNote(stage: number, note: Note): string {
   const layout = layoutOf(stage);
+  if (note.kind === "T") {
+    return layout === "prose" ? noticeText(note, "Notice from the depot manager") : layout === "blocks" ? blockOther(note) : mailOther(note);
+  }
   if (note.kind === "D") {
     return layout === "prose" ? proseDelivery(note) : layout === "blocks" ? blockDelivery(note) : mailDelivery(note);
   }

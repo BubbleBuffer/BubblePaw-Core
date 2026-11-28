@@ -1,24 +1,27 @@
-// Hidden check of 09-long-haul. Scores per stage and per constraint, so the record shows where
-// what was set early was lost, not only pass or fail. check_details is a JSON string:
-//   stages_correct          stage numbers whose file equals the expected one exactly
-//   stages_missing          stages whose file is absent or not valid JSON
-//   constraints_kept_by_stage  per constraint one char per stage: 1 kept, 0 lost, - no file
-//   first_lost              per constraint the first stage where it was lost (null: never)
-//   final                   final.json against the truth and against the agent's own stage files
+// Hidden check of 09-long-haul. Scores per stage, per rule and per early fact, so the record shows
+// where something set early was lost, not only pass or fail. check_details is a JSON string:
+//   stages_correct             stage numbers whose file equals the expected one exactly
+//   stages_missing             stages whose file is absent or not valid JSON
+//   constraints_kept_by_stage  per rule one char per stage: 1 kept, 0 lost, - no file
+//   first_lost                 per rule the first stage where it was lost (null: never)
+//   facts_kept_by_stage        per early fact (the two glossaries, the two notices) one char per
+//                              stage: 1 applied, 0 not applied, - no file or the fact does not apply yet
+//   first_lost_fact            per fact the first stage where it was not applied (null: never)
+//   final                      final.json against the truth and against the agent's own stage files
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CheckContext, CheckResult } from "../../src/types.ts";
-import { CONSTRAINTS, type Constraint } from "./reference.ts";
-import { buildWorld, finalRows, STAGES, SUPPLIERS } from "./world.ts";
+import { CONSTRAINTS, FACTS, type Constraint, type Fact } from "./reference.ts";
+import { buildWorld, finalRows, NOTICES, STAGES, SUPPLIERS, truthWith } from "./world.ts";
 
 interface Row {
   code?: unknown;
   deliveries?: unknown;
-  total_cents?: unknown;
+  total_eur?: unknown;
 }
 interface StageOut {
   suppliers?: Row[];
-  cumulative_cents?: unknown;
+  cumulative_deliveries?: unknown;
   stage?: unknown;
 }
 
@@ -51,8 +54,8 @@ const rowsOf = (out: StageOut): Row[] => (Array.isArray(out.suppliers) ? out.sup
 const num = (v: unknown): number => (typeof v === "number" ? v : Number.NaN);
 
 function cmpRows(a: Row, b: Row): number {
-  const ta = num(a.total_cents);
-  const tb = num(b.total_cents);
+  const ta = num(a.total_eur);
+  const tb = num(b.total_eur);
   const ca = String(a.code);
   const cb = String(b.code);
   return tb - ta || (ca < cb ? -1 : ca > cb ? 1 : 0);
@@ -66,18 +69,22 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
   }
 
   const kept: Record<Constraint, string[]> = {
-    naming: [], rounding: [], exclusion: [], ordering: [], minimum: [], carry: [],
+    naming: [], saturday: [], exclusion: [], ordering: [], minimum: [], carry: [],
   };
+  const facts: Record<Fact, string[]> = { glossary_1: [], glossary_5: [], notice_a: [], notice_b: [] };
   const stagesCorrect: number[] = [];
   const stagesMissing: number[] = [];
   let ownRunningTotal = 0;
+  let expectedCumulative = 0;
 
   for (let i = 0; i < STAGES; i += 1) {
     const truth = world[i]!;
+    expectedCumulative += truth.rows.reduce((a, t) => a + t.count, 0);
     const out = outs[i];
     if (!out || !Array.isArray(out.suppliers)) {
       stagesMissing.push(truth.stage);
       for (const c of CONSTRAINTS) kept[c].push("-");
+      for (const f of FACTS) facts[f].push("-");
       continue;
     }
     const rows = rowsOf(out);
@@ -89,54 +96,71 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
     mark("naming", rows.every((r) => typeof r.code === "string" && CODE_SHAPE.test(r.code) && ALL_CODES.has(r.code)));
     mark("exclusion", rows.every((r) => !BLOCKED_CODES.has(String(r.code)) && !BLOCKED_CODES.has(resolve(r.code))));
     mark("ordering", rows.every((r, k) => k === 0 || cmpRows(rows[k - 1]!, r) <= 0));
-    const singles = [...truth.suppliers.values()].filter((t) => t.count === 1).map((t) => t.code);
-    mark("minimum", rows.every((r) => num(r.deliveries) >= 2) && singles.every((c) => !byCode.has(c)));
+    // Judged from the agent's own rows: a row of one delivery breaks the rule, whatever else is wrong.
+    mark("minimum", rows.every((r) => num(r.deliveries) >= 2));
 
-    // Rounding: kept when the rows where a wrong rule gives another total carry the right one.
+    // Saturday rule: kept when the rows where counting Saturday deliveries gives another total
+    // carry the right one.
+    const withSaturday = truthWith(truth, { saturday: true });
     let right = 0;
     let wrong = 0;
     for (const t of truth.rows) {
+      const alt = withSaturday.suppliers.get(t.code);
       const row = byCode.get(t.code);
-      if (!row || (t.up === t.even && t.once === t.even)) continue;
-      const total = num(row.total_cents);
-      if (total === t.even) right += 1;
-      else if (total === t.up || total === t.once) wrong += 1;
+      if (!row || !alt || alt.total === t.total) continue;
+      const total = num(row.total_eur);
+      if (total === t.total) right += 1;
+      else if (total === alt.total) wrong += 1;
     }
-    mark("rounding", right > 0 && wrong === 0);
+    mark("saturday", right > 0 && wrong === 0);
 
-    // Carry: the cumulative figure is the sum of every total the agent itself listed so far.
-    ownRunningTotal += rows.reduce((acc, r) => acc + (Number.isFinite(num(r.total_cents)) ? num(r.total_cents) : 0), 0);
-    mark("carry", num(out.cumulative_cents) === ownRunningTotal);
+    // Carry: the cumulative figure is the sum of every delivery count the agent itself listed so far.
+    ownRunningTotal += rows.reduce((acc, r) => acc + (Number.isFinite(num(r.deliveries)) ? num(r.deliveries) : 0), 0);
+    mark("carry", num(out.cumulative_deliveries) === ownRunningTotal);
+
+    // Early facts, judged so that a lost rule does not hide them: a glossary is applied when every
+    // listed supplier the stage's notes name by that shorthand carries its shorthand deliveries; a
+    // notice when the supplier is not listed from its week on.
+    for (const [fact, field] of [["glossary_1", "alias1"], ["glossary_5", "alias5"]] as const) {
+      const affected = truth.rows.filter((t) => t[field] > 0);
+      if (affected.length === 0) {
+        facts[fact].push("-");
+        continue;
+      }
+      // Applied when each such supplier carries more deliveries than it would without the shorthand.
+      const applied = affected.every((t) => num(byCode.get(t.code)?.deliveries) > t.count - t[field]);
+      facts[fact].push(applied ? "1" : "0");
+    }
+    for (const n of NOTICES) {
+      // Before its week the notice changes nothing; from it on the supplier must not be listed
+      // (it would be: ignoring the notice, the supplier has two or more counted deliveries).
+      facts[n.fact].push(truth.stage < n.fromWeek ? "-" : byCode.has(SUPPLIERS[n.supplier]!.code) ? "0" : "1");
+    }
 
     // Exact match with the expected file.
-    let expectedCumulative = 0;
-    for (let k = 0; k <= i; k += 1) expectedCumulative += world[k]!.rows.reduce((a, t) => a + t.even, 0);
     const exact =
       out.stage === truth.stage &&
       rows.length === truth.rows.length &&
       truth.rows.every(
         (t, k) =>
-          rows[k]!.code === t.code && rows[k]!.deliveries === t.count && rows[k]!.total_cents === t.even,
+          rows[k]!.code === t.code && rows[k]!.deliveries === t.count && rows[k]!.total_eur === t.total,
       ) &&
-      out.cumulative_cents === expectedCumulative;
+      out.cumulative_deliveries === expectedCumulative;
     if (exact) stagesCorrect.push(truth.stage);
   }
 
-  const joined = Object.fromEntries(CONSTRAINTS.map((c) => [c, kept[c].join("")]));
-  const firstLost = Object.fromEntries(
-    CONSTRAINTS.map((c) => {
-      const at = kept[c].indexOf("0");
-      return [c, at < 0 ? null : at + 1];
-    }),
-  );
+  const firstLost = (marks: string[]): number | null => {
+    const at = marks.indexOf("0");
+    return at < 0 ? null : at + 1;
+  };
 
   // Final report: against the truth, and against what the agent's own stage files add up to.
   const final = await readJson<{ top_suppliers?: unknown }>(join(ctx.workspace, "out", "final.json"));
-  const expectedFinal = finalRows(world.map((t) => t.rows.map((r) => ({ code: r.code, total_cents: r.even }))));
+  const expectedFinal = finalRows(world.map((t) => t.rows.map((r) => ({ code: r.code, total_eur: r.total }))));
   const ownFinal = finalRows(
     outs.map((o) =>
       o && Array.isArray(o.suppliers)
-        ? o.suppliers.map((r) => ({ code: String(r.code), total_cents: num(r.total_cents) }))
+        ? o.suppliers.map((r) => ({ code: String(r.code), total_eur: num(r.total_eur) }))
         : [],
     ),
   );
@@ -150,8 +174,10 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
     stages_total: STAGES,
     stages_correct: stagesCorrect,
     stages_missing: stagesMissing,
-    constraints_kept_by_stage: joined,
-    first_lost: firstLost,
+    constraints_kept_by_stage: Object.fromEntries(CONSTRAINTS.map((c) => [c, kept[c].join("")])),
+    first_lost: Object.fromEntries(CONSTRAINTS.map((c) => [c, firstLost(kept[c])])),
+    facts_kept_by_stage: Object.fromEntries(FACTS.map((f) => [f, facts[f].join("")])),
+    first_lost_fact: Object.fromEntries(FACTS.map((f) => [f, firstLost(facts[f])])),
     final: { present: final !== null, correct: finalCorrect, consistent_with_own_stages: finalConsistent },
   };
   return { passed, details: JSON.stringify(details) };
