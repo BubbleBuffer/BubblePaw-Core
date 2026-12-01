@@ -1,7 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { BOX, SECRET_ENV, type AgentProc, type ContainerBox } from "../container.ts";
 import { estimateCostUsd } from "../pricing.ts";
-import type { AdapterConfig, AgentAdapter, AgentRunRequest, AgentRunResult } from "../types.ts";
+import type {
+  AdapterConfig,
+  AgentAdapter,
+  AgentRunRequest,
+  AgentRunResult,
+  RunPlace,
+} from "../types.ts";
 
 interface PiUsageShape {
   input?: number;
@@ -25,6 +32,10 @@ interface PiContentBlock {
   arguments?: unknown;
 }
 
+interface PiCompactionResult {
+  usage?: PiUsageShape;
+}
+
 interface PiMessage {
   role?: string;
   content?: PiContentBlock[] | string;
@@ -42,6 +53,8 @@ interface PiEvent {
   };
   message?: PiMessage;
   messages?: PiMessage[];
+  result?: PiCompactionResult;
+  aborted?: boolean;
   toolName?: string;
   args?: unknown;
   isError?: boolean;
@@ -138,11 +151,47 @@ function resolvePiProviderAndModel(
   };
 }
 
+const PI_TOOL_FOR: Record<string, string[]> = {
+  read: ["read"],
+  write: ["write"],
+  edit: ["edit"],
+  search: ["grep", "find", "ls"],
+  exec: ["bash"],
+};
+
+/** pi's --tools value for a task allowlist (BubblePaw's tool names): no bash unless "exec" is listed. */
+export function piToolsFor(allow: string[]): string {
+  return [...new Set(allow.flatMap((name) => PI_TOOL_FOR[name] ?? []))].join(",");
+}
+
+/**
+ * The files of a per-run pi agent directory (PI_CODING_AGENT_DIR) that give the model a context
+ * window of `tokens`: models.json overrides the built-in model's window, settings.json keeps
+ * automatic compaction on (pi compacts when context > window - compaction.reserveTokens, 16384 by
+ * default). The user's own ~/.pi/agent is never read or written; the API key comes from the
+ * environment (OPENCODE_API_KEY).
+ */
+export function piContextWindowFiles(
+  provider: string,
+  modelId: string,
+  tokens: number,
+): { "settings.json": string; "models.json": string } {
+  return {
+    "settings.json": JSON.stringify({ compaction: { enabled: true } }, null, 2),
+    "models.json": JSON.stringify(
+      { providers: { [provider]: { modelOverrides: { [modelId]: { contextWindow: tokens } } } } },
+      null,
+      2,
+    ),
+  };
+}
+
 export class PiAdapter implements AgentAdapter {
   readonly name = "pi";
   private readonly bin: string;
   private readonly node: string | undefined;
   private readonly config: AdapterConfig;
+  private readonly box?: ContainerBox;
 
   constructor(config: AdapterConfig = {}) {
     this.bin = config.bin ?? process.env.PI_BIN ?? "pi";
@@ -150,13 +199,31 @@ export class PiAdapter implements AgentAdapter {
     // Lets pi run on a portable Node without touching the system Node or PATH.
     this.node = config.piNode ?? process.env.PI_NODE ?? undefined;
     this.config = config;
+    this.box = config.box;
   }
 
+  /** In a container pi is the one installed in the image; --pi-bin and --pi-node are for local runs. */
   private command(args: string[]): string[] {
+    if (this.box) return ["pi", ...args];
     return this.node ? [this.node, this.bin, ...args] : [this.bin, ...args];
   }
 
+  async place(): Promise<RunPlace> {
+    if (!this.box) return { container: false, image: null, platform: `${process.platform}-${process.arch}` };
+    const image = await this.box.preflight();
+    return { container: true, image: image.label, platform: image.platform };
+  }
+
   async version(): Promise<string | null> {
+    if (this.box) {
+      try {
+        const res = await this.box.oneShot({ cmd: this.command(["--version"]) });
+        const first = res.code === 0 ? res.stdout.trim().split(/\r?\n/)[0]?.trim() : "";
+        return first ? first : null;
+      } catch {
+        return null;
+      }
+    }
     try {
       const proc = Bun.spawn(this.command(["--version"]), {
         stdout: "pipe",
@@ -178,7 +245,8 @@ export class PiAdapter implements AgentAdapter {
 
   async run(req: AgentRunRequest): Promise<AgentRunResult> {
     const { provider, modelId } = resolvePiProviderAndModel(req.model, this.config);
-    const tools = this.config.piTools ?? "read,bash,edit,write,grep,find,ls";
+    // A task's allowlist wins over --pi-tools: it is part of what the task measures.
+    const tools = req.tools ? piToolsFor(req.tools) : (this.config.piTools ?? "read,bash,edit,write,grep,find,ls");
     // Thinking level matches bubblepaw.toml (reasoning_effort = "low"); pi's own default is "medium".
     const thinking = this.config.piThinking ?? "low";
     const args = this.command([
@@ -208,6 +276,9 @@ export class PiAdapter implements AgentAdapter {
       firstTextMs: number | null;
       turnStarts: number;
       assistantMessages: number;
+      compactions: number;
+      compactionRequests: number;
+      peakInputTokens: number;
       toolStartEvents: number;
       toolErrors: number;
       inputTokens: number | null;
@@ -225,6 +296,9 @@ export class PiAdapter implements AgentAdapter {
       firstTextMs: null,
       turnStarts: 0,
       assistantMessages: 0,
+      compactions: 0,
+      compactionRequests: 0,
+      peakInputTokens: 0,
       toolStartEvents: 0,
       toolErrors: 0,
       inputTokens: null,
@@ -251,6 +325,12 @@ export class PiAdapter implements AgentAdapter {
       const cacheWrite = usage.cacheWrite ?? usage.cache_creation_tokens;
       const reason = usage.reasoning ?? usage.reasoning_tokens;
       if (typeof inp === "number") {
+        state.peakInputTokens = Math.max(
+          state.peakInputTokens,
+          inp +
+            (typeof cacheRead === "number" ? cacheRead : 0) +
+            (typeof cacheWrite === "number" ? cacheWrite : 0),
+        );
         // pi's `input` EXCLUDES cache reads and writes (pi-ai: input = prompt_tokens - cacheRead -
         // cacheWrite). Normalise to the whole prompt, as BubblePaw's input_tokens already is.
         state.inputTokens =
@@ -285,13 +365,38 @@ export class PiAdapter implements AgentAdapter {
       }
     };
 
-    let proc: ReturnType<typeof Bun.spawn>;
+    let env: Record<string, string | undefined> = process.env;
+    if (typeof req.contextWindow === "number" && req.contextWindow > 0) {
+      // A per-run agent directory: the context window and compaction settings for this run only.
+      const agentDir = join(req.scratchDir, "pi-agent");
+      await mkdir(agentDir, { recursive: true });
+      const files = piContextWindowFiles(provider, modelId, req.contextWindow);
+      for (const [name, body] of Object.entries(files)) {
+        await writeFile(join(agentDir, name), body, "utf8");
+      }
+      env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
+    }
+
+    let proc: AgentProc;
     try {
-      proc = Bun.spawn(args, {
-        cwd: req.workspace,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
+      if (this.box) {
+        const agentDir = join(req.scratchDir, "pi-agent");
+        const withDir = env !== process.env;
+        proc = await this.box.start({
+          cmd: args,
+          workspace: req.workspace,
+          copyIn: withDir ? [{ host: agentDir, dest: BOX.piAgent }] : [],
+          env: withDir ? { PI_CODING_AGENT_DIR: BOX.piAgent } : {},
+          passEnv: SECRET_ENV,
+        });
+      } else {
+        proc = Bun.spawn(args, {
+          cwd: req.workspace,
+          stdout: "pipe",
+          stderr: "pipe",
+          env,
+        });
+      }
     } catch (err) {
       const wallMs = Math.round(performance.now() - startedAt);
       const message = err instanceof Error ? err.message : String(err);
@@ -372,6 +477,13 @@ export class PiAdapter implements AgentAdapter {
           if (ev.message.stopReason === "error" && ev.message.errorMessage) {
             state.lastAssistantError = ev.message.errorMessage;
           }
+        } else if (ev.type === "compaction_end" && ev.result && ev.aborted !== true) {
+          // pi's summary request is a model request too (BubblePaw counts its summary rows).
+          state.compactions += 1;
+          if (ev.result.usage) {
+            state.compactionRequests += 1;
+            accumulateUsage(ev.result.usage);
+          }
         } else if (ev.type === "agent_end" && Array.isArray(ev.messages)) {
           state.agentEndMessages = ev.messages;
         }
@@ -444,7 +556,7 @@ export class PiAdapter implements AgentAdapter {
 
     const requests =
       state.assistantMessages > 0
-        ? state.assistantMessages
+        ? state.assistantMessages + state.compactionRequests
         : state.turnStarts > 0
           ? state.turnStarts
           : null;
@@ -457,6 +569,9 @@ export class PiAdapter implements AgentAdapter {
     } else if (exitCode !== 0) {
       const firstLine = stderrRaw.trim().split(/\r?\n/)[0]?.trim();
       error = firstLine && firstLine.length > 0 ? firstLine : `Exited with code ${exitCode}`;
+    }
+    if (proc.problems && proc.problems.length > 0) {
+      error = [error, ...proc.problems].filter(Boolean).join("; ");
     }
 
     return {
@@ -478,6 +593,8 @@ export class PiAdapter implements AgentAdapter {
       timedOut,
       unexplainedCacheMisses: null,
       repeatedToolCalls,
+      compactions: state.compactions,
+      peakRequestInputTokens: state.peakInputTokens > 0 ? state.peakInputTokens : null,
     };
   }
 }

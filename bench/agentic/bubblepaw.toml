@@ -19,12 +19,21 @@ models = [{ id = "deepseek-v4.1-flash", reasoning_replay = "all" }]
 [roles]
 summary = { models = ["main"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
 chapter = { models = ["summary"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
+# Compaction's episode decisions need a decider; without one the run ends at
+# the second compaction. Same model as the agent, so the comparison stays fair.
+decider = { models = ["llm/main"], reasoning_effort = "low" }
 
 [context]
 strategy = "lcm"
 memory_files = false
 compact_threshold_tokens = 200000
 window_tokens = 200000
+
+# Summaries are built from the stored episode. The default ("auto") uses a
+# fork capture that was rejected after the first episode in live runs of
+# 09-long-haul on 2026-11-28 and ended the run; drop this once Core is fixed.
+[context.lcm]
+summary_input = "episode"
 
 [skills]
 enabled = false

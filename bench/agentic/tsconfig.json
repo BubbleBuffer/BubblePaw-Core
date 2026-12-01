@@ -8,6 +8,6 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["run.ts", "report.ts", "runner.test.ts", "src/**/*.ts", "tasks/*/check.ts"],
+  "include": ["run.ts", "report.ts", "container-smoke.ts", "runner.test.ts", "container.test.ts", "src/**/*.ts", "tasks/*/check.ts"],
   "exclude": ["tasks/*/seed/**"]
 }

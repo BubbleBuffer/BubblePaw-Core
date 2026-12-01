@@ -32,3 +32,7 @@ Or compare two existing JSONL files offline:
 bun run bench/agentic/report.ts .run/bubblepaw-bench.jsonl \
   --baseline bench/agentic/baselines/pi-deepseek-v4.1-flash-YYYY-MM-DD.jsonl
 ```
+
+## Windows-era baselines
+
+Since 2026-12-01 live runs happen in Linux containers on docker01 (see the benchmark README). `pi-deepseek-v4.1-flash-2026-11-27.jsonl` was recorded before that, with `pi` running directly on the Windows PC, so its records carry no `container`, `image` or `platform`. It stays as the Windows-era baseline; compare containerised runs against it with that difference in mind, and record a new baseline in containers before relying on a close comparison.

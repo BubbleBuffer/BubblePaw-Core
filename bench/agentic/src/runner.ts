@@ -3,14 +3,20 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAdapter } from "./adapters/index.ts";
 import { countChangedFiles } from "./check-helpers.ts";
+import { ContainerBox, LIVE_AGENTS } from "./container.ts";
 import { defaultTasksDir, discoverTasks, prepareWorkspace, runTaskCheck } from "./tasks.ts";
 import type {
   AgentAdapter,
   BenchmarkResult,
+  RunPlace,
   RunRecord,
   RunnerOptions,
   TaskDefinition,
 } from "./types.ts";
+
+function localPlace(): RunPlace {
+  return { container: false, image: null, platform: `${process.platform}-${process.arch}` };
+}
 
 export const DEFAULT_MODEL = "opencode/deepseek-v4.1-flash";
 export const DEFAULT_TIMEOUT_MS = 180_000;
@@ -76,14 +82,20 @@ export async function runSingleExecution(params: {
   task: TaskDefinition;
   adapter: AgentAdapter;
   agentVersion: string | null;
+  /** Where the agent runs, for the record (default: this PC). */
+  place?: RunPlace;
   model: string;
   rep: number;
-  timeoutMs: number;
+  /** Explicit --timeout-ms; wins over the task's own timeout_ms. */
+  timeoutMs?: number;
   maxRounds?: number;
+  contextWindow?: number;
   keepWorkspacesDir?: string;
 }): Promise<RunRecord> {
-  const { task, adapter, agentVersion, model, rep, timeoutMs, maxRounds, keepWorkspacesDir } =
+  const { task, adapter, agentVersion, model, rep, timeoutMs, keepWorkspacesDir, contextWindow } =
     params;
+  // --max-rounds wins over the task's own limit.
+  const maxRounds = params.maxRounds ?? task.meta.max_rounds;
 
   const tempRoot = await mkdtemp(join(tmpdir(), "bp-bench-"));
   const workspaceDir = join(tempRoot, "workspace");
@@ -99,9 +111,9 @@ export async function runSingleExecution(params: {
     : undefined;
 
   try {
-    const beforeHashes = await prepareWorkspace(task.seedDir, workspaceDir);
+    const beforeHashes = await prepareWorkspace(task.seedDir, workspaceDir, task.setupPath);
 
-    const effectiveTimeout = task.meta.timeout_ms ?? timeoutMs;
+    const effectiveTimeout = timeoutMs ?? task.meta.timeout_ms ?? DEFAULT_TIMEOUT_MS;
     const agentRes = await adapter.run({
       taskId: task.meta.id,
       prompt: task.prompt,
@@ -111,6 +123,8 @@ export async function runSingleExecution(params: {
       model,
       timeoutMs: effectiveTimeout,
       maxRounds,
+      contextWindow,
+      tools: task.meta.tools,
       artifactDir,
     });
 
@@ -161,6 +175,13 @@ export async function runSingleExecution(params: {
       unexplained_cache_misses: agentRes.unexplainedCacheMisses,
       repeated_tool_calls: agentRes.repeatedToolCalls,
       answer_chars: agentRes.finalText.length,
+      context_window: contextWindow ?? null,
+      compactions: agentRes.compactions ?? null,
+      peak_request_input_tokens: agentRes.peakRequestInputTokens ?? null,
+      tools: task.meta.tools ?? null,
+      container: (params.place ?? localPlace()).container,
+      image: (params.place ?? localPlace()).image,
+      platform: (params.place ?? localPlace()).platform,
     };
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
@@ -183,16 +204,25 @@ export async function runBenchmark(options: RunnerOptions): Promise<BenchmarkRes
   }
 
   const model = options.model ?? DEFAULT_MODEL;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs;
   const interleave = options.interleave ?? true;
+
+  // Live agents run in containers on docker01 unless --local. An unreachable context fails here,
+  // before any run: there is no fallback to this PC.
+  const liveAgents = options.agents.filter((a) => LIVE_AGENTS.includes(a));
+  const box = options.local || liveAgents.length === 0 ? undefined : (options.box ?? new ContainerBox());
+  if (box) await box.preflight();
 
   const adapters = new Map<string, AgentAdapter>();
   const versions = new Map<string, string | null>();
+  const places = new Map<string, RunPlace>();
   for (const agentName of options.agents) {
     if (!adapters.has(agentName)) {
-      const adapter = createAdapter(agentName, options.adapterConfigs?.[agentName]);
+      const config = options.adapterConfigs?.[agentName];
+      const adapter = createAdapter(agentName, LIVE_AGENTS.includes(agentName) ? { ...config, box } : config);
       adapters.set(agentName, adapter);
       versions.set(agentName, await adapter.version());
+      places.set(agentName, adapter.place ? await adapter.place() : localPlace());
     }
   }
 
@@ -209,10 +239,12 @@ export async function runBenchmark(options: RunnerOptions): Promise<BenchmarkRes
       task: item.task,
       adapter,
       agentVersion,
+      place: places.get(item.agentName),
       model,
       rep: item.rep,
       timeoutMs,
       maxRounds: options.maxRounds,
+      contextWindow: options.contextWindow,
       keepWorkspacesDir: options.keepWorkspacesDir,
     });
     records.push(record);

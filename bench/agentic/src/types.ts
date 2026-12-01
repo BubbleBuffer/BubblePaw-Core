@@ -1,3 +1,5 @@
+import type { ContainerBox } from "./container.ts";
+
 export type TaskCategory =
   | "find-fix"
   | "write-against-tests"
@@ -6,7 +8,8 @@ export type TaskCategory =
   | "shell-use"
   | "constraint-respect"
   | "harness-trap"
-  | "long-horizon";
+  | "long-horizon"
+  | "long-context";
 
 export interface RunRecord {
   schema: "bubblepaw.agentic-bench.v1";
@@ -39,6 +42,20 @@ export interface RunRecord {
   unexplained_cache_misses: number | null;
   repeated_tool_calls: number | null;
   answer_chars: number | null;
+  /** Additive (still v1): the --context-window the run was limited to, or null. */
+  context_window: number | null;
+  /** Context compactions the agent performed, from its own events; null when not observable. */
+  compactions: number | null;
+  /** Largest single request prompt (input incl. cache) of the run. */
+  peak_request_input_tokens: number | null;
+  /** Additive: the tool allowlist the run was restricted to (task.json `tools`), or null. */
+  tools: string[] | null;
+  /** Additive: true when the agent ran in a throwaway container (the default for live agents). Absent in older records, made on Windows. */
+  container?: boolean;
+  /** Additive: the container image (tag and short image ID), or null when not containerised. */
+  image?: string | null;
+  /** Additive: where the agent ran, e.g. "linux/amd64" in a container or "win32-x64" on this PC. */
+  platform?: string;
 }
 
 export interface TaskMeta {
@@ -47,6 +64,14 @@ export interface TaskMeta {
   category: TaskCategory | string;
   expected_steps: string;
   timeout_ms?: number;
+  /** Round limit for BubblePaw when --max-rounds is not given. */
+  max_rounds?: number;
+  /** Tools the agent may use, by BubblePaw's names (read, write, edit, search, exec); absent: all. */
+  tools?: string[];
+  /** Only runs when named with --task; left out of the default set. */
+  opt_in?: boolean;
+  /** Script (relative to the task dir) run as `bun <script> <workspace>` after the seed is copied. */
+  setup?: string;
   description?: string;
 }
 
@@ -57,6 +82,7 @@ export interface TaskDefinition {
   prompt: string;
   seedDir: string;
   checkPath: string;
+  setupPath?: string;
 }
 
 export interface CheckContext {
@@ -80,6 +106,10 @@ export interface AgentRunRequest {
   model: string;
   timeoutMs: number;
   maxRounds?: number;
+  /** Context window in tokens the agent must be limited to (through its own configuration). */
+  contextWindow?: number;
+  /** Tool allowlist from the task; an adapter restricts the agent to it through its own configuration. */
+  tools?: string[];
   artifactDir?: string;
 }
 
@@ -102,6 +132,8 @@ export interface AgentRunResult {
   timedOut: boolean;
   unexplainedCacheMisses: number | null;
   repeatedToolCalls: number | null;
+  compactions?: number | null;
+  peakRequestInputTokens?: number | null;
 }
 
 export interface AdapterConfig {
@@ -114,11 +146,21 @@ export interface AdapterConfig {
   piThinking?: string;
   piExtraArgs?: string[];
   maxRounds?: number;
+  /** Run the agent in this container host (the live agents' default); absent: on this PC. */
+  box?: ContainerBox;
+}
+
+export interface RunPlace {
+  container: boolean;
+  image: string | null;
+  platform: string;
 }
 
 export interface AgentAdapter {
   readonly name: string;
   version(): Promise<string | null>;
+  /** Where runs happen; absent means this PC (the fake adapters). */
+  place?(): Promise<RunPlace>;
   run(request: AgentRunRequest): Promise<AgentRunResult>;
 }
 
@@ -130,11 +172,16 @@ export interface RunnerOptions {
   reps?: number;
   timeoutMs?: number;
   maxRounds?: number;
+  contextWindow?: number;
   outFile: string;
   interleave?: boolean;
   seedOrder?: number;
   keepWorkspacesDir?: string;
   adapterConfigs?: Record<string, AdapterConfig>;
+  /** Run the live agents (bubblepaw, pi) on this PC instead of in containers. Not confined. */
+  local?: boolean;
+  /** The container host for the live agents (default: the docker01 context). */
+  box?: ContainerBox;
   onRecord?: (record: RunRecord) => void;
 }
 

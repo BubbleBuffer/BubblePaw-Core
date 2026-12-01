@@ -1,0 +1,12 @@
+{
+  "id": "09-long-haul",
+  "title": "Twenty weeks of receiving notes, no shell: recall rules and early facts across compaction",
+  "category": "long-context",
+  "expected_steps": "300-800",
+  "timeout_ms": 14400000,
+  "max_rounds": 1200,
+  "tools": ["read", "write", "edit", "search"],
+  "opt_in": true,
+  "setup": "setup.ts",
+  "description": "About 1M tokens of reading, with file tools only: six rules given only in the prompt and four facts stated once in early notes (two glossaries, two notices) must hold in the later stage files. Opt-in: run it with --task 09-long-haul."
+}

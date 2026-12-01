@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ContainerBox, LIVE_AGENTS, localWarning } from "./src/container.ts";
 import { formatMarkdownReport, loadRecords } from "./src/report.ts";
 import { DEFAULT_MODEL, DEFAULT_TIMEOUT_MS, runBenchmark } from "./src/runner.ts";
 import { defaultTasksDir, discoverTasks } from "./src/tasks.ts";
@@ -15,8 +16,8 @@ Options:
   --reps <n>                  Repetitions per (task, agent) (default: 1)
   --model <provider/model>    Model identifier (default: ${DEFAULT_MODEL})
   --bin <path>                Executable path for the single selected agent
-  --bubblepaw-bin <path>      Executable path for bubblepaw
-  --pi-bin <path>             Executable path for pi
+  --bubblepaw-bin <path>      Executable path for bubblepaw (in a container: a Linux x86_64 binary, copied in per run)
+  --pi-bin <path>             Executable path for pi (--local only; containers use the pi in the image)
   --bubblepaw-config <path>   Custom TOML config for bubblepaw
   --pi-provider <name>        Provider flag passed to pi (default inferred from --model)
   --pi-model <id>             Model flag passed to pi (default inferred from --model)
@@ -24,13 +25,15 @@ Options:
   --pi-node <path>            Node executable that runs --pi-bin (a JS entry); env PI_NODE
   --pi-thinking <level>       pi --thinking level (default low, matching bubblepaw.toml)
   --pi-extra-args <csv>       Comma-separated extra args passed to pi
-  --timeout-ms <ms>           Per-task timeout in milliseconds (default: ${DEFAULT_TIMEOUT_MS})
+  --timeout-ms <ms>           Timeout per run in milliseconds; overrides the task's own (default: the task's, else ${DEFAULT_TIMEOUT_MS})
   --max-rounds <n>            Override agent.max_rounds for bubblepaw
+  --context-window <tokens>   Limit every agent to this context window (compaction follows from it)
   --out <path>                JSONL output file (default: bench/agentic/results/<timestamp>.jsonl)
   --baseline <path>           Optional baseline JSONL file to compare against in the report
   --no-interleave             Run each agent sequentially instead of alternating per task/rep
   --seed <n>                  Deterministic shuffle seed within interleaved reps
   --keep-workspaces <dir>     Preserve final workspaces and raw logs under <dir>
+  --local                     Run bubblepaw and pi on this PC instead of in a container on docker01 (not confined)
   --list                      List available tasks and exit
   --help                      Show this help message
 `);
@@ -59,14 +62,16 @@ async function main(): Promise<void> {
   let piNode: string | undefined;
   let piThinking: string | undefined;
   let piExtraArgs: string[] | undefined;
-  let timeoutMs = DEFAULT_TIMEOUT_MS;
+  let timeoutMs: number | undefined;
   let maxRounds: number | undefined;
+  let contextWindow: number | undefined;
   let outFile: string | undefined;
   let baselineFile: string | undefined;
   let interleave = true;
   let seedOrder: number | undefined;
   let keepWorkspacesDir: string | undefined;
   let listOnly = false;
+  let local = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -133,11 +138,20 @@ async function main(): Promise<void> {
       case "--max-rounds":
         maxRounds = Number(next());
         break;
+      case "--context-window":
+        contextWindow = Number(next());
+        if (!Number.isInteger(contextWindow) || contextWindow < 20_000) {
+          throw new Error("--context-window must be an integer of at least 20000 tokens");
+        }
+        break;
       case "--out":
         outFile = resolve(next());
         break;
       case "--baseline":
         baselineFile = resolve(next());
+        break;
+      case "--local":
+        local = true;
         break;
       case "--no-interleave":
         interleave = false;
@@ -154,9 +168,10 @@ async function main(): Promise<void> {
   }
 
   if (listOnly) {
-    const discovered = await discoverTasks(defaultTasksDir());
+    const discovered = await discoverTasks(defaultTasksDir(), undefined, true);
     for (const t of discovered) {
-      console.log(`${t.meta.id}\t[${t.meta.category}]\t(${t.meta.expected_steps} steps)\t${t.meta.title}`);
+      const optIn = t.meta.opt_in ? "\t(opt-in: name it with --task)" : "";
+      console.log(`${t.meta.id}\t[${t.meta.category}]\t(${t.meta.expected_steps} steps)\t${t.meta.title}${optIn}`);
     }
     return;
   }
@@ -183,13 +198,30 @@ async function main(): Promise<void> {
     },
   };
 
+  // Live agents run in containers on docker01 (bench/agentic/README.md); --local opts out.
+  let box: ContainerBox | undefined;
+  if (local) {
+    const warning = localWarning(selectedAgents);
+    if (warning) console.error(warning);
+  } else if (selectedAgents.some((a) => LIVE_AGENTS.includes(a))) {
+    box = new ContainerBox();
+    // An interrupted run removes its own container; nothing else on docker01 is touched.
+    process.on("SIGINT", () => {
+      box?.removeAllSync();
+      process.exit(130);
+    });
+  }
+
   const result = await runBenchmark({
+    local,
+    box,
     tasks: tasks.length > 0 ? tasks : undefined,
     agents: selectedAgents,
     model,
     reps,
     timeoutMs,
     maxRounds,
+    contextWindow,
     outFile: resolvedOut,
     interleave,
     seedOrder,

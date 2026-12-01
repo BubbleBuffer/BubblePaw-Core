@@ -1,11 +1,20 @@
+import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BOX, SECRET_ENV, shq, type AgentProc, type ContainerBox } from "../container.ts";
 import { estimateCostUsd } from "../pricing.ts";
-import type { AdapterConfig, AgentAdapter, AgentRunRequest, AgentRunResult } from "../types.ts";
+import type {
+  AdapterConfig,
+  AgentAdapter,
+  AgentRunRequest,
+  AgentRunResult,
+  RunPlace,
+} from "../types.ts";
 
 interface BubblePawEvent {
   type?: string;
+  kind?: string;
   session_id?: string;
   text?: string;
   call?: { id?: string; name?: string };
@@ -32,6 +41,7 @@ interface TraceEnvelope {
 }
 
 interface UsageExportRow {
+  kind?: string;
   input_tokens?: number;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
@@ -167,21 +177,24 @@ async function parseTraceFile(tracePath: string): Promise<{
   };
 }
 
-async function queryUsageExport(
-  bin: string,
-  workspace: string,
-  dataDir: string,
-  configPath: string,
-  sessionId: string | null,
-): Promise<{
+interface UsageSummary {
   requests: number;
+  peakInputTokens: number;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
   cacheCreationTokens: number;
   reasoningTokens: number | null;
   costUsd: number | null;
-} | null> {
+}
+
+async function queryUsageExport(
+  bin: string,
+  workspace: string,
+  dataDir: string,
+  configPath: string,
+  sessionId: string | null,
+): Promise<UsageSummary | null> {
   const args = [
     bin,
     "--workspace",
@@ -223,11 +236,19 @@ async function queryUsageExport(
   ]);
   clearTimeout(timer);
 
-  if (exitCode !== 0 || stdout.trim().length === 0) {
+  if (exitCode !== 0) {
     return null;
   }
+  return parseUsageRows(stdout);
+}
 
+/** Sum the rows of `bubblepaw usage export` (one JSON row per model request). */
+export function parseUsageRows(stdout: string): UsageSummary | null {
+  if (stdout.trim().length === 0) {
+    return null;
+  }
   let requests = 0;
+  let peakInputTokens = 0;
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
@@ -248,6 +269,7 @@ async function queryUsageExport(
       continue;
     }
     requests += 1;
+    peakInputTokens = Math.max(peakInputTokens, row.input_tokens ?? 0);
     inputTokens += row.input_tokens ?? 0;
     outputTokens += row.output_tokens ?? 0;
     cachedTokens += row.cache_read_tokens ?? 0;
@@ -268,6 +290,7 @@ async function queryUsageExport(
 
   return {
     requests,
+    peakInputTokens,
     inputTokens,
     outputTokens,
     cachedTokens,
@@ -277,20 +300,134 @@ async function queryUsageExport(
   };
 }
 
+/** The command line of one BubblePaw run. */
+export function bubblepawRunArgs(
+  bin: string,
+  configPath: string,
+  dataDir: string,
+  traceFile: string,
+  req: AgentRunRequest,
+  maxRounds: number | undefined,
+): string[] {
+  const args = [
+    bin,
+    "--workspace",
+    req.workspace,
+    "--data-dir",
+    dataDir,
+    "--config",
+    configPath,
+    "--model",
+    req.model,
+    "--trace-file",
+    traceFile,
+    "--trace-mode",
+    "metadata",
+    "--json",
+  ];
+  if (typeof maxRounds === "number" && maxRounds > 0) {
+    args.push("--set", `agent.max_rounds=${maxRounds}`);
+  }
+  if (typeof req.contextWindow === "number" && req.contextWindow > 0) {
+    // The model's context limit and the compaction cap. BubblePaw compacts at the smaller of the
+    // cap and (window - context.lcm.output_reserve_tokens), so both follow the one number.
+    args.push(
+      "--set",
+      `context.window_tokens=${req.contextWindow}`,
+      "--set",
+      `context.compact_threshold_tokens=${req.contextWindow}`,
+    );
+  }
+  if (req.tools && req.tools.length > 0) {
+    // Restrict the main chat to the named tools through a [toolsets.<name>] entry (docs/config.md,
+    // "Toolsets"): a call to any other tool, exec included, fails with "not in the toolset".
+    args.push(
+      "--set",
+      `toolsets.bench_tools.tools=${JSON.stringify(req.tools)}`,
+      "--set",
+      "agent.toolset=bench_tools",
+    );
+  }
+  args.push("run", "--prompt-file", req.promptFile);
+  return args;
+}
+
 export class BubblePawAdapter implements AgentAdapter {
   readonly name = "bubblepaw";
   private readonly bin: string;
   private readonly configPath: string;
   private readonly maxRounds?: number;
+  private readonly box?: ContainerBox;
 
   constructor(config: AdapterConfig = {}) {
     this.bin = config.bin ?? process.env.BUBBLEPAW_BIN ?? "bubblepaw";
     const here = dirname(fileURLToPath(import.meta.url));
     this.configPath = config.bubblepawConfig ?? resolve(here, "../../bubblepaw.toml");
     this.maxRounds = config.maxRounds;
+    this.box = config.box;
+  }
+
+  /** In a container the binary is copied in from the host, so it must be a Linux file that exists. */
+  private requireBinFile(): void {
+    if (!existsSync(this.bin)) {
+      throw new Error(
+        `bubblepaw runs in a container: pass --bubblepaw-bin <path to a Linux x86_64 bubblepaw binary> (got "${this.bin}"). ` +
+          "bench-build/<name> builds one; or use --local with a Windows binary.",
+      );
+    }
+  }
+
+  async place(): Promise<RunPlace> {
+    if (!this.box) return { container: false, image: null, platform: `${process.platform}-${process.arch}` };
+    const image = await this.box.preflight();
+    return { container: true, image: image.label, platform: image.platform };
+  }
+
+  /** Start the run in a container: paths inside are fixed (docs: bench/agentic/README.md). */
+  private async startInBox(
+    box: ContainerBox,
+    req: AgentRunRequest,
+    maxRounds: number | undefined,
+    traceFile: string,
+  ): Promise<AgentProc> {
+    this.requireBinFile();
+    const inner = { ...req, workspace: BOX.work, promptFile: BOX.prompt };
+    const cmd = bubblepawRunArgs(BOX.bin, BOX.config, BOX.data, BOX.trace, inner, maxRounds);
+    // After the run, still inside the container, the usage rows are exported next to the trace.
+    const afterFile = join(req.scratchDir, "after.sh");
+    const exportCmd = [BOX.bin, "--workspace", BOX.work, "--data-dir", BOX.data, "--config", BOX.config, "usage", "export"];
+    await writeFile(afterFile, `${exportCmd.map(shq).join(" ")} > ${BOX.usage}\n`, "utf8");
+    return box.start({
+      cmd,
+      workspace: req.workspace,
+      copyIn: [
+        { host: this.bin, dest: BOX.bin },
+        { host: this.configPath, dest: BOX.config },
+        { host: req.promptFile, dest: BOX.prompt },
+        { host: afterFile, dest: BOX.after },
+      ],
+      copyOut: [
+        { src: BOX.trace, host: traceFile, optional: true },
+        { src: BOX.usage, host: join(req.scratchDir, "usage.jsonl"), optional: true },
+      ],
+      passEnv: SECRET_ENV,
+    });
   }
 
   async version(): Promise<string | null> {
+    if (this.box) {
+      try {
+        this.requireBinFile();
+        const res = await this.box.oneShot({
+          cmd: [BOX.bin, "--version"],
+          copyIn: [{ host: this.bin, dest: BOX.bin }],
+        });
+        const first = res.code === 0 ? res.stdout.trim().split(/\r?\n/)[0]?.trim() : "";
+        return first ? first : null;
+      } catch {
+        return null;
+      }
+    }
     try {
       const proc = Bun.spawn([this.bin, "--version"], {
         stdout: "pipe",
@@ -315,33 +452,13 @@ export class BubblePawAdapter implements AgentAdapter {
     const traceFile = join(req.scratchDir, "trace.jsonl");
     const maxRounds = req.maxRounds ?? this.maxRounds;
 
-    const args = [
-      this.bin,
-      "--workspace",
-      req.workspace,
-      "--data-dir",
-      dataDir,
-      "--config",
-      this.configPath,
-      "--model",
-      req.model,
-      "--trace-file",
-      traceFile,
-      "--trace-mode",
-      "metadata",
-      "--json",
-    ];
-    if (typeof maxRounds === "number" && maxRounds > 0) {
-      args.push("--set", `agent.max_rounds=${maxRounds}`);
-    }
-    args.push("run", "--prompt-file", req.promptFile);
-
     const startedAt = performance.now();
     const state: {
       firstTextMs: number | null;
       streamRequests: number;
       streamToolCalls: number;
       streamToolErrors: number;
+      compactionsApplied: number;
       resultEvent: BubblePawEvent | null;
       paragraphs: string[];
     } = {
@@ -349,17 +466,20 @@ export class BubblePawAdapter implements AgentAdapter {
       streamRequests: 0,
       streamToolCalls: 0,
       streamToolErrors: 0,
+      compactionsApplied: 0,
       resultEvent: null,
       paragraphs: [],
     };
 
-    let proc: ReturnType<typeof Bun.spawn>;
+    let proc: AgentProc;
     try {
-      proc = Bun.spawn(args, {
-        cwd: req.workspace,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
+      proc = this.box
+        ? await this.startInBox(this.box, req, maxRounds, traceFile)
+        : Bun.spawn(bubblepawRunArgs(this.bin, this.configPath, dataDir, traceFile, req, maxRounds), {
+            cwd: req.workspace,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
     } catch (err) {
       const wallMs = Math.round(performance.now() - startedAt);
       const message = err instanceof Error ? err.message : String(err);
@@ -416,6 +536,9 @@ export class BubblePawAdapter implements AgentAdapter {
           state.streamToolCalls += 1;
         } else if (ev.type === "tool_finished" && ev.result?.is_error === true) {
           state.streamToolErrors += 1;
+        } else if (ev.type === "context_compaction" && ev.kind === "applied") {
+          // A compaction applied to the serving view (docs/session-api.md, context_compaction).
+          state.compactionsApplied += 1;
         } else if (ev.type === "result") {
           state.resultEvent = ev;
         }
@@ -432,13 +555,9 @@ export class BubblePawAdapter implements AgentAdapter {
     }
 
     const sessionId = state.resultEvent?.session_id ?? null;
-    const usageExport = await queryUsageExport(
-      this.bin,
-      req.workspace,
-      dataDir,
-      this.configPath,
-      sessionId,
-    );
+    const usageExport = this.box
+      ? parseUsageRows(await readFile(join(req.scratchDir, "usage.jsonl"), "utf8").catch(() => ""))
+      : await queryUsageExport(this.bin, req.workspace, dataDir, this.configPath, sessionId);
 
     const runUsage = state.resultEvent?.run?.usage ?? null;
     const inputTokens = usageExport ? usageExport.inputTokens : (runUsage?.input_tokens ?? null);
@@ -493,6 +612,9 @@ export class BubblePawAdapter implements AgentAdapter {
       const firstLine = stderrRaw.trim().split(/\r?\n/)[0]?.trim();
       error = firstLine && firstLine.length > 0 ? firstLine : `Exited with code ${exitCode}`;
     }
+    if (proc.problems && proc.problems.length > 0) {
+      error = [error, ...proc.problems].filter(Boolean).join("; ");
+    }
 
     return {
       finalText,
@@ -517,6 +639,10 @@ export class BubblePawAdapter implements AgentAdapter {
       timedOut,
       unexplainedCacheMisses: traceSummary.unexplainedCacheMisses,
       repeatedToolCalls: traceSummary.repeatedToolCalls,
+      // Applied compactions only: an episode written under size pressure that was never applied to
+      // the serving view is not one, so a run without any reports 0, not unknown.
+      compactions: state.compactionsApplied,
+      peakRequestInputTokens: usageExport ? usageExport.peakInputTokens : null,
     };
   }
 }
