@@ -33,6 +33,8 @@ mod summarization_context;
 mod summarization_episode_prefix;
 #[path = "summarization_facts.rs"]
 mod summarization_facts;
+#[path = "summarization_gather.rs"]
+mod summarization_gather;
 #[path = "summarization_hook.rs"]
 mod summarization_hook;
 #[path = "summarization_settings.rs"]
@@ -65,8 +67,12 @@ impl LcmConfig {
         );
         Ok(())
     }
+    /// Automatic apply summarizes complete episodes until the request is at or
+    /// below this: `apply_target_tokens` when set, else half the threshold.
     fn apply_target(&self, threshold: usize) -> usize {
-        self.apply_target_tokens.unwrap_or(threshold).min(threshold)
+        self.apply_target_tokens
+            .unwrap_or(threshold / 2)
+            .min(threshold)
     }
 }
 pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. Original messages remain available through the history_search and history_read tools. Retrieve only when a needed detail is missing, ambiguous or conflicting, or original wording is required; a fact being summarized does not itself require a lookup.";
@@ -954,56 +960,24 @@ impl SummarizingContext {
             view.frontier
                 .is_some_and(|frontier| saved_frontier.is_none_or(|old| frontier > old))
         };
-        let fits = |view: &ContextView, request: &ModelRequest| -> Result<bool> {
-            Ok(advances_coverage(view)
-                && self.estimated_tokens(request) <= config.threshold()
-                && bubblepaw_core::prepared_request_bytes(request)? <= config.max_request_bytes)
-        };
-        if !manual
-            && !fits(&selected, &request)?
-            && let Some(worker) = worker
-        {
-            let deadline = tokio::time::Instant::now() + config.timeout;
-            let complete_end = complete_prefix_end(&snapshot.metadata, snapshot.metadata.len());
-            let mut force = false;
-            loop {
-                if fits(&selected, &request)? {
-                    break;
-                }
-                let previous_coverage = self.store.episode_coverage_token(session)?;
-                // Await only the next range needed for admission. Ordinary
-                // cadence goes first; a short complete final range is an
-                // explicit pressure gather, never a hidden source truncation.
-                tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => anyhow::bail!("Context summarization cancelled"),
-                    result = tokio::time::timeout_at(deadline, worker.gather_pressure_step(session, complete_end, force, previous_coverage.clone())) => {
-                        result
-                            .context("Context summarization failed: gathering timed out; view was not changed")?
-                            .context("Context summarization failed: gathering failed; view was not changed")?;
-                    }
-                }
-                let episodes = self.store.context_episodes(session)?;
-                let subject_chapters = self.store.context_subject_chapters(session)?;
-                (selected, request) = self.prepared_episode_view(
-                    session,
-                    &snapshot,
-                    &legacy,
-                    &episodes,
-                    &subject_chapters,
-                    legacy_cutoff,
-                    tail_start,
-                    &config,
+        if !manual && let Some(worker) = &worker {
+            (selected, request) = self
+                .gather_to_target(
+                    summarization_gather::GatherInput {
+                        session,
+                        snapshot: &snapshot,
+                        legacy: &legacy,
+                        legacy_cutoff,
+                        tail_start,
+                        config: &config,
+                        worker,
+                        cancellation: &cancellation,
+                        saved_frontier,
+                    },
+                    selected,
                     request,
-                    manual,
-                )?;
-                if self.store.episode_coverage_token(session)? == previous_coverage {
-                    if force {
-                        break;
-                    }
-                    force = true;
-                }
-            }
+                )
+                .await?;
         }
         let after = self.estimated_tokens(&request);
         if let Some((tokens, _)) = pressure {

@@ -1,6 +1,8 @@
 use anyhow::{Result, bail};
 #[path = "summarization/chapter_ids.rs"]
 mod chapter_ids;
+#[path = "summarization/compaction_target.rs"]
+mod compaction_target;
 #[allow(unused_imports)]
 use crate::hook;
 use async_trait::async_trait;
@@ -201,6 +203,9 @@ impl Fixture {
                 lcm: bubblepaw_runner::summarization::LcmConfig {
                     // Synthetic caps here measure only the prepared input.
                     output_reserve_tokens: 0,
+                    // These tests measure admission alone: the apply target
+                    // equals the threshold. Target behaviour has its own file.
+                    apply_target_tokens: Some(cap),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1648,26 +1653,6 @@ async fn failed_catchup_after_partial_success_never_publishes_a_new_view() -> Re
     assert_eq!(
         &prepared.request.messages[view.prefix.len()..],
         &history[end..]
-    );
-    assert_eq!(f.store.messages(&f.session)?, history);
-    Ok(())
-}
-#[tokio::test]
-async fn pressure_stops_gathering_as_soon_as_one_new_valid_episode_admits_the_request() -> Result<()>
-{
-    let f = Fixture::new()?;
-    let history = f.turns(4, 35_000);
-    f.seed(&history)?;
-    let (policy, _worker, models) = f.worker(110_000)?;
-    models.fail_after_one.store(true, Ordering::SeqCst);
-    let prepared = f.prepare(&policy).await?;
-    assert!(prepared.notice.is_some());
-    assert_eq!(models.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(f.store.context_episodes(&f.session)?.len(), 1);
-    let view = f.store.context_view(&f.session)?.unwrap();
-    assert_eq!(
-        &prepared.request.messages[view.prefix.len()..],
-        &history[2..]
     );
     assert_eq!(f.store.messages(&f.session)?, history);
     Ok(())

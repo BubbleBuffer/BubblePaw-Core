@@ -590,11 +590,11 @@ chapter_budget_percent = 10          # closed-chapter summaries may take this pe
 chapter_rollover_tokens = 0          # disabled; positive values explicitly opt into volume rollover
 decision_context_tokens = 4000  # accumulated open-chapter decision input
 tool_evidence_tokens = 0             # full episode tool evidence; positive values opt into clipping (fork unchanged)
-raw_tail_tokens = 32000             # manual/emergency gathering compatibility; not an automatic apply cutoff
+raw_tail_tokens = 32000             # manual compaction tail; also the floor automatic apply leaves raw while summarizing toward the target
 index_tokens = 2000
 output_reserve_tokens = 16000
 child_compact_threshold_tokens = 100000
-# apply_target_tokens = 50000       # omitted: effective threshold; no raw-history refill
+# apply_target_tokens = 50000       # automatic apply summarizes complete episodes down to this; omitted: half the effective threshold (100000 of a 200000 threshold)
 
 [context.classical]
 verbatim_user_tokens = 20000
