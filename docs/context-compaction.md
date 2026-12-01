@@ -50,6 +50,25 @@ canonical/provider-wire estimate used to evaluate the candidate view.
 An ordinary request that reuses the saved view records no apply event. Failed
 gathers and rejected apply candidates publish no successful compaction fact.
 
+## Automatic apply target
+
+An automatic apply starts when the estimated request exceeds the threshold,
+`min(window, cap) - output_reserve_tokens`. It first gathers complete episodes
+until the request is admitted, then keeps gathering, oldest first, until the
+estimated request is at or below the apply target: `context.lcm.apply_target_tokens`
+when set, else half the threshold (with the 16k reserve and the default 200k cap, a 250k
+window gives 92,000 and a 100k window 42,000). One pass applies every episode written in it
+as one view, so the next compaction is far away and the provider cache breaks once.
+
+The target phase never summarizes the open (incomplete) episode and stops before
+it would leave less raw history than `raw_tail_tokens`; ending above the target
+is not an error. A failed summarization stays a hard failure and publishes no
+view; each target-phase gather has its own `timeout`. A pass writes one
+existing episode transaction per new episode and one view-validation
+transaction with one `applied` event for the whole pass. The event's
+`episode_ids`, `tokens_before`/`tokens_after` and `input_before`/`input_after`
+show what the pass consumed. Manual compaction is unchanged.
+
 ## Applied view blocks
 
 `ContextView.blocks` records the token partition when the view is applied, in
