@@ -10,7 +10,7 @@ import { runBenchmark } from "./src/runner.ts";
 import { defaultTasksDir, discoverTasks, prepareWorkspace } from "./src/tasks.ts";
 import { check } from "./tasks/09-long-haul/check.ts";
 import { CONSTRAINTS, FACTS, writeReference } from "./tasks/09-long-haul/reference.ts";
-import { NOTICES } from "./tasks/09-long-haul/world.ts";
+import { buildWorld, NOTICES } from "./tasks/09-long-haul/world.ts";
 import type { RunRecord } from "./src/types.ts";
 
 const LONG = "09-long-haul";
@@ -104,6 +104,63 @@ describe("long-context task 09-long-haul", () => {
       const noop = await runBenchmark({ tasks: [LONG], agents: ["fake-noop"], outFile: join(dir, "n.jsonl") });
       expect(noop.records[0]!.passed).toBe(false);
       expect(JSON.parse(noop.records[0]!.check_details!).stages_missing).toHaveLength(20);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("partial scores: a carried cumulative slip, a half-counted glossary and a truncated stage show in the details", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bp-long-partial-"));
+    const file = (n: number) => join(dir, "out", `stage-${String(n).padStart(2, "0")}.json`);
+    const edit = async (n: number, fn: (f: { suppliers: { code: string; deliveries: number }[]; cumulative_deliveries: number }) => void) => {
+      const f = JSON.parse(await readFile(file(n), "utf8"));
+      fn(f);
+      await writeFile(file(n), JSON.stringify(f), "utf8");
+    };
+    const run = async () => {
+      const res = await check({ workspace: dir, seedDir: dir, finalText: "", taskId: LONG });
+      return { passed: res.passed, d: JSON.parse(res.details) as Record<string, any> };
+    };
+    try {
+      await writeReference(dir);
+      const clean = (await run()).d;
+      expect(clean.row_share_mean).toBe(1);
+      expect(clean.cumulative_abs_by_stage).toBe("1".repeat(20));
+      expect(clean.cumulative_given_prev_by_stage).toBe("1".repeat(20));
+      expect(clean.short_stages).toEqual([]);
+
+      // An early slip, carried on consistently: strict fails from stage 5, "given the previous stage's
+      // own value" fails at stage 5 only, and the rows themselves are all right.
+      for (let n = 5; n <= 20; n += 1) await edit(n, (f) => (f.cumulative_deliveries += 7));
+      const slip = await run();
+      expect(slip.passed).toBe(false);
+      expect(slip.d.stages_correct).toEqual([1, 2, 3, 4]);
+      expect(slip.d.cumulative_abs_by_stage).toBe("1111" + "0".repeat(16));
+      expect(slip.d.cumulative_given_prev_by_stage).toBe("1111" + "0" + "1".repeat(15));
+      expect(slip.d.row_share_mean).toBe(1);
+
+      // One counted shorthand delivery of several no longer applies the glossary.
+      await writeReference(dir);
+      const world = buildWorld();
+      const at = world.findIndex((t, i) => i > 0 && t.rows.some((r) => r.alias1 >= 2));
+      const hit = world[at]!.rows.find((r) => r.alias1 >= 2)!;
+      await edit(at + 1, (f) => {
+        f.suppliers.find((r) => r.code === hit.code)!.deliveries -= 1;
+      });
+      const half = (await run()).d;
+      expect(half.facts_kept_by_stage.glossary_1[at]).toBe("0");
+      expect(half.glossary_share_by_stage.glossary_1[at]).toBeGreaterThan(0);
+      expect(half.glossary_share_by_stage.glossary_1[at]).toBeLessThan(1);
+      expect(half.glossary_share_mean.glossary_5).toBe(1);
+
+      // A stage written from a truncated read: fewer rows written than expected.
+      await writeReference(dir);
+      await edit(12, (f) => f.suppliers.splice(-3));
+      const cut = (await run()).d;
+      expect(cut.short_stages).toEqual([12]);
+      expect(cut.rows_written[11]).toBe(cut.rows_expected[11] - 3);
+      expect(cut.row_share_by_stage[11]).toBeLessThan(1);
+      expect(cut.row_share_mean).toBeLessThan(1);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

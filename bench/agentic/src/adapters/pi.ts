@@ -1,7 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { BOX, SECRET_ENV, type AgentProc, type ContainerBox } from "../container.ts";
 import { estimateCostUsd } from "../pricing.ts";
-import type { AdapterConfig, AgentAdapter, AgentRunRequest, AgentRunResult } from "../types.ts";
+import type {
+  AdapterConfig,
+  AgentAdapter,
+  AgentRunRequest,
+  AgentRunResult,
+  RunPlace,
+} from "../types.ts";
 
 interface PiUsageShape {
   input?: number;
@@ -184,6 +191,7 @@ export class PiAdapter implements AgentAdapter {
   private readonly bin: string;
   private readonly node: string | undefined;
   private readonly config: AdapterConfig;
+  private readonly box?: ContainerBox;
 
   constructor(config: AdapterConfig = {}) {
     this.bin = config.bin ?? process.env.PI_BIN ?? "pi";
@@ -191,13 +199,31 @@ export class PiAdapter implements AgentAdapter {
     // Lets pi run on a portable Node without touching the system Node or PATH.
     this.node = config.piNode ?? process.env.PI_NODE ?? undefined;
     this.config = config;
+    this.box = config.box;
   }
 
+  /** In a container pi is the one installed in the image; --pi-bin and --pi-node are for local runs. */
   private command(args: string[]): string[] {
+    if (this.box) return ["pi", ...args];
     return this.node ? [this.node, this.bin, ...args] : [this.bin, ...args];
   }
 
+  async place(): Promise<RunPlace> {
+    if (!this.box) return { container: false, image: null, platform: `${process.platform}-${process.arch}` };
+    const image = await this.box.preflight();
+    return { container: true, image: image.label, platform: image.platform };
+  }
+
   async version(): Promise<string | null> {
+    if (this.box) {
+      try {
+        const res = await this.box.oneShot({ cmd: this.command(["--version"]) });
+        const first = res.code === 0 ? res.stdout.trim().split(/\r?\n/)[0]?.trim() : "";
+        return first ? first : null;
+      } catch {
+        return null;
+      }
+    }
     try {
       const proc = Bun.spawn(this.command(["--version"]), {
         stdout: "pipe",
@@ -351,14 +377,26 @@ export class PiAdapter implements AgentAdapter {
       env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
     }
 
-    let proc: ReturnType<typeof Bun.spawn>;
+    let proc: AgentProc;
     try {
-      proc = Bun.spawn(args, {
-        cwd: req.workspace,
-        stdout: "pipe",
-        stderr: "pipe",
-        env,
-      });
+      if (this.box) {
+        const agentDir = join(req.scratchDir, "pi-agent");
+        const withDir = env !== process.env;
+        proc = await this.box.start({
+          cmd: args,
+          workspace: req.workspace,
+          copyIn: withDir ? [{ host: agentDir, dest: BOX.piAgent }] : [],
+          env: withDir ? { PI_CODING_AGENT_DIR: BOX.piAgent } : {},
+          passEnv: SECRET_ENV,
+        });
+      } else {
+        proc = Bun.spawn(args, {
+          cwd: req.workspace,
+          stdout: "pipe",
+          stderr: "pipe",
+          env,
+        });
+      }
     } catch (err) {
       const wallMs = Math.round(performance.now() - startedAt);
       const message = err instanceof Error ? err.message : String(err);
@@ -531,6 +569,9 @@ export class PiAdapter implements AgentAdapter {
     } else if (exitCode !== 0) {
       const firstLine = stderrRaw.trim().split(/\r?\n/)[0]?.trim();
       error = firstLine && firstLine.length > 0 ? firstLine : `Exited with code ${exitCode}`;
+    }
+    if (proc.problems && proc.problems.length > 0) {
+      error = [error, ...proc.problems].filter(Boolean).join("; ");
     }
 
     return {

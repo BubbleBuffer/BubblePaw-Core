@@ -6,7 +6,7 @@
   "scripts": {
     "bench": "bun run run.ts",
     "report": "bun run report.ts",
-    "test": "bun test runner.test.ts",
+    "test": "bun test runner.test.ts container.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   }
 }

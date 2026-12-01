@@ -105,6 +105,46 @@ export function aggregateRecords(records: RunRecord[]): AggregateStats {
   };
 }
 
+/** Where a run happened: records from before containers (made on Windows) carry no such field. */
+function where(r: RunRecord): string {
+  if (r.container === undefined) return "Windows (before containers)";
+  return r.container ? `container ${r.platform ?? ""}`.trim() : `local ${r.platform ?? ""}`.trim();
+}
+
+interface LongHaulDetails {
+  stages_correct?: number[];
+  row_share_mean?: number;
+  rows_expected?: number[];
+  rows_written?: (number | null)[];
+  short_stages?: number[];
+  cumulative_abs_by_stage?: string;
+  cumulative_given_prev_by_stage?: string;
+  glossary_share_mean?: { glossary_1: number | null; glossary_5: number | null };
+}
+
+/** Table rows for the long-context task's records that carry the partial scores. */
+function longHaulRows(records: RunRecord[]): string[] {
+  const rows: string[] = [];
+  const ones = (s: string | undefined): string => (s === undefined ? "—" : String([...s].filter((c) => c === "1").length));
+  for (const r of records) {
+    if (r.task !== "09-long-haul" || !r.check_details) continue;
+    let d: LongHaulDetails;
+    try {
+      d = JSON.parse(r.check_details) as LongHaulDetails;
+    } catch {
+      continue;
+    }
+    if (d.row_share_mean === undefined) continue;
+    const written = (d.rows_written ?? []).reduce<number>((a, b) => a + (b ?? 0), 0);
+    const expected = (d.rows_expected ?? []).reduce((a, b) => a + b, 0);
+    const short = d.short_stages ?? [];
+    rows.push(
+      `| ${r.agent} | ${r.rep} | ${where(r)} | ${d.stages_correct?.length ?? 0}/20 | ${d.row_share_mean.toFixed(2)} | ${ones(d.cumulative_abs_by_stage)} / ${ones(d.cumulative_given_prev_by_stage)} of 20 | ${d.glossary_share_mean?.glossary_1?.toFixed(2) ?? "—"} / ${d.glossary_share_mean?.glossary_5?.toFixed(2) ?? "—"} | ${written} / ${expected} | ${short.length > 0 ? short.join(", ") : "none"} |`,
+    );
+  }
+  return rows;
+}
+
 function fmtPct(ratio: number | null): string {
   if (ratio === null) return "—";
   return `${(ratio * 100).toFixed(1)}%`;
@@ -308,13 +348,27 @@ export function formatMarkdownReport(
   if (longRuns.length > 0) {
     lines.push("## Context Window And Compactions");
     lines.push("");
-    lines.push("| Task | Agent | Rep | Window | Compactions | Peak Request Input | Requests | Passed |");
-    lines.push("| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |");
+    lines.push("| Task | Agent | Rep | Where | Window | Compactions | Peak Request Input | Requests | Passed |");
+    lines.push("| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | :---: |");
     for (const r of longRuns) {
       lines.push(
-        `| ${r.task} | ${r.agent} | ${r.rep} | ${fmtInt(r.context_window ?? null)} | ${fmtInt(r.compactions ?? null)} | ${fmtInt(r.peak_request_input_tokens ?? null)} | ${fmtInt(r.requests)} | ${r.passed ? "yes" : "no"} |`,
+        `| ${r.task} | ${r.agent} | ${r.rep} | ${where(r)} | ${fmtInt(r.context_window ?? null)} | ${fmtInt(r.compactions ?? null)} | ${fmtInt(r.peak_request_input_tokens ?? null)} | ${fmtInt(r.requests)} | ${r.passed ? "yes" : "no"} |`,
       );
     }
+    lines.push("");
+  }
+
+  const longHaul = longHaulRows(candidateRecords);
+  if (longHaul.length > 0) {
+    lines.push("## Long-Haul Scores");
+    lines.push("");
+    lines.push("`Passed` stays strict (every stage exact). The rest is partial credit from `check_details`.");
+    lines.push("");
+    lines.push(
+      "| Agent | Rep | Where | Stages exact | Row share | Cumulative (abs / given prev) | Glossary 1 / 5 share | Rows written / expected | Short stages |",
+    );
+    lines.push("| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |");
+    lines.push(...longHaul);
     lines.push("");
   }
 

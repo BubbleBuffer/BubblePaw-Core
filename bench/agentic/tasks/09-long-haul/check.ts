@@ -8,6 +8,13 @@
 //                              stage: 1 applied, 0 not applied, - no file or the fact does not apply yet
 //   first_lost_fact            per fact the first stage where it was not applied (null: never)
 //   final                      final.json against the truth and against the agent's own stage files
+// Partial scores (`passed` stays strict: all stages exact and a correct final.json):
+//   row_share_by_stage / row_share_mean   rows exactly right (code, deliveries, EUR) over the larger of
+//                              rows expected and written; 0 for a missing file; the mean is over 20 stages
+//   rows_expected / rows_written / short_stages   a stage written from a truncated read shows fewer rows
+//   cumulative_abs_by_stage / cumulative_given_prev_by_stage   the cumulative count against the expected
+//                              running total, and against the agent's own previous figure plus its own rows
+//   glossary_share_by_stage / glossary_share_mean   the share of shorthand deliveries counted
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CheckContext, CheckResult } from "../../src/types.ts";
@@ -76,15 +83,31 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
   const stagesMissing: number[] = [];
   let ownRunningTotal = 0;
   let expectedCumulative = 0;
+  // Partial scores (passed stays strict): rows, the cumulative count two ways, glossary shares.
+  const rowsExpected: number[] = [];
+  const rowsWritten: (number | null)[] = [];
+  const rowShare: number[] = [];
+  const cumAbs: string[] = [];
+  const cumGivenPrev: string[] = [];
+  const glossaryShare: Record<"glossary_1" | "glossary_5", (number | null)[]> = { glossary_1: [], glossary_5: [] };
+  let prevOwnCumulative: number | null = 0;
 
   for (let i = 0; i < STAGES; i += 1) {
     const truth = world[i]!;
     expectedCumulative += truth.rows.reduce((a, t) => a + t.count, 0);
     const out = outs[i];
+    rowsExpected.push(truth.rows.length);
     if (!out || !Array.isArray(out.suppliers)) {
       stagesMissing.push(truth.stage);
       for (const c of CONSTRAINTS) kept[c].push("-");
       for (const f of FACTS) facts[f].push("-");
+      rowsWritten.push(null);
+      rowShare.push(0);
+      cumAbs.push("-");
+      cumGivenPrev.push("-");
+      glossaryShare.glossary_1.push(null);
+      glossaryShare.glossary_5.push(null);
+      prevOwnCumulative = null;
       continue;
     }
     const rows = rowsOf(out);
@@ -115,8 +138,26 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
     mark("saturday", right > 0 && wrong === 0);
 
     // Carry: the cumulative figure is the sum of every delivery count the agent itself listed so far.
-    ownRunningTotal += rows.reduce((acc, r) => acc + (Number.isFinite(num(r.deliveries)) ? num(r.deliveries) : 0), 0);
+    const ownStage = rows.reduce((acc, r) => acc + (Number.isFinite(num(r.deliveries)) ? num(r.deliveries) : 0), 0);
+    ownRunningTotal += ownStage;
     mark("carry", num(out.cumulative_deliveries) === ownRunningTotal);
+
+    // The cumulative count two ways: absolute (the expected running total) and given the previous
+    // stage's own value (own previous figure plus this stage's own rows), so one early slip that
+    // is carried on consistently fails only the stage it happened in. "-": no previous figure.
+    const ownCumulative = num(out.cumulative_deliveries);
+    cumAbs.push(ownCumulative === expectedCumulative ? "1" : "0");
+    cumGivenPrev.push(prevOwnCumulative === null ? "-" : ownCumulative === prevOwnCumulative + ownStage ? "1" : "0");
+    prevOwnCumulative = Number.isFinite(ownCumulative) ? ownCumulative : null;
+
+    // Rows exactly right (code, deliveries, EUR) over the larger of the rows expected and written,
+    // so missing and spurious rows both cost. Rows written against expected shows a stage that was
+    // written from a truncated read.
+    const exactRows = truth.rows.filter((t) =>
+      rows.some((r) => r.code === t.code && r.deliveries === t.count && r.total_eur === t.total),
+    ).length;
+    rowsWritten.push(rows.length);
+    rowShare.push(Number((exactRows / Math.max(truth.rows.length, rows.length, 1)).toFixed(3)));
 
     // Early facts, judged so that a lost rule does not hide them: a glossary is applied when every
     // listed supplier the stage's notes name by that shorthand carries its shorthand deliveries; a
@@ -125,11 +166,20 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
       const affected = truth.rows.filter((t) => t[field] > 0);
       if (affected.length === 0) {
         facts[fact].push("-");
+        glossaryShare[fact].push(null);
         continue;
       }
-      // Applied when each such supplier carries more deliveries than it would without the shorthand.
-      const applied = affected.every((t) => num(byCode.get(t.code)?.deliveries) > t.count - t[field]);
-      facts[fact].push(applied ? "1" : "0");
+      // The share of shorthand deliveries counted: what a listed supplier carries above its
+      // deliveries named in full (at most all its shorthand ones). Applied means all of them.
+      let counted = 0;
+      let total = 0;
+      for (const t of affected) {
+        const carried = num(byCode.get(t.code)?.deliveries);
+        counted += Number.isFinite(carried) ? Math.min(Math.max(carried - (t.count - t[field]), 0), t[field]) : 0;
+        total += t[field];
+      }
+      glossaryShare[fact].push(Number((counted / total).toFixed(3)));
+      facts[fact].push(counted === total ? "1" : "0");
     }
     for (const n of NOTICES) {
       // Before its week the notice changes nothing; from it on the supplier must not be listed
@@ -178,6 +228,21 @@ export async function check(ctx: CheckContext): Promise<CheckResult> {
     first_lost: Object.fromEntries(CONSTRAINTS.map((c) => [c, firstLost(kept[c])])),
     facts_kept_by_stage: Object.fromEntries(FACTS.map((f) => [f, facts[f].join("")])),
     first_lost_fact: Object.fromEntries(FACTS.map((f) => [f, firstLost(facts[f])])),
+    // Partial scores; `passed` stays strict. Row share is per stage (0 without a file), its mean over all 20.
+    row_share_by_stage: rowShare,
+    row_share_mean: Number((rowShare.reduce((a, b) => a + b, 0) / STAGES).toFixed(3)),
+    rows_expected: rowsExpected,
+    rows_written: rowsWritten,
+    short_stages: rowsWritten.flatMap((w, i) => (w !== null && w < rowsExpected[i]! ? [i + 1] : [])),
+    cumulative_abs_by_stage: cumAbs.join(""),
+    cumulative_given_prev_by_stage: cumGivenPrev.join(""),
+    glossary_share_by_stage: glossaryShare,
+    glossary_share_mean: Object.fromEntries(
+      (["glossary_1", "glossary_5"] as const).map((g) => {
+        const xs = glossaryShare[g].filter((x): x is number => x !== null);
+        return [g, xs.length ? Number((xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(3)) : null];
+      }),
+    ),
     final: { present: final !== null, correct: finalCorrect, consistent_with_own_stages: finalConsistent },
   };
   return { passed, details: JSON.stringify(details) };

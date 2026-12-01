@@ -1,3 +1,5 @@
+import type { ContainerBox } from "./container.ts";
+
 export type TaskCategory =
   | "find-fix"
   | "write-against-tests"
@@ -48,6 +50,12 @@ export interface RunRecord {
   peak_request_input_tokens: number | null;
   /** Additive: the tool allowlist the run was restricted to (task.json `tools`), or null. */
   tools: string[] | null;
+  /** Additive: true when the agent ran in a throwaway container (the default for live agents). Absent in older records, made on Windows. */
+  container?: boolean;
+  /** Additive: the container image (tag and short image ID), or null when not containerised. */
+  image?: string | null;
+  /** Additive: where the agent ran, e.g. "linux/amd64" in a container or "win32-x64" on this PC. */
+  platform?: string;
 }
 
 export interface TaskMeta {
@@ -138,11 +146,21 @@ export interface AdapterConfig {
   piThinking?: string;
   piExtraArgs?: string[];
   maxRounds?: number;
+  /** Run the agent in this container host (the live agents' default); absent: on this PC. */
+  box?: ContainerBox;
+}
+
+export interface RunPlace {
+  container: boolean;
+  image: string | null;
+  platform: string;
 }
 
 export interface AgentAdapter {
   readonly name: string;
   version(): Promise<string | null>;
+  /** Where runs happen; absent means this PC (the fake adapters). */
+  place?(): Promise<RunPlace>;
   run(request: AgentRunRequest): Promise<AgentRunResult>;
 }
 
@@ -160,6 +178,10 @@ export interface RunnerOptions {
   seedOrder?: number;
   keepWorkspacesDir?: string;
   adapterConfigs?: Record<string, AdapterConfig>;
+  /** Run the live agents (bubblepaw, pi) on this PC instead of in containers. Not confined. */
+  local?: boolean;
+  /** The container host for the live agents (default: the docker01 context). */
+  box?: ContainerBox;
   onRecord?: (record: RunRecord) => void;
 }
 

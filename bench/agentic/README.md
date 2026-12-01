@@ -13,7 +13,7 @@ bun run bench/agentic/run.ts --list
 Verify the runner and all 8 default task checks offline (plus the opt-in `09-long-haul`) (uses `fake` and `fake-noop` adapters, zero model calls):
 
 ```sh
-bun test bench/agentic/runner.test.ts
+bun test bench/agentic/runner.test.ts bench/agentic/container.test.ts
 ```
 
 Typecheck the runner, adapters, checks, and tests:
@@ -22,12 +22,24 @@ Typecheck the runner, adapters, checks, and tests:
 bun run --cwd bench/agentic typecheck
 ```
 
-Run a two-task live pilot on BubblePaw (requires `OPENCODE_API_KEY` and a built `bubblepaw` binary):
+## Live runs happen in containers on docker01
+
+`bubblepaw` and `pi` run inside a throwaway Linux container on the home server's `docker01` Docker context, never on this PC. Reason (2026-12-01): in a live run of `09-long-haul` pi left its temp workspace on the PC and read the task's hidden `check.ts`, other runs' output and Claude session transcripts in the home folder, all of which went to the model provider; neither agent has a workspace-confined file tool, and a shell has no confinement either. Windows behaviour is covered by Core's own CI tests and is not this benchmark's job. `fake` adapters stay local.
+
+- **What is in a container:** the agent, its per-run config and that run's workspace, nothing else: no home folder, no bench source, no other runs' output, no `check.ts` or reference. The agent runs as the unprivileged user `bench` in `/work`; capabilities are dropped, memory is capped at 3 GB.
+- **Per run** (`src/container.ts`): `docker create` (label `bp-bench=1`, no bind mount: mounts would resolve on docker01), `docker cp` the workspace, the binary, the config and the prompt in, `docker start -a` (stdout and stderr stream as before), `docker cp` the workspace and the agent's trace and usage rows out, `docker rm -f` that container by its ID. On a timeout the agent is killed inside, so results are still copied out; an interrupted run (Ctrl+C) removes its own container. Only containers and the one image this runner created are touched; it never prunes and never touches volumes. The check still runs on this PC against the workspace copied back.
+- **The API key** `OPENCODE_API_KEY` goes in by name (`-e OPENCODE_API_KEY`); docker reads the value from the runner's environment, so it is never on a command line, in a file, an image layer, a log or a record. The container is removed after the run, so the value does not stay in `docker inspect`.
+- **The image** is built on docker01 from [`container/`](container/Dockerfile) the first time (the client uploads the small build context) and tagged `bp-bench-agent:<12 hex of the Dockerfile and entry script>`: Debian trixie (glibc 2.41), Node 22, `pi` 1.6.1 (pinned), bun 1.3.14 (for the tasks' own `bun test`), bash, git, ripgrep, fd, python3. Change the Dockerfile and the next run builds a new tag. The `bubblepaw` binary is not in the image: it is copied in per run from `--bubblepaw-bin`, so builds can be compared.
+- **The binary** must be a Linux x86_64 glibc build. Push the branch to `bench-build/<name>`: the `bench-build` workflow builds `bubblepaw-linux` (ubuntu-24.04, glibc 2.39) next to `bubblepaw-windows`; download it with `gh run download <run-id> -n bubblepaw-linux -D <dir>`.
+- **No fallback:** if the `docker01` context is unreachable the run stops with a clear message before any run. `--local` opts out, prints a one-line warning and runs the agent on this PC, unconfined (with `--pi-bin`, `--pi-node` and a Windows `--bubblepaw-bin`); such records say `container: false`.
+- **Smoke test** (by hand, needs docker01): `bun run bench/agentic/container-smoke.ts` starts one run container with a stand-in workspace and a dummy key and prints what an agent can see: `ls -la / /work /home /bench`, the names of the environment variables, tool versions.
+
+Run a two-task live pilot on BubblePaw (requires `OPENCODE_API_KEY` in the environment and a Linux `bubblepaw` binary):
 
 ```sh
 bun run bench/agentic/run.ts \
   --agent bubblepaw \
-  --bubblepaw-bin ./target/release/bubblepaw \
+  --bubblepaw-bin <dir>/bubblepaw \
   --task 01-one-line-bug --task 04-read-and-answer \
   --out .run/pilot-bubblepaw.jsonl
 ```
@@ -37,7 +49,7 @@ Run BubblePaw and `pi` interleaved across all 8 tasks (3 reps each) and save to 
 ```sh
 bun run bench/agentic/run.ts \
   --agent bubblepaw --agent pi \
-  --bubblepaw-bin ./target/release/bubblepaw \
+  --bubblepaw-bin <dir>/bubblepaw \
   --model opencode/deepseek-v4.1-flash \
   --reps 3 \
   --out .run/compare-all.jsonl
@@ -73,13 +85,22 @@ and the generated material does not count in `files_changed`), `timeout_ms` 1440
 (see "Tool allowlist" below). The notes are generated from a fixed seed; the rules are only in the prompt. Details, the token estimate and how the check scores:
 [tasks/09-long-haul/README.md](tasks/09-long-haul/README.md).
 
-Planned comparison runs (same model; needs `OPENCODE_API_KEY`; one at a time, each about an hour):
+Planned comparison runs (same model; needs `OPENCODE_API_KEY` in the environment; one at a time, each about an hour; in containers on docker01; the Linux binary comes from a `bench-build/<name>` run):
 
 ```sh
-bun run bench/agentic/run.ts --agent bubblepaw --bubblepaw-bin ./target/release/bubblepaw --task 09-long-haul --context-window 100000 --out .run/long-bp-100k.jsonl
-bun run bench/agentic/run.ts --agent bubblepaw --bubblepaw-bin ./target/release/bubblepaw --task 09-long-haul --context-window 250000 --out .run/long-bp-250k.jsonl
-bun run bench/agentic/run.ts --agent pi --pi-node <node.exe> --pi-bin <.../pi-coding-agent/dist/bundle/cli.js> --task 09-long-haul --context-window 250000 --out .run/long-pi-250k.jsonl
+bun run bench/agentic/run.ts --agent bubblepaw --bubblepaw-bin F:/build/tmp/e2e-suite/bin-linux/bubblepaw --task 09-long-haul --context-window 100000 --out .run/long-bp-100k.jsonl
+bun run bench/agentic/run.ts --agent bubblepaw --bubblepaw-bin F:/build/tmp/e2e-suite/bin-linux/bubblepaw --task 09-long-haul --context-window 250000 --out .run/long-bp-250k.jsonl
+bun run bench/agentic/run.ts --agent pi --task 09-long-haul --context-window 250000 --out .run/long-pi-250k.jsonl
 ```
+
+`pi` needs no binary option: it is the pinned pi in the image.
+
+`check_details` of this task now also carries partial scores, shown by `report.ts` under "Long-Haul Scores" (`passed` stays strict: every stage exact and a correct `final.json`):
+
+- `row_share_by_stage` and `row_share_mean`: the share of supplier rows exactly right (code, deliveries, EUR) over the larger of rows expected and rows written; a missing file scores 0.
+- `rows_expected`, `rows_written`, `short_stages`: a stage written from a truncated read has fewer rows than expected.
+- `cumulative_abs_by_stage` and `cumulative_given_prev_by_stage`: the cumulative count against the expected running total, and against the agent's own previous figure plus its own rows, so one early slip that is carried on consistently fails only its own stage in the second view.
+- `glossary_share_by_stage` and `glossary_share_mean`: the share of shorthand deliveries counted (the strict per-stage mark in `facts_kept_by_stage` is now `1` only when all of them are).
 
 ## Runner CLI Options
 
@@ -87,7 +108,8 @@ bun run bench/agentic/run.ts --agent pi --pi-node <node.exe> --pi-bin <.../pi-co
 - `--task <id>`: filter to specific task IDs (repeatable or comma-separated)
 - `--reps <n>`: repetitions per `(task, agent)` (default `1`)
 - `--model <provider/model>`: default `opencode/deepseek-v4.1-flash`
-- `--bin`, `--bubblepaw-bin`, `--pi-bin`: override agent executable paths
+- `--local`: run `bubblepaw` and `pi` on this PC instead of in a container (not confined; prints a warning)
+- `--bin`, `--bubblepaw-bin`, `--pi-bin`: override agent executable paths (containers: `--bubblepaw-bin` is a Linux binary copied in; `--pi-bin` and `--pi-node` apply to `--local` only)
 - `--bubblepaw-config <path>`: TOML config for BubblePaw (default `bench/agentic/bubblepaw.toml`)
 - `--pi-provider <name>`, `--pi-model <id>`, `--pi-tools <list>`, `--pi-extra-args <csv>`: explicit `pi` overrides
 - `--timeout-ms <ms>`: per-run timeout; when given it overrides the task's own `timeout_ms` (otherwise the task's, else `180000`)
@@ -105,6 +127,7 @@ Each line in the output JSONL contains:
 - Identity & outcome: `schema`, `timestamp`, `task`, `task_category`, `agent`, `agent_version`, `model`, `rep`, `passed`, `check_details`
 - Timing & usage: `wall_ms`, `first_text_ms`, `requests`, `input_tokens`, `output_tokens`, `cached_tokens`, `cache_creation_tokens`, `reasoning_tokens`, `cost_usd`, `cost_source`
 - Context (additive, still v1; null when not applicable or not observable): `context_window` (the `--context-window` of the run), `compactions` (count, from each agent's own events; 0 when none happened), `peak_request_input_tokens` (largest single request prompt, cache included), `tools` (the task's tool allowlist, or null). `report.ts` prints a "Context Window And Compactions" table when any record has them
+- Where the run happened (additive, still v1): `container` (true for a container run), `image` (tag and short image ID; null when not containerised) and `platform` (`linux/amd64` in a container, e.g. `win32-x64` for a local run). Older records have none of the three: they were made on Windows, and the committed pi baseline (`baselines/pi-deepseek-v4.1-flash-2026-11-27.jsonl`) is one of them
 - Execution & harness diagnostics: `tool_calls`, `tool_errors`, `exit_code`, `error`, `timed_out`, `files_changed`, `cache_hit_ratio`, `unexplained_cache_misses`, `repeated_tool_calls`, `answer_chars`
 
 ## Comparing the two agents
@@ -112,7 +135,7 @@ Each line in the output JSONL contains:
 - **Token convention.** `input_tokens` is the whole prompt including cache reads and writes, for both agents. BubblePaw reports it that way (`usage.input_tokens` = uncached + cache reads + writes). pi's own `usage.input` excludes cache (pi-ai: `input = prompt_tokens - cacheRead - cacheWrite`), so the pi adapter adds `cacheRead + cacheWrite` back. `cached_tokens` is the cache-read part of `input_tokens` in both.
 - **Cost.** BubblePaw: `bubblepaw usage export` (its price table). pi: its own catalog price (`cost.totalFromProvider: false`), recorded as `cost_source: "catalog"`. Neither is the provider's invoice.
 - **Equal settings.** Model `deepseek-v4.1-flash` on OpenCode Go for both (`opencode/...` in BubblePaw, provider `opencode-go` in pi); reasoning low for both (`reasoning_effort = "low"` in `bubblepaw.toml`, `pi --thinking low`). Tools differ by design: BubblePaw's native set vs pi's `read,bash,edit,write,grep,find,ls`. pi runs with no context files, extensions, skills or prompt templates, and `--offline`.
-- **pi on an older Node.** pi needs Node 22.19+. Run it on a portable Node with `--pi-node <node.exe> --pi-bin <.../pi-coding-agent/dist/bundle/cli.js>` (or `PI_NODE`/`PI_BIN`).
+- **pi's Node.** In a container pi is the one in the image (Node 22.19+). Only with `--local` on an older Node: `--pi-node <node.exe> --pi-bin <.../pi-coding-agent/dist/bundle/cli.js>` (or `PI_NODE`/`PI_BIN`).
 - **Not reported.** pi has no `unexplained_cache_misses` (null). `first_text_ms` is the first assistant text delta of the run, which can be a narration before tool calls. `requests` is model requests (BubblePaw: usage rows, which also count side calls such as summaries; pi: assistant messages).
 - **`unexplained_cache_misses`** (BubblePaw) counts `cache_miss_unexplained` trace events; the fallback uses BubblePaw's own rule (at least 1024 expected cached tokens and a shortfall over max(128, 10%)), not provider block rounding.
 

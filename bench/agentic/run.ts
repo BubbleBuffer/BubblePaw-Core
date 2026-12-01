@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ContainerBox, LIVE_AGENTS, localWarning } from "./src/container.ts";
 import { formatMarkdownReport, loadRecords } from "./src/report.ts";
 import { DEFAULT_MODEL, DEFAULT_TIMEOUT_MS, runBenchmark } from "./src/runner.ts";
 import { defaultTasksDir, discoverTasks } from "./src/tasks.ts";
@@ -15,8 +16,8 @@ Options:
   --reps <n>                  Repetitions per (task, agent) (default: 1)
   --model <provider/model>    Model identifier (default: ${DEFAULT_MODEL})
   --bin <path>                Executable path for the single selected agent
-  --bubblepaw-bin <path>      Executable path for bubblepaw
-  --pi-bin <path>             Executable path for pi
+  --bubblepaw-bin <path>      Executable path for bubblepaw (in a container: a Linux x86_64 binary, copied in per run)
+  --pi-bin <path>             Executable path for pi (--local only; containers use the pi in the image)
   --bubblepaw-config <path>   Custom TOML config for bubblepaw
   --pi-provider <name>        Provider flag passed to pi (default inferred from --model)
   --pi-model <id>             Model flag passed to pi (default inferred from --model)
@@ -32,6 +33,7 @@ Options:
   --no-interleave             Run each agent sequentially instead of alternating per task/rep
   --seed <n>                  Deterministic shuffle seed within interleaved reps
   --keep-workspaces <dir>     Preserve final workspaces and raw logs under <dir>
+  --local                     Run bubblepaw and pi on this PC instead of in a container on docker01 (not confined)
   --list                      List available tasks and exit
   --help                      Show this help message
 `);
@@ -69,6 +71,7 @@ async function main(): Promise<void> {
   let seedOrder: number | undefined;
   let keepWorkspacesDir: string | undefined;
   let listOnly = false;
+  let local = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -147,6 +150,9 @@ async function main(): Promise<void> {
       case "--baseline":
         baselineFile = resolve(next());
         break;
+      case "--local":
+        local = true;
+        break;
       case "--no-interleave":
         interleave = false;
         break;
@@ -192,7 +198,23 @@ async function main(): Promise<void> {
     },
   };
 
+  // Live agents run in containers on docker01 (bench/agentic/README.md); --local opts out.
+  let box: ContainerBox | undefined;
+  if (local) {
+    const warning = localWarning(selectedAgents);
+    if (warning) console.error(warning);
+  } else if (selectedAgents.some((a) => LIVE_AGENTS.includes(a))) {
+    box = new ContainerBox();
+    // An interrupted run removes its own container; nothing else on docker01 is touched.
+    process.on("SIGINT", () => {
+      box?.removeAllSync();
+      process.exit(130);
+    });
+  }
+
   const result = await runBenchmark({
+    local,
+    box,
     tasks: tasks.length > 0 ? tasks : undefined,
     agents: selectedAgents,
     model,

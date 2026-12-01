@@ -83,3 +83,14 @@ are the result.
 `out/`), `setup.ts`, `world.ts` (suppliers, notes, truth), `render.ts` (note text), `check.ts`, `reference.ts`
 (the reference solution; writes the expected files, or loses one rule or fact from a stage on, for the tests).
 Everything but `seed/` stays outside the agent's workspace.
+
+## Partial scores (2026-12-01)
+
+`passed` stays strict. `check_details` also carries, for every stage and as run-level means (`report.ts` shows them under "Long-Haul Scores"):
+
+- `row_share_by_stage`, `row_share_mean`: supplier rows exactly right (code, deliveries, EUR) over the larger of the rows expected and written; a missing file scores 0.
+- `rows_expected`, `rows_written`, `short_stages`: a stage written from a truncated read has fewer rows than the truth.
+- `cumulative_abs_by_stage` (against the expected running total, as before) and `cumulative_given_prev_by_stage` (the agent's own previous figure plus its own rows of this stage, `-` when the previous stage has no file): one early slip carried on consistently fails every later stage in the first view and only its own stage in the second.
+- `glossary_share_by_stage`, `glossary_share_mean`: the share of shorthand deliveries counted, from what a listed supplier carries above its deliveries named in full. The strict `facts_kept_by_stage` mark for a glossary is `1` only when all of them are counted (it used to pass on one).
+
+The prompt tells the agent to work only inside the working directory; the agents now run in a container whose only files are the workspace (see the benchmark README, "Live runs happen in containers").
