@@ -13,7 +13,7 @@ pub(super) struct GatherInput<'a> {
     pub config: &'a SummaryConfig,
     pub worker: &'a Arc<EpisodeWorker>,
     pub cancellation: &'a CancellationToken,
-    pub saved_frontier: Option<usize>,
+    pub saved_frontier: Option<i64>,
 }
 
 impl SummarizingContext {
