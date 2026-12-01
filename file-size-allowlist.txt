@@ -56,7 +56,7 @@ crates/bubblepaw-runner/tests/children/worker_lifecycle.rs 990
 crates/bubblepaw-runner/tests/children/worktree_children.rs 524
 crates/bubblepaw-runner/tests/context/context_growth.rs 762
 crates/bubblepaw-runner/tests/context/context_strategies.rs 715
-crates/bubblepaw-runner/tests/context/summarization.rs 1710
+crates/bubblepaw-runner/tests/context/summarization.rs 1695
 crates/bubblepaw-runner/tests/episode/episode_background.rs 555
 crates/bubblepaw-runner/tests/episode/episode_forks_http.rs 597
 crates/bubblepaw-runner/tests/episode/episode_models.rs 1498
