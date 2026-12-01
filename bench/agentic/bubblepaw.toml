@@ -29,6 +29,12 @@ memory_files = false
 compact_threshold_tokens = 200000
 window_tokens = 200000
 
+# Summaries are built from the stored episode. The default ("auto") uses a
+# fork capture that was rejected after the first episode in live runs of
+# 09-long-haul on 2026-11-28 and ended the run; drop this once Core is fixed.
+[context.lcm]
+summary_input = "episode"
+
 [skills]
 enabled = false
 
