@@ -99,65 +99,32 @@ code span. Preserve its
 reported usage, retry/fallback under the configured policy and leave coverage
 unchanged if no valid summary is available. No arbitrary minimum prose length.
 
-The episode summary prompt is `summary_prompt_v2.txt` unless
-`context.lcm.episode_prompt = "v3"` selects `summary_prompt_v3.txt` (2026-10-27,
-revised as v3.1 on 2026-10-28).
-v3 keeps v2's rules and length limits and adds a line-2 gist and an `Actions:`
-log before `Open:` for the compacted-history UI; see
-[config](config.md#lcm-sizes-and-background-gathering). Validation is the same for both;
-a v3 summary missing its `Actions:` section is still accepted as memory.
-Chapter synthesis defaults to `context.lcm.chapter_prompt = "v1"`. Opting into
-`"v2"` adds two blocks after the prose: `Decisions:` followed by `- <decision>`
-lines of at most 100 characters, or `Decisions: none`; and `Sections:` followed
-by `- <name> | episodes <first>-<last>` lines (`episode N` is read as `episodes N-N`, and an en dash is accepted in the range). Names contain one to five words.
-The episode numbers are the ordinals shown in the chapter input. Sections cover
-every member episode in order, with no gaps or overlaps; even a one-episode
-chapter has one section. Decisions must be grounded in the episodes, including
-their decision and user correction Actions where available. Both fields are
-plain copy for later display.
-
-On a valid v2 response, the chapter's existing SQLite JSON `data` includes
-`decisions` (an array of strings, empty for `none`) and `sections` (objects with
-`name`, `first_episode` and `last_episode`). v1 chapters have
-neither key. If either block is malformed or sections fail to cover the
-chapter, the close still stores the description and summary and emits a parse
-warning, without either new key.
+The summary prompt is `summary_prompt.txt`, which includes the concise
+episode summary, optional `Standing facts:` / `Open:`, and length limits.
 
 An empty text reply (including reasoning-only output) gets one additional attempt
 with a short host-generated user nudge to write the requested summary now; a second
 empty reply still fails with `empty_output`, without advancing coverage. This
-applies to the shared episode, chapter and classical summary paths, including LCM
-forks, and retains usage from both calls and the existing retry/fallback policy.
+applies to both episode summaries and LCM branch forks, retaining usage from both
+calls and the existing retry/fallback policy.
 
 Persist stable source message/tool-call IDs, never wire/prepared position numbers.
 Positions quoted in prior summaries may refer to different rows after apply.
 The appended branch control binds current IDs to current content, role and origin;
 new changes are distinct from briefly labeled prior context. END is a snapshot,
-not evidence that summarization interrupted the main task. Chapter inputs delimit
-complete episode memory without adding conflicting numeric episode headings.
+not evidence that summarization interrupted the main task.
 
-By default, the decider checks phase/subject continuity when an episode completes,
-using accumulated open-chapter state. A transition closes the previous chapter
-and starts the new one at a source boundary. Decider errors remain fatal. Set
-`context.lcm.decider_enabled = false` to skip all decider calls; episode gathering
-continues, with chapter closure only through a positive `chapter_rollover_tokens`.
-Volume rollover defaults to zero (disabled); no fixed episode count closes chapters.
-
-### Chapter references (2026-10-23)
-
-Closed summaries start with a stable `[ch-N]` line, using the chapter's immutable
-session ordinal. New summaries persist that line once; older summaries receive it
-when a new serving view is applied. Later turns keep the frozen prefix unchanged.
-`history_chapters` exposes chapter IDs and quote-supported relations. Existing
-history forks continue to rebuild chapter metadata rather than copying it.
+One open chapter tracks episode accumulation for the session, keeping `Standing facts:`
+forward across episode summaries. Prior SQLite chapter/decision tables remain
+readable for existing sessions.
 
 Side calls that share the chat's model fork its context (P6, see
 [prefix-cache-design](prefix-cache-design.md#side-calls-as-forks-p6-2026-10-21)):
-a summary fork sends the main prefix cut at the episode's last message; a
-chapter close sends the latest confirmed main capture cut at or extended to the
-chapter's last message with the chapter task in the tail. Neither changes the
-main lineage or history. Episode-only summaries, deciders and any side call on
-another model or other settings are fresh and declare why.
+a summary fork sends the main prefix cut at the episode's last message. When
+a main capture is missing or source-incompatible under `summary_input = "auto"`,
+gathering falls back to episode-only input without failing; neither changes the
+main lineage or history. Episode-only summaries and any side call on another
+model or other settings are fresh and declare why.
 
 ## Apply
 

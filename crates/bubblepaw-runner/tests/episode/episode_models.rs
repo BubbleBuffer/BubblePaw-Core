@@ -2,10 +2,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use bubblepaw_core::{
-    Answer, AnswerKind, CancellationToken, ContextSubjectChapter, DecisionProvider,
-    DecisionRequest, DecisionResponse, DecisionUsage, MessageOrigin, ModelRequest, ModelResponse,
-    Provider, ProviderError, ProviderErrorKind, ReasoningEffort, StreamCallback,
-    SubjectChapterStatus, Usage,
+    CancellationToken, ModelRequest, ModelResponse, Provider, ProviderError, ProviderErrorKind,
+    ReasoningEffort, StreamCallback, Usage,
 };
 use bubblepaw_core::{Harness, HarnessConfig, RunOptions, Store, ToolRegistry};
 use bubblepaw_runner::episode_models::*;
@@ -41,13 +39,11 @@ impl Provider for NoProvider {
 type Replies = Arc<Mutex<VecDeque<(StatusCode, Value)>>>;
 struct FakeModels {
     requests: Arc<Mutex<Vec<ModelRequest>>>,
-    decisions: Arc<Mutex<Vec<DecisionRequest>>>,
     replies: Replies,
 }
 async fn serve(replies: Vec<(StatusCode, Value)>) -> Arc<FakeModels> {
     Arc::new(FakeModels {
         requests: Arc::default(),
-        decisions: Arc::default(),
         replies: Arc::new(Mutex::new(replies.into())),
     })
 }
@@ -107,69 +103,16 @@ impl Provider for FakeModels {
         })
     }
 }
-#[async_trait]
-impl DecisionProvider for FakeModels {
-    async fn decide(
-        &self,
-        request: DecisionRequest,
-        _: CancellationToken,
-    ) -> Result<DecisionResponse> {
-        self.decisions.lock().unwrap().push(request);
-        let payload = self.reply()?;
-        let distribution = payload["distribution"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                (
-                    if i == 2 {
-                        "none".into()
-                    } else {
-                        (i + 1).to_string()
-                    },
-                    p.as_f64().unwrap(),
-                )
-            })
-            .collect();
-        Ok(DecisionResponse {
-            model: payload["model"].as_str().unwrap().into(),
-            answers: vec![Answer {
-                name: "choice".into(),
-                kind: AnswerKind::Choice {
-                    choice: "2".into(),
-                    probabilities: distribution,
-                },
-            }],
-            usage: DecisionUsage {
-                input_tokens: 11,
-                output_tokens: 2,
-                ..Default::default()
-            },
-        })
+fn deepseek_config() -> EpisodeModelConfig {
+    EpisodeModelConfig {
+        roles: ModelRoles::for_models("opencode/deepseek-v4.1-flash".into()),
+        ..Default::default()
     }
 }
-fn models(server: &Arc<FakeModels>, decision: bool) -> HttpEpisodeModels {
+fn models(server: &Arc<FakeModels>, _decision: bool) -> HttpEpisodeModels {
     let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
     registry.insert("opencode", server.clone()).unwrap();
-    let mut roles = ModelRoles::for_models(
-        "opencode/deepseek-v4.1-flash".into(),
-        "main/fallback".into(),
-    );
-    // These transport fixtures exercise one route; fallback has separate tests.
-    roles.summary.models.truncate(1);
-    roles.chapter.models.truncate(1);
-    if decision {
-        registry.insert_decision("fixture", server.clone()).unwrap();
-        roles.decider.models = vec!["fixture/decision-model".into()];
-    } else {
-        // No decision adapter is registered for Luna, so the configured LLM routes serve.
-        roles.decider.models = vec![
-            "openai/gpt-6-luna".into(),
-            "llm/opencode/deepseek-v4.1-flash".into(),
-            "llm/main/fallback".into(),
-        ];
-    }
+    let roles = ModelRoles::for_models("opencode/deepseek-v4.1-flash".into());
     HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,
@@ -186,53 +129,6 @@ fn chat(text: &str) -> (StatusCode, Value) {
         json!({"choices":[{"message":{"content":text,"reasoning_content":"trace"}}],"usage":{"prompt_tokens":17,"completion_tokens":4}}),
     )
 }
-fn decision(p1: f64, p2: f64, none: f64) -> (StatusCode, Value) {
-    (
-        StatusCode::OK,
-        json!({"model":"decision-model","distribution":[p1,p2,none]}),
-    )
-}
-fn luna_decision(not_none: f64) -> (StatusCode, Value) {
-    (
-        StatusCode::OK,
-        json!({"model":"gpt-6-luna","distribution":[0.1,not_none - 0.1,1.0-not_none]}),
-    )
-}
-fn luna_models(server: &Arc<FakeModels>, roles: Option<ModelRoles>) -> HttpEpisodeModels {
-    let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
-    registry.insert_decision("openai", server.clone()).unwrap();
-    let mut roles = roles.unwrap_or_default();
-    if roles.decider.models.is_empty() {
-        roles.decider.models = vec!["openai/gpt-6-luna".into()];
-    }
-    HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles,
-            retry_base_delay: Duration::ZERO,
-        },
-        Arc::new(registry),
-        None,
-    )
-    .unwrap()
-}
-fn split() -> SplitInput {
-    SplitInput {
-        session_id: "session".into(),
-        open_chapter: "# prior\nsummary".into(),
-        options: vec![
-            SplitOption {
-                message_id: "u1".into(),
-                user: "first request".into(),
-                agent_before: format!("OMIT{}tail", "x".repeat(400)),
-            },
-            SplitOption {
-                message_id: "u2".into(),
-                user: "next task".into(),
-                agent_before: "answer".into(),
-            },
-        ],
-    }
-}
 fn summary() -> SummaryInput {
     SummaryInput {
         focus: None,
@@ -244,420 +140,26 @@ fn summary() -> SummaryInput {
     }
 }
 
-struct LowSummaryProvider {
-    requests: Mutex<Vec<ModelRequest>>,
-    response: String,
-}
-#[async_trait]
-impl Provider for LowSummaryProvider {
-    async fn generate(
-        &self,
-        _: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        panic!("Classical must use the low reasoning override")
-    }
-    async fn generate_decision(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        self.requests.lock().unwrap().push(request);
-        Ok(ModelResponse {
-            text: self.response.clone(),
-            usage: Some(Usage::default()),
-            ..Default::default()
-        })
-    }
-}
-
 #[tokio::test]
-async fn classical_uses_summary_role_low_reasoning_and_keeps_long_output_without_retry()
--> Result<()> {
-    let output = format!("  {}\n", "summary detail ".repeat(3_000));
-    let provider = Arc::new(LowSummaryProvider {
-        requests: Mutex::default(),
-        response: output.clone(),
-    });
-    let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
-    registry.insert("summary-fixture", provider.clone())?;
-    let mut roles = ModelRoles::default();
-    roles.summary.models = vec![
-        "missing/skipped".into(),
-        "summary-fixture/chosen-summary".into(),
-    ];
-    let adapter = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles,
-            retry_base_delay: Duration::ZERO,
-        },
-        Arc::new(registry),
-        None,
-    )?;
-    let result = adapter
-        .summarize_classical(ClassicalInput {
-            session_id: "classical-session".into(),
-            previous_summary: Some("anchored earlier details".into()),
-            latest_user_request: Some("please keep this EXACT".into()),
-            span_text: "only the new span".into(),
-        })
-        .await?;
-    assert_eq!(result.summary, output);
-    assert_eq!(result.model, "chosen-summary");
-    let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].model, "chosen-summary");
-    assert!(requests[0].tools.is_empty());
-    assert!(requests[0].session_id.is_empty());
-    assert!(
-        requests[0].messages[0]
-            .text()
-            .contains("anchored earlier details")
-    );
-    assert!(
-        requests[0].messages[0]
-            .text()
-            .contains("please keep this EXACT")
-    );
-    assert!(requests[0].messages[0].text().contains("only the new span"));
-    assert!(
-        requests[0]
-            .system_prompt
-            .contains("Stale or superseded asks")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn classical_output_is_kept_whole_without_a_size_backstop() -> Result<()> {
-    let provider = Arc::new(LowSummaryProvider {
-        requests: Mutex::default(),
-        response: "x".repeat(64 * 1024 + 1),
-    });
-    let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
-    registry.insert("summary-fixture", provider.clone())?;
-    let mut roles = ModelRoles::default();
-    roles.summary.models = vec!["summary-fixture/chosen-summary".into()];
-    let adapter = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles,
-            retry_base_delay: Duration::ZERO,
-        },
-        Arc::new(registry),
-        None,
-    )?;
-    let result = adapter
-        .summarize_classical(ClassicalInput {
-            session_id: "classical-session".into(),
-            previous_summary: None,
-            latest_user_request: None,
-            span_text: "new span".into(),
-        })
-        .await?;
-    assert_eq!(result.summary.len(), 64 * 1024 + 1);
-    assert_eq!(provider.requests.lock().unwrap().len(), 1);
-    Ok(())
-}
-fn chapter(id: &str) -> ContextSubjectChapter {
-    ContextSubjectChapter {
-        id: id.into(),
-        session_id: "session".into(),
-        ordinal: 0,
-        first_episode_ordinal: 0,
-        last_episode_ordinal: 0,
-        status: SubjectChapterStatus::Closed,
-        description: Some("Old work".into()),
-        summary: Some("Full prior summary".into()),
-        related_ids: Vec::new(),
-        related_evidence: Vec::new(),
-        decisions: None,
-        sections: None,
-        model: None,
-        usage: None,
-        reasoning: None,
-    }
-}
-
-#[tokio::test]
-async fn selected_luna_uses_one_sample_and_inclusive_point_six_threshold() {
-    for (not_none, choice) in [(0.59, None), (0.6, Some("u2"))] {
-        let server = serve(vec![luna_decision(not_none)]).await;
-        let result = luna_models(&server, None).decide(split()).await.unwrap();
-        assert_eq!(result.choice.as_deref(), choice);
-        assert_eq!(result.model, "gpt-6-luna");
-        assert_eq!(result.usage.input_tokens, 11);
-        let requests = server.decisions.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].model, "gpt-6-luna");
-    }
-}
-
-#[tokio::test]
-async fn split_prompt_keeps_verification_milestones_in_one_phase() {
-    // Non-Luna decision routes use three samples unless explicitly overridden.
-    let server = serve(vec![decision(0.1, 0.1, 0.8); 3]).await;
-    models(&server, true).decide(split()).await.unwrap();
-    let requests = server.decisions.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    let question = &requests[0].questions[0].instructions;
-    assert!(question.contains("investigation to implementation or implementation to validation"));
-    assert!(question.contains("Ongoing builds, tests, Clippy runs and their intermediate results remain one validation phase"));
-    assert!(question.contains("Changing approach or correcting a failed attempt within the same concrete goal does not automatically start a new chapter"));
-}
-
-#[tokio::test]
-async fn missing_luna_key_uses_llm_fallback_with_three_samples_and_point_eight_threshold() {
-    for (votes, choice) in [(2, None), (3, Some("u2"))] {
-        let server = serve(
-            (0..3)
-                .map(|sample| {
-                    chat(if sample < votes {
-                        "{\"choice\":\"2\"}"
-                    } else {
-                        "{\"choice\":\"none\"}"
-                    })
-                })
-                .collect(),
-        )
-        .await;
-        // Luna remains the configured primary; an absent adapter represents its missing key.
-        let result = models(&server, false).decide(split()).await.unwrap();
-        assert_eq!(result.choice.as_deref(), choice);
-        assert!((1.0 - result.probabilities[2] - votes as f64 / 3.0).abs() < 1e-12);
-        assert_eq!(result.model, "deepseek-v4.1-flash");
-        assert_eq!(result.usage.input_tokens, 51);
-        let requests = server.requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.model == "deepseek-v4.1-flash")
-        );
-    }
-}
-
-#[tokio::test]
-async fn explicit_split_overrides_win_independently_of_selected_luna_defaults() {
-    use bubblepaw_runner::model_roles::ModelRoles;
-    for (repeats, threshold, samples, choice) in [
-        (Some(2), None, 2, Some("u2")),
-        (None, Some(0.7), 1, None),
-        (Some(2), Some(0.7), 2, None),
-    ] {
-        let server = serve(vec![luna_decision(0.6); samples]).await;
-        let mut roles = ModelRoles::for_models("main/main-model".into(), "main/main-model".into());
-        roles.decider.repeats = repeats;
-        roles.decider.threshold = threshold;
-        let result = luna_models(&server, Some(roles))
-            .decide(split())
-            .await
-            .unwrap();
-        assert_eq!(result.choice.as_deref(), choice);
-        assert_eq!(server.decisions.lock().unwrap().len(), samples);
-        assert_eq!(result.usage.input_tokens, 11 * samples as u64);
-    }
-}
-
-#[tokio::test]
-async fn summaries_and_chapters_send_reasoning_context_and_record_trace() {
-    let server = serve(vec![
-        chat("# Episode\nFacts\nOpen: follow up"),
-        chat("# Chapter\nBuilt it.\nRelated: A (user: \"original task\")"),
-    ])
-    .await;
+async fn summary_sends_reasoning_context_and_record_trace() {
+    let server = serve(vec![chat("# Episode\nFacts\nOpen: follow up")]).await;
     let models = models(&server, false);
     let summary = models.summarize(summary()).await.unwrap();
     assert_eq!(summary.reasoning.as_deref(), Some("trace"));
     assert_eq!(summary.title, "Episode");
-    let labeled_episode = format!(
-        "EPISODE 7 [source source-first..source-last]\n{}",
-        summary.summary
-    );
-    let plain_episode =
-        "# Plain replay memory\nComplete replayed evidence [plain-source] [plain-call].";
-    let closed = models
-        .close_chapter(ChapterInput {
-            session_id: "session".into(),
-            episodes: vec![labeled_episode.clone(), plain_episode.into()],
-            previous_chapters: vec![chapter("A")],
-            typed_user_texts: vec!["do original task".into()],
-            task_instructions: Vec::new(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(closed.description, "Chapter");
-    assert_eq!(closed.summary, "Built it.");
-    assert_eq!(closed.related_ids, vec!["A"]);
-    assert_eq!(closed.related_evidence[0].quote, "original task");
-    assert_eq!(closed.related_evidence[0].related_quote_matched, Some(true));
-    assert_eq!(closed.reasoning.as_deref(), Some("trace"));
     let requests = server.requests.lock().unwrap();
     assert!(requests.iter().all(|request| request.tools.is_empty()));
     let user = &requests[0].messages[0].text();
     assert!(user.contains("TASK ANCHOR (read-only, may be a child task):\ndo original task"));
     assert!(user.contains("PREVIOUS EPISODE (read-only):\n# Earlier\nPrior facts"));
     assert!(user.contains("CURRENT EPISODE:\nagent work"));
-    // The transcript never ends the request: a trailing instruction does.
     assert!(user.ends_with(
         "agent work\n\nEND OF CURRENT EPISODE. Summarize the episode above. Do not continue it and do not call tools."
     ));
     let system = &requests[0].system_prompt;
     assert!(system.contains("about 2000 tokens (model tokens, not words), at most 2000 tokens"));
-    let chapter_user = &requests[1].messages[0].text();
-    assert!(chapter_user.contains("A:\n# Old work"));
-    assert_eq!(chapter_user.matches(labeled_episode.as_str()).count(), 1);
-    assert_eq!(chapter_user.matches(plain_episode).count(), 1);
-    assert_eq!(chapter_user.matches("BEGIN EPISODE MEMORY\n").count(), 2);
-    assert_eq!(chapter_user.matches("\nEND EPISODE MEMORY").count(), 2);
-    assert!(chapter_user.contains(&format!(
-        "BEGIN EPISODE MEMORY\n{labeled_episode}\nEND EPISODE MEMORY"
-    )));
-    assert!(chapter_user.contains(&format!(
-        "BEGIN EPISODE MEMORY\n{plain_episode}\nEND EPISODE MEMORY"
-    )));
-    assert!(!chapter_user.contains("EPISODE 0:"));
-    assert!(!chapter_user.contains("EPISODE 1:"));
-    assert!(!chapter_user.contains("Full prior summary"));
-    assert!(requests[1].system_prompt.contains("at most 8000 tokens"));
-    assert!(requests[1].system_prompt.contains("at most 300 tokens"));
-}
-#[tokio::test]
-async fn chapter_continuity_uses_actual_child_instructions_and_preserves_source_references() {
-    let server = serve(vec![chat("# Continue implementation\nObserved failure source-m2/call-c2; validation still open.\nRelated: A (task: \"resume child implementation\")")]).await;
-    let result = models(&server, false)
-        .close_chapter(ChapterInput {
-            session_id: "child-session".into(),
-            episodes: vec![
-                "# Implementation\nObserved exit 2 [source-m2] [call-c2]. Open: validation.".into(),
-            ],
-            previous_chapters: vec![chapter("A")],
-            typed_user_texts: vec!["Human request has a different goal".into()],
-            task_instructions: vec![
-                "Please resume child implementation and preserve the failing check".into(),
-            ],
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.related_ids, vec!["A"]);
-    assert_eq!(
-        result.related_evidence[0].quote,
-        "resume child implementation"
-    );
-    assert_eq!(
-        result.related_evidence[0].origin,
-        Some(MessageOrigin::ChildTask)
-    );
-    assert_eq!(result.related_evidence[0].related_quote_matched, Some(true));
-    let requests = server.requests.lock().unwrap();
-    let input = &requests[0].messages[0].text();
-    assert!(input.contains("TYPED REQUEST:\nHuman request"));
-    assert!(input.contains("DELEGATED CHILD TASK (not a human statement):\nPlease resume child"));
-    assert!(input.contains("[source-m2] [call-c2]"));
-    assert!(result.summary.contains("source-m2/call-c2"));
-    assert!(result.summary.contains("validation still open"));
 }
 
-#[test]
-fn related_quote_provenance_is_verified_against_corresponding_sources() {
-    let previous: Vec<_> = ["A", "B", "C", "D", "E", "F"]
-        .into_iter()
-        .map(chapter)
-        .collect();
-    let (_, ids, evidence) = parse_related_with_tasks(
-        "# State\nOpen work.\nRelated: A (user: \"human goal\"); B (task: \"child goal\"); C (request: \"child goal\"); D (user: \"child goal\"); E (task: \"human goal\"); F (request: \"shared goal\")",
-        &previous,
-        &["Resume human goal; shared goal".into()],
-        &["Resume child goal; shared goal".into()],
-    );
-    assert_eq!(ids, ["A", "B", "C", "D", "E", "F"]);
-    assert_eq!(
-        evidence.iter().map(|item| item.origin).collect::<Vec<_>>(),
-        [
-            Some(MessageOrigin::Typed),
-            Some(MessageOrigin::ChildTask),
-            Some(MessageOrigin::ChildTask),
-            None,
-            None,
-            Some(MessageOrigin::Typed)
-        ]
-    );
-    assert_eq!(
-        evidence
-            .iter()
-            .map(|item| item.related_quote_matched)
-            .collect::<Vec<_>>(),
-        [
-            Some(true),
-            Some(true),
-            Some(true),
-            Some(false),
-            Some(false),
-            Some(true)
-        ]
-    );
-    assert_eq!(evidence[1].quote, "child goal");
-}
-
-#[tokio::test]
-async fn decision_adapter_bounds_custom_open_state_with_configured_token_budget() {
-    use bubblepaw_runner::episodes::EpisodeConfig;
-    let server = serve(vec![decision(0.0, 0.0, 1.0); 3]).await;
-    let adapter = models(&server, true)
-        .with_episode_config(EpisodeConfig {
-            decision_context_tokens: 32,
-            ..Default::default()
-        })
-        .unwrap();
-    let mut input = split();
-    input.open_chapter = "older unresolved state ".repeat(1000);
-    assert!(adapter.decide(input).await.unwrap().choice.is_none());
-    let calls = server.decisions.lock().unwrap();
-    let text = &calls[0].input;
-    let state = text
-        .strip_prefix("ACCUMULATED OPEN CHAPTER STATE:\n")
-        .unwrap()
-        .split("\n\nNEXT BOUNDARIES")
-        .next()
-        .unwrap();
-    let tokenizer =
-        tiktoken_rs::bpe_for_tokenizer(tiktoken_rs::tokenizer::Tokenizer::O200kBase).unwrap();
-    assert!(tokenizer.encode_ordinary(state).len() <= 32);
-}
-
-#[test]
-fn related_links_keep_unmatched_quotes_drop_unknown_and_parse_none() {
-    let previous = vec![chapter("A"), chapter("B")];
-    let (clean, ids, evidence) = parse_related(
-        "# Title\nBody\nRelated: A (user: \"have; more work\"); B (user: \"not said\"); unknown (user: \"have more work\")",
-        &previous,
-        &["Have;  more work".into()],
-    );
-    assert_eq!(clean, "# Title\nBody");
-    assert_eq!(ids, vec!["A", "B"]);
-    assert_eq!(evidence[0].related_quote_matched, Some(true));
-    assert_eq!(evidence[1].related_quote_matched, Some(false));
-    assert!(
-        parse_related("# Title\nBody\nRelated: none", &previous, &[])
-            .1
-            .is_empty()
-    );
-    assert!(
-        parse_related(
-            "# Title\nBody\nRelated: nope (user: \"hi\")",
-            &previous,
-            &[]
-        )
-        .1
-        .is_empty()
-    );
-    assert!(
-        parse_related("# Title\nBody\nRelated: A (user: \"broken)", &previous, &[])
-            .1
-            .is_empty()
-    );
-}
 #[tokio::test]
 async fn transport_retries_remain_bounded_without_cosmetic_summary_retries() {
     let server = serve(vec![
@@ -809,7 +311,7 @@ async fn embedded_markup_after_prose_is_rejected_and_traced_with_its_reason() {
         let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
         registry.insert("opencode", server.clone()).unwrap();
         let models = HttpEpisodeModels::from_registry(
-            EpisodeModelConfig::default(),
+            deepseek_config(),
             Arc::new(registry),
             Some(trace.clone()),
         )
@@ -852,9 +354,11 @@ async fn invalid_memory_uses_role_retry_and_fallback_and_keeps_every_attempt_usa
     let good = serve(vec![chat("Done. Open: none")]).await;
     let mut registry = ProviderRegistry::new("first", bad.clone());
     registry.insert("second", good.clone()).unwrap();
+    let mut roles = ModelRoles::default();
+    roles.summary.models = vec!["first/flash".into(), "second/flash".into()];
     let adapter = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
-            roles: ModelRoles::for_models("first/flash".into(), "second/flash".into()),
+            roles,
             retry_base_delay: Duration::ZERO,
         },
         Arc::new(registry),
@@ -875,7 +379,7 @@ async fn invalid_memory_uses_role_retry_and_fallback_and_keeps_every_attempt_usa
         chat("Evidence retained."),
     ])
     .await;
-    let mut roles = ModelRoles::for_models("single/flash".into(), String::new());
+    let mut roles = ModelRoles::for_models("single/flash".into());
     roles.summary.repeats = Some(2);
     let adapter = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
@@ -893,145 +397,40 @@ async fn invalid_memory_uses_role_retry_and_fallback_and_keeps_every_attempt_usa
 }
 
 #[tokio::test]
-async fn invalid_chapter_body_falls_back_before_accepting_memory() {
-    let bad = serve(vec![chat("# Missing body\nRelated: none")]).await;
-    let good = serve(vec![chat(
-        "# Fix state\nVerified failure remains [source-id].\nRelated: none",
-    )])
-    .await;
-    let mut registry = ProviderRegistry::new("first", bad.clone());
-    registry.insert("second", good.clone()).unwrap();
-    let adapter = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles: ModelRoles::for_models("first/flash".into(), "second/flash".into()),
-            retry_base_delay: Duration::ZERO,
-        },
-        Arc::new(registry),
-        None,
-    )
-    .unwrap();
-    let result = adapter
-        .close_chapter(ChapterInput {
-            session_id: "session".into(),
-            episodes: vec!["Evidence".into()],
-            previous_chapters: vec![],
-            typed_user_texts: vec![],
-            task_instructions: vec![],
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.description, "Fix state");
-    assert_eq!(result.summary, "Verified failure remains [source-id].");
-    assert_eq!(result.usage.input_tokens, 34);
-}
-
-#[tokio::test]
-async fn untitled_chapter_keeps_prose_and_validates_related_evidence() {
-    let text = "Observed exit 2 [source-m2/call-c2].\nOpen: verification.\nRelated: A (user: \"original task\")";
-    let server = serve(vec![chat(text)]).await;
-    let result = models(&server, false)
-        .close_chapter(ChapterInput {
-            session_id: "session".into(),
-            episodes: vec!["Exact evidence".into()],
-            previous_chapters: vec![chapter("A")],
-            typed_user_texts: vec!["do original task".into()],
-            task_instructions: Vec::new(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.description, "Observed exit 2 [source-m2/call-c2].");
-    assert_eq!(
-        result.summary,
-        "Observed exit 2 [source-m2/call-c2].\nOpen: verification."
-    );
-    assert_eq!(result.related_ids, vec!["A"]);
-    assert_eq!(result.related_evidence[0].quote, "original task");
-    assert_eq!(server.requests.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn chapter_without_content_after_related_extraction_fails_with_usage() {
-    let server = serve(vec![chat(" \nRelated: none")]).await;
-    let error = models(&server, false)
-        .close_chapter(ChapterInput {
-            session_id: "session".into(),
-            episodes: vec!["Exact evidence".into()],
-            previous_chapters: Vec::new(),
-            typed_user_texts: Vec::new(),
-            task_instructions: Vec::new(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        bubblepaw_runner::provider::decision_error_usage(&error)
-            .unwrap()
-            .input_tokens,
-        17
-    );
-    assert_eq!(server.requests.lock().unwrap().len(), 1);
-}
-#[tokio::test]
 async fn role_retries_only_unpublished_provider_errors() {
-    for (role, decide) in [("chat", false), ("decision", true)] {
-        for status in [StatusCode::BAD_GATEWAY, StatusCode::TOO_MANY_REQUESTS] {
-            for published in [false, true] {
-                let label = format!("{role} role, {status}, published={published}");
-                let mut replies = vec![(status, json!({"published":published,"context":true}))];
-                if decide {
-                    replies.extend([
-                        decision(0.1, 0.8, 0.1),
-                        decision(0.1, 0.8, 0.1),
-                        decision(0.1, 0.8, 0.1),
-                    ]);
-                } else {
-                    replies.push(chat("# Recovered\nBody"));
-                }
-                let server = serve(replies).await;
-                let result = if decide {
-                    models(&server, true)
-                        .decide(split())
-                        .await
-                        .map(|answer| answer.choice.unwrap_or_default())
-                } else {
-                    models(&server, false)
-                        .summarize(summary())
-                        .await
-                        .map(|summary| summary.title)
-                };
-                // Chat roles call the chat endpoint; the decision role calls the decisions endpoint.
-                let calls = if decide {
-                    server.decisions.lock().unwrap().len()
-                } else {
-                    server.requests.lock().unwrap().len()
-                };
-                let replies_left = server.replies.lock().unwrap().len();
-                if published {
-                    let error = result.unwrap_err();
-                    let typed = ProviderError::of(&error).unwrap();
-                    assert!(typed.published, "{label}");
-                    assert_eq!(
-                        typed.kind,
-                        if status == StatusCode::TOO_MANY_REQUESTS {
-                            ProviderErrorKind::RateLimit { resets_at: None }
-                        } else {
-                            ProviderErrorKind::Transient
-                        },
-                        "{label}"
-                    );
-                    assert_eq!(calls, 1, "{label}");
-                    assert_eq!(replies_left, if decide { 3 } else { 1 }, "{label}");
-                } else {
-                    assert_eq!(
-                        result.unwrap(),
-                        if decide { "u2" } else { "Recovered" },
-                        "{label}"
-                    );
-                    assert_eq!(calls, if decide { 4 } else { 2 }, "{label}");
-                    assert_eq!(replies_left, 0, "{label}");
-                }
-                if decide {
-                    assert!(server.requests.lock().unwrap().is_empty(), "{label}");
-                }
+    for status in [StatusCode::BAD_GATEWAY, StatusCode::TOO_MANY_REQUESTS] {
+        for published in [false, true] {
+            let label = format!("chat role, {status}, published={published}");
+            let replies = vec![
+                (status, json!({"published":published,"context":true})),
+                chat("# Recovered\nBody"),
+            ];
+            let server = serve(replies).await;
+            let result = models(&server, false)
+                .summarize(summary())
+                .await
+                .map(|summary| summary.title);
+            let calls = server.requests.lock().unwrap().len();
+            let replies_left = server.replies.lock().unwrap().len();
+            if published {
+                let error = result.unwrap_err();
+                let typed = ProviderError::of(&error).unwrap();
+                assert!(typed.published, "{label}");
+                assert_eq!(
+                    typed.kind,
+                    if status == StatusCode::TOO_MANY_REQUESTS {
+                        ProviderErrorKind::RateLimit { resets_at: None }
+                    } else {
+                        ProviderErrorKind::Transient
+                    },
+                    "{label}"
+                );
+                assert_eq!(calls, 1, "{label}");
+                assert_eq!(replies_left, 1, "{label}");
+            } else {
+                assert_eq!(result.unwrap(), "Recovered", "{label}");
+                assert_eq!(calls, 2, "{label}");
+                assert_eq!(replies_left, 0, "{label}");
             }
         }
     }
@@ -1150,8 +549,8 @@ fn http_models(server: &FakeHttp) -> HttpEpisodeModels {
     .unwrap();
     HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
+            roles: ModelRoles::for_models("opencode/deepseek-v4.1-flash".into()),
             retry_base_delay: Duration::ZERO,
-            ..Default::default()
         },
         Arc::new(registry),
         None,
@@ -1214,27 +613,18 @@ async fn actual_http_retry_exhaustion_retains_usage_without_derived_memory_and_m
     Ok(())
 }
 #[tokio::test]
-async fn summary_and_chapter_roles_resolve_independently_and_skip_unavailable_keys() {
+async fn summary_role_resolves_and_skips_unavailable_keys() {
     use bubblepaw_runner::{model_roles::ModelRoles, provider::ProviderRegistry};
     let summary_provider = Arc::new(MainFake {
-        requests: Mutex::new(Vec::new()),
-    });
-    let chapter_provider = Arc::new(MainFake {
         requests: Mutex::new(Vec::new()),
     });
     let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
     registry
         .insert("summary", summary_provider.clone())
         .unwrap();
-    registry
-        .insert("chapter", chapter_provider.clone())
-        .unwrap();
-    let mut roles =
-        ModelRoles::for_models("summary/summary-model".into(), "main/main-model".into());
+    let mut roles = ModelRoles::for_models("summary/summary-model".into());
     roles.summary.models.insert(0, "missing/no-key".into());
     roles.summary.reasoning_effort = ReasoningEffort::High;
-    roles.chapter.models = vec!["missing/no-key".into(), "chapter/chapter-model".into()];
-    roles.chapter.reasoning_effort = ReasoningEffort::Medium;
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,
@@ -1248,129 +638,11 @@ async fn summary_and_chapter_roles_resolve_independently_and_skip_unavailable_ke
         models.summarize(summary()).await.unwrap().model,
         "summary-model"
     );
-    assert_eq!(
-        models
-            .close_chapter(ChapterInput {
-                session_id: "session".into(),
-                episodes: vec!["# Episode\nFacts".into()],
-                previous_chapters: vec![],
-                typed_user_texts: vec![],
-                task_instructions: Vec::new(),
-            })
-            .await
-            .unwrap()
-            .model,
-        "chapter-model"
-    );
     assert_eq!(summary_provider.requests.lock().unwrap().len(), 1);
-    assert_eq!(chapter_provider.requests.lock().unwrap().len(), 1);
     assert_eq!(
         summary_provider.requests.lock().unwrap()[0].reasoning_effort,
         Some(ReasoningEffort::High)
     );
-    assert_eq!(
-        chapter_provider.requests.lock().unwrap()[0].reasoning_effort,
-        Some(ReasoningEffort::Medium)
-    );
-}
-#[tokio::test]
-async fn configured_split_role_threshold_is_applied_without_changing_default() {
-    use bubblepaw_runner::model_roles::ModelRoles;
-    let server = serve(vec![decision(0.1, 0.75, 0.15); 3]).await;
-    let mut roles =
-        ModelRoles::for_models("opencode/deepseek-v4.1-flash".into(), "main/main".into());
-    assert_eq!(roles.decider.threshold, None);
-    assert_eq!(
-        roles.decider.decision_settings("openai/gpt-6-luna"),
-        (1, 0.6)
-    );
-    roles.decider.models = vec!["fixture/decision-model".into()];
-    assert_eq!(
-        roles.decider.decision_settings(&roles.decider.models[0]),
-        (3, 0.8)
-    );
-    roles.decider.threshold = Some(0.9);
-    let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
-    registry.insert_decision("fixture", server.clone()).unwrap();
-    roles.decider.models = vec!["fixture/decision-model".into()];
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles,
-            ..Default::default()
-        },
-        Arc::new(registry),
-        None,
-    )
-    .unwrap();
-    let result = models.decide(split()).await.unwrap();
-    assert_eq!(result.choice, None);
-    assert!((1.0 - result.probabilities[2] - 0.85).abs() < 1e-12);
-}
-#[tokio::test]
-async fn zero_split_threshold_honors_none_instead_of_forcing_a_chapter() {
-    for (distribution, expected) in [
-        ((0.0, 0.0, 1.0), None),
-        ((0.1, 0.2, 0.7), None),
-        ((0.5, 0.0, 0.5), None),
-        ((0.2, 0.6, 0.2), Some("u2")),
-    ] {
-        let server = serve(vec![decision(
-            distribution.0,
-            distribution.1,
-            distribution.2,
-        )])
-        .await;
-        let mut roles =
-            ModelRoles::for_models("opencode/deepseek-v4.1-flash".into(), "main/main".into());
-        roles.decider.models = vec!["fixture/decision-model".into()];
-        roles.decider.repeats = Some(1);
-        roles.decider.threshold = Some(0.0);
-        let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
-        registry.insert_decision("fixture", server).unwrap();
-        let models = HttpEpisodeModels::from_registry(
-            EpisodeModelConfig {
-                roles,
-                ..Default::default()
-            },
-            Arc::new(registry),
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            models.decide(split()).await.unwrap().choice.as_deref(),
-            expected
-        );
-    }
-    // The actual Flash profile uses an LLM choice with one episode boundary.
-    for (answer, expected) in [
-        ("{\"choice\":\"none\"}", None),
-        ("{\"choice\":\"1\"}", Some("u1")),
-        ("invalid JSON", None),
-    ] {
-        let server = serve(vec![chat(answer)]).await;
-        let mut roles =
-            ModelRoles::for_models("opencode/deepseek-v4.1-flash".into(), "main/main".into());
-        roles.decider.models = vec!["llm/opencode/deepseek-v4.1-flash".into()];
-        roles.decider.repeats = Some(1);
-        roles.decider.threshold = Some(0.0);
-        let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
-        registry.insert("opencode", server).unwrap();
-        let models = HttpEpisodeModels::from_registry(
-            EpisodeModelConfig {
-                roles,
-                ..Default::default()
-            },
-            Arc::new(registry),
-            None,
-        )
-        .unwrap();
-        let mut input = split();
-        input.options.truncate(1);
-        assert_eq!(
-            models.decide(input).await.unwrap().choice.as_deref(),
-            expected
-        );
-    }
 }
 #[tokio::test]
 async fn empty_summary_and_background_drain_failures_are_traced_with_usage() -> Result<()> {
@@ -1385,7 +657,7 @@ async fn empty_summary_and_background_drain_failures_are_traced_with_usage() -> 
     let mut registry = ProviderRegistry::new("main", Arc::new(NoProvider));
     registry.insert("opencode", server.clone()).unwrap();
     let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig::default(),
+        deepseek_config(),
         Arc::new(registry),
         Some(trace.clone()),
     )
@@ -1464,35 +736,6 @@ async fn empty_summary_and_background_drain_failures_are_traced_with_usage() -> 
     assert!(records.iter().all(|record| record["payload"].is_null()));
     Ok(())
 }
-#[tokio::test]
-async fn manual_focus_is_an_extra_summary_instruction_for_one_request() -> Result<()> {
-    let provider = serve(vec![
-        chat("# Episode\nExact decisions."),
-        chat("# Episode\nExact decisions."),
-    ])
-    .await;
-    let adapter = models(&provider, false);
-    let mut focused = summary();
-    focused.focus = Some("Preserve exact file paths and failed attempts".into());
-    adapter.summarize(focused).await?;
-    adapter.summarize(summary()).await?;
-    let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(
-        requests[0]
-            .system_prompt
-            .contains("Preserve exact file paths and failed attempts")
-    );
-    assert!(
-        !requests[1]
-            .system_prompt
-            .contains("For this manual compaction")
-    );
-    assert!(requests.iter().all(|request| request.tools.is_empty()));
-    Ok(())
-}
-#[path = "episode_models/chapter_compat.rs"]
-mod chapter_compat;
 
-#[path = "episode_models/decider_config.rs"]
-mod decider_config;
+#[path = "episode_models/manual_focus.rs"]
+mod manual_focus;

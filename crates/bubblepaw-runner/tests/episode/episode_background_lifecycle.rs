@@ -8,10 +8,7 @@ use bubblepaw_core::{
 };
 use bubblepaw_runner::{
     episode_background::EpisodeBackground,
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
     summarization::{LcmConfig, SummarizingContext, SummaryConfig},
 };
@@ -59,17 +56,6 @@ impl Drop for ActiveCall<'_> {
 }
 #[async_trait]
 impl EpisodeModels for ScriptedModels {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len()];
-        probabilities.push(1.0);
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "script".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
         self.inputs.lock().unwrap().push(input);
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -82,19 +68,6 @@ impl EpisodeModels for ScriptedModels {
         Ok(SummaryResult {
             title: "Progress".into(),
             summary: "Retained task progress.".into(),
-            model: "script".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        Ok(ChapterResult {
-            description: "Task progress".into(),
-            summary: "Retained task progress.".into(),
-            related_ids: vec![],
-            related_evidence: vec![],
-            decisions: None,
-            sections: None,
             model: "script".into(),
             usage: Usage::default(),
             reasoning: None,

@@ -34,9 +34,7 @@ async fn bound_preparation_shares_pending_meter_calibration_and_token_cache() ->
     )?);
     let clone = context.as_ref().clone();
     let wrapper = crate::usage::UsageContext::new(store, context.clone());
-    assert!(Arc::ptr_eq(&context.worker, &clone.worker));
-    assert!(Arc::ptr_eq(&context.meters, &clone.meters));
-    assert!(Arc::ptr_eq(&context.token_cache, &clone.token_cache));
+    assert!(context.shares_state_with(&clone));
     let (_, prepared) = prepare_main(
         &wrapper,
         Arc::new(Projection(4096)),
@@ -49,7 +47,7 @@ async fn bound_preparation_shares_pending_meter_calibration_and_token_cache() ->
     )
     .await?;
     assert!(prepared.notice.is_none());
-    assert_eq!(context.meters.lock().unwrap()[&session].pending, 4096);
+    assert_eq!(context.meter_pending(&session), 4096);
     wrapper.observe_response(
         &session,
         &ModelResponse {
@@ -60,13 +58,10 @@ async fn bound_preparation_shares_pending_meter_calibration_and_token_cache() ->
             ..Default::default()
         },
     );
-    assert_eq!(
-        clone.meters.lock().unwrap()[&session].anchor,
-        Some((4096, 8192))
-    );
+    assert_eq!(clone.meter_anchor(&session), Some((4096, 8192)));
     context.message_tokens(&message);
-    let after = context.token_cache.lock().unwrap().computations;
+    let after = context.token_cache_computations();
     clone.message_tokens(&message);
-    assert_eq!(clone.token_cache.lock().unwrap().computations, after);
+    assert_eq!(clone.token_cache_computations(), after);
     Ok(())
 }

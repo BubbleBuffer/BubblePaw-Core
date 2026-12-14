@@ -51,18 +51,14 @@ base_url = "https://openrouter.ai/api/alpha/decisions"
 key_env = "OPENROUTER_API_KEY"
 
 [roles]
-summary = { models = ["opencode/deepseek-v4.1-flash", "main"], reasoning_effort = "low" }
-chapter = { models = ["summary"], reasoning_effort = "low" }
-# No built-in decider: this example names its decider chain explicitly. Without it, episode decisions fail with an error naming roles.decider.
-decider = { models = ["openai/gpt-6-luna", "llm/summary", "llm/main"], reasoning_effort = "low" }
+# Empty summary.models uses the active main model and inherits its prompt prefix.
+summary = { models = [], reasoning_effort = "low" }
 # The approver makes one yes/no decision per call: no repeats or threshold.
 approver = { models = ["openai/gpt-6-luna", "llm/summary", "llm/main"], reasoning_effort = "low" }
 # Effort: low | medium | high | xhigh | max. Never disabled/none.
 # --set roles.summary.reasoning_effort=high
-# For Haiku decisions: --set 'roles.decider=["llm/opencode-messages/claude-haiku-5-5"]'
 
 [context]
-strategy = "lcm" # lcm | classical
 compact_threshold_tokens = 256000
 auto_summarize = true
 retry_base_ms = 500
@@ -70,12 +66,7 @@ retry_base_ms = 500
 
 [context.lcm]
 summary_input = "auto" # auto | fork | episode: auto forks the main prefix where the provider supports it, else uses episode input.
-decider_enabled = true # false skips semantic decisions; summary gathering still runs.
-chapter_rollover_tokens = 0 # Positive values close chapters at this summary-token size.
-chapter_budget_percent = 10 # Share of the context threshold for closed-chapter summaries; 0 removes the cap.
-
-[context.classical]
-verbatim_user_tokens = 20000
+chapter_budget_percent = 10 # Share of the context threshold for retained episode summaries; 0 removes the cap.
 
 [approvals]
 confirm = "ask" # ask | allow | deny | auto

@@ -18,7 +18,7 @@ async fn legacy_view_serves_its_frozen_system_prompt_and_prefix_unchanged() -> R
         store.clone(),
         Arc::new(crate::provider::ScriptedProvider::new("unused")),
         SummaryConfig::default(),
-        Some(notes),
+        Some(notes as _),
     )?
     .with_auto_summarize(false);
     assert!(!has_inventory(

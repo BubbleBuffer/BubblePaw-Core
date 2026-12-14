@@ -523,20 +523,18 @@ async fn configured_summary_alias_drives_high_effort_messages_decision_votes() {
         env: Vec::new(),
         cli: vec![
             Override::set(r#"roles.summary=["opencode-messages/claude-haiku-5-5"]"#).unwrap(),
-            Override::set(
-                r#"roles.decider={models=["llm/summary"],repeats=3,reasoning_effort="high"}"#,
-            )
-            .unwrap(),
+            Override::set(r#"roles.approver={models=["llm/summary"],reasoning_effort="high"}"#)
+                .unwrap(),
         ],
     })
     .unwrap()
     .settings()
     .unwrap();
     assert_eq!(
-        settings.roles.decider.models,
+        settings.roles.approver.models,
         ["llm/opencode-messages/claude-haiku-5-5"]
     );
-    let replies = [true, false, true]
+    let replies = [true]
         .iter()
         .map(|value| {
             (
@@ -561,19 +559,19 @@ async fn configured_summary_alias_drives_high_effort_messages_decision_votes() {
     req.questions.truncate(1);
     let response = settings
         .roles
-        .decider
+        .approver
         .decide(&registry, req, CancellationToken::new())
         .await
         .unwrap();
     assert!(
-        matches!(response.answers[0].kind,AnswerKind::Predicate {probability} if (probability-2.0/3.0).abs()<1e-12)
+        matches!(response.answers[0].kind, AnswerKind::Predicate { probability } if (probability - 1.0).abs() < 1e-12)
     );
     assert_eq!(
         (response.usage.input_tokens, response.usage.output_tokens),
-        (180, 12)
+        (60, 4)
     );
     let requests = fixture.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 1);
     for (_, body) in requests.iter() {
         assert_eq!(body["output_config"]["effort"], "high");
         assert_eq!(body["thinking"], json!({"type":"adaptive"}));

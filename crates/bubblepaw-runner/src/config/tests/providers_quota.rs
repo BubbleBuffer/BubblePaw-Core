@@ -16,7 +16,7 @@ fn config_output_shows_sources_and_never_provider_secret_values() {
     );
     opts.cli = vec![
         Override::set("providers.opencode.key_env='BUBBLEPAW_PRIVATE_KEY'").unwrap(),
-        Override::set("context.strategy=classical").unwrap(),
+        Override::set("context.compact_threshold_tokens=150000").unwrap(),
     ];
     let config = EffectiveConfig::load(opts).unwrap();
     let rendered = config.render().unwrap();
@@ -243,7 +243,7 @@ fn quoted_env_key_name_exempts_prefixed_credentials() {
 fn malformed_set_path_and_provider_id_are_rejected() {
     let root = tempfile::tempdir().unwrap();
     for assignment in [
-        "context..strategy=lcm",
+        "context..compact_threshold_tokens=1000",
         "providers.invalid/name={kind='responses',base_url='http://localhost',key_env='KEY'}",
     ] {
         let mut opts = options(root.path());
@@ -253,20 +253,20 @@ fn malformed_set_path_and_provider_id_are_rejected() {
 }
 
 #[test]
-fn disabled_default_summary_preserves_explicit_decision_models() {
+fn disabled_default_opencode_preserves_explicit_decision_models() {
     let root = tempfile::tempdir().unwrap();
     let mut opts = options(root.path());
     opts.cli = vec![
         Override::set("providers.opencode.base_url=''").unwrap(),
-        Override::set("roles.decider='llm/opencode/deepseek-v4.1-flash'").unwrap(),
-        Override::set("roles.chapter='summary'").unwrap(),
+        Override::set("roles.approver='llm/opencode/deepseek-v4.1-flash'").unwrap(),
+        Override::set("roles.summary='main'").unwrap(),
     ];
     let settings = EffectiveConfig::load(opts).unwrap().settings().unwrap();
     assert_eq!(
-        settings.roles.decider.models,
+        settings.roles.approver.models,
         ["llm/opencode/deepseek-v4.1-flash"]
     );
-    assert_eq!(settings.roles.chapter.models, ["codex/gpt-6-luna"]);
+    assert_eq!(settings.roles.summary.models, ["codex/gpt-6-luna"]);
 }
 
 #[test]

@@ -19,7 +19,6 @@ kind='scripted'
 models=[{id='first'},{id='second'}]
 [roles]
 summary=['demo/second','main']
-chapter=['summary']
 [context]
 auto_summarize=false
 [agents]
@@ -98,10 +97,6 @@ async fn a_configured_host_sees_the_cli_hosts_providers_and_roles() {
     let models = |role: &bubblepaw_runner::model_roles::ModelRole| role.models.clone();
     assert_eq!(
         models(&config.settings().roles.summary),
-        ["demo/second", "demo/first"]
-    );
-    assert_eq!(
-        models(&config.settings().roles.chapter),
         ["demo/second", "demo/first"]
     );
     // `bubblepaw config` prints the layered configuration, roles included.

@@ -104,7 +104,7 @@ async fn untraced_summary_fork_appends_to_the_root_turn_in_the_serving_log() -> 
     assert!(!root.messages.is_empty(), "the root turn sent messages");
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
-            roles: ModelRoles::for_models("script/model".into(), String::new()),
+            roles: ModelRoles::for_models("script/model".into()),
             retry_base_delay: Duration::ZERO,
         },
         registry,

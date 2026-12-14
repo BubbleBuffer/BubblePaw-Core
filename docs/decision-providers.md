@@ -6,12 +6,11 @@ fallback. Two provider kinds sit in one registry:
 - **LLM providers** generate text and tool calls (see [providers.md](providers.md)).
 - **Decision providers** answer typed questions with probabilities.
 
-Context strategies and approvals consume models through named **roles**. Each role is
-resolved through the registry, so changing a model is a config change, not a code change.
-
-Why: the episode decider was hardcoded to Jev over the OpenRouter Decisions API, with
-an ad-hoc fallback to chat models. OpenAI now offers a Decisions API (`gpt-6-luna`).
-Automatic tool-call checks need the same primitive.
+Tool-call auto-approval checks consume models through `roles.approver`,
+resolved through the registry so changing a model is a config change rather
+than a code change. (Compaction now uses `roles.summary`, defaulting to active
+`main` prefix-branching; the earlier `roles.decider` / `roles.chapter` split
+was removed.)
 
 ## Built (2026-10-08)
 
@@ -81,7 +80,7 @@ Details pinned while building:
   `approved` row with `auto <model> p=<p>` before emitting the existing events.
   Below-threshold, refusal and provider errors fall through to Ask. Run
   cancellation interrupts the check and the ordinary cancellation path.
-- CLI: `--decider`, `--approver`, `--summary-model`, `--auto-approve [model]`,
+- CLI: `--approver`, `--summary-model`, `--auto-approve [model]`,
   and `--confirm-auto <tool,...>`. `--episode-summary-model` remains an alias;
   legacy endpoint, key-env and reasoning flags remain supported. A qualified
   summary model selects a registry provider; a bare name uses the configured
@@ -140,25 +139,20 @@ to the registry's `DecisionProvider::decide`, or use role configuration:
 models = ["opencode-messages/claude-haiku-5-5"]
 reasoning_effort = "low"
 
-[roles.decider]
+[roles.approver]
 models = ["llm/summary"]
-repeats = 3
 reasoning_effort = "low"
 ```
 
-Config resolves `llm/summary` to the concrete Messages address. Each predicate,
-choice or score answer is a hard vote. For example, two true predicates in three
-samples produce confidence 2/3. This is vote share, not calibrated probability;
-calibrated decisions remain on Luna/Jev. Native council/tool calls use the LLM
-address `opencode-messages/claude-haiku-5-5` without the `llm/` prefix.
+Config resolves `llm/summary` to the concrete Messages address. Native
+council/tool calls use the LLM address `opencode-messages/claude-haiku-5-5`
+without the `llm/` prefix.
 
 ## Roles
 
 | Role | Kind | Consumer | Default |
 |---|---|---|---|
-| `summary` | LLM | episode summaries, classical rolling summary | `deepseek-v4.1-flash` (opencode go) |
-| `chapter` | LLM | chapter close and Related | same as `summary` |
-| `decider` | decision | episode split | none built in; set `roles.decider` (for example `openai/gpt-6-luna`, then `llm/<summary>`, then `llm/<main>`); selected Luna: repeats 1, threshold 0.6; other models: repeats 3, threshold 0.8 |
+| `summary` | LLM | episode summaries & branch forks | `[]` (active `main` model / prefix fork) |
 | `approver` | decision | `auto` approvals | none built in; set `roles.approver`; one yes/no call, no repeats or threshold (setting either is rejected) |
 
 - A role names one model or an ordered fallback list. A model whose key is missing

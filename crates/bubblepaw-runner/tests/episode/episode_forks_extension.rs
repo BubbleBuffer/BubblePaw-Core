@@ -103,7 +103,7 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
         .await?;
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
-            roles: ModelRoles::for_models(request.model.clone(), request.model.clone()),
+            roles: ModelRoles::for_models(request.model.clone()),
             retry_base_delay: Duration::ZERO,
         },
         registry.clone(),

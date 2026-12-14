@@ -28,26 +28,22 @@ pub struct ModelRole {
 #[derive(Clone, Debug)]
 pub struct ModelRoles {
     pub summary: ModelRole,
-    pub chapter: ModelRole,
-    pub decider: ModelRole,
     pub approver: ModelRole,
 }
 impl Default for ModelRoles {
     fn default() -> Self {
-        Self::for_models("opencode/deepseek-v4.1-flash".into(), String::new())
+        Self::for_models(String::new())
     }
 }
 impl ModelRoles {
     pub fn validate(&self) -> Result<()> {
-        // Decision roles may stay empty. Their first use fails with unconfigured_decision_role.
+        // Roles may stay empty: summary falls back to the active main model;
+        // approver fails at first use with unconfigured_decision_role if unused.
         ensure!(
             self.approver.repeats.is_none() && self.approver.threshold.is_none(),
             "roles.approver.repeats and roles.approver.threshold are not supported: the approver makes one yes/no decision; remove the key"
         );
-        for role in [&self.summary, &self.chapter] {
-            ensure!(!role.models.is_empty(), "Role requires at least one model");
-        }
-        for role in [&self.summary, &self.chapter, &self.decider, &self.approver] {
+        for role in [&self.summary, &self.approver] {
             ensure!(
                 role.repeats.is_none_or(|repeats| repeats > 0),
                 "Role repeats must be positive"
@@ -67,46 +63,31 @@ impl ModelRoles {
                 );
             }
         }
-        for role in [&self.decider, &self.approver] {
-            for model in &role.models {
-                if let Some(llm) = model.strip_prefix("llm/") {
-                    ensure!(
-                        llm.split_once('/')
-                            .is_some_and(|(provider, name)| !provider.trim().is_empty()
-                                && !name.trim().is_empty()),
-                        "LLM decision model must be qualified as llm/<provider>/<model>: {model:?}"
-                    );
-                }
+        for model in &self.approver.models {
+            if let Some(llm) = model.strip_prefix("llm/") {
+                ensure!(
+                    llm.split_once('/')
+                        .is_some_and(|(provider, name)| !provider.trim().is_empty()
+                            && !name.trim().is_empty()),
+                    "LLM decision model must be qualified as llm/<provider>/<model>: {model:?}"
+                );
             }
         }
         Ok(())
     }
-    pub fn for_models(summary: String, main: String) -> Self {
-        let mut summaries = vec![summary.clone()];
-        if !main.is_empty() && !summaries.contains(&main) {
-            summaries.push(main.clone());
-        }
-        // Decision roles have no built-in models. They must be configured explicitly.
+    pub fn for_models(main: String) -> Self {
+        let summaries = if main.is_empty() {
+            Vec::new()
+        } else {
+            vec![main]
+        };
+        // Approver has no built-in model: it must be configured explicitly when auto-approve is used.
         Self {
             summary: ModelRole {
-                models: summaries.clone(),
-                reasoning_effort: ReasoningEffort::Low,
-                repeats: Some(1),
-                threshold: Some(0.0),
-                max_output_tokens: None,
-            },
-            chapter: ModelRole {
                 models: summaries,
                 reasoning_effort: ReasoningEffort::Low,
                 repeats: Some(1),
                 threshold: Some(0.0),
-                max_output_tokens: None,
-            },
-            decider: ModelRole {
-                models: Vec::new(),
-                reasoning_effort: ReasoningEffort::Low,
-                repeats: None,
-                threshold: None,
                 max_output_tokens: None,
             },
             approver: ModelRole {

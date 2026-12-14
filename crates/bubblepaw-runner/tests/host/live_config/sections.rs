@@ -45,10 +45,10 @@ async fn context_section_subscribers_see_live_keys_only() {
     assert!(!live.auto_summarize);
     // A startup-only context key is reported and leaves the section untouched.
     fixture.write(&config(
-        "[context]\nwindow_tokens=64000\nauto_summarize=false\nstrategy='classical'\n",
+        "[context]\nwindow_tokens=64000\nauto_summarize=false\nretry_base_ms=999\n",
     ));
     let report = fixture.live.reload(None).await;
-    assert_eq!(report.restart_keys, ["context.strategy"]);
+    assert_eq!(report.restart_keys, ["context.retry_base_ms"]);
     assert!(!context.has_changed().unwrap());
     fixture.shutdown().await;
 }

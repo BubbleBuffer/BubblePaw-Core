@@ -33,15 +33,15 @@ address, not the executable path. There is no remote certificate/data-path key.
   and 3, so a run (replay, tests, CI) depends on one known file.
 - **Every key can be overridden**, with no hand-written flag needed per key:
   - Env: `BUBBLEPAW_` plus the key path in upper case, with `__` between levels,
-    for example `BUBBLEPAW_CONTEXT__STRATEGY=classical` or
+    for example `BUBBLEPAW_CONTEXT__WINDOW_TOKENS=128000` or
     `BUBBLEPAW_ROLES__SUMMARY='["opencode/deepseek-v4.1-flash"]'`.
   - CLI: repeatable `--set <key.path>=<value>`, for example
-    `--set context.strategy=classical`.
+    `--set context.window_tokens=128000`.
   - Values parse as TOML (lists, tables, numbers, booleans). Anything that does
     not parse is a plain string.
   - Unknown keys are errors, not silently ignored.
-- Common keys keep short flags (`--model`, `--decider`, `--summary-model`,
-  `--context-strategy`, `--auto-approve`, ...). They are aliases for `--set`.
+- Common keys keep short flags (`--model`, `--approver`, `--summary-model`,
+  `--auto-approve`, ...). They are aliases for `--set`.
 - `bubblepaw config` prints the effective merged config, naming the layer each
   value came from.
 
@@ -427,7 +427,7 @@ triggers the two reconcilers that must report back or re-derive state: `McpHost:
 (`publish_tools`, which also re-registers agent tools and the web sources).
 
 Sections are published together with each accepted generation. A startup-only key
-that changes (storage, `context.strategy`, `context.lcm.*`, `agent.*` except `agent.toolset`) is not
+that changes (storage, `context.lcm.*`, `context.memory_files`, `context.retry_base_ms`, `agent.*` except `agent.toolset`) is not
 published; `ReloadReport.restart_keys` names it, and `restart_needed` is its
 non-empty case. Approvals/tools, web, exec, agents and skills still reach their
 components by direct calls from `LiveConfig`.
@@ -556,13 +556,10 @@ key_env = "OPENCODE_API_KEY"
 key_env = "OPENAI_API_KEY"
 
 [roles]
-summary  = ["opencode/deepseek-v4.1-flash", "main"]
-chapter  = "summary"
-decider  = ["openai/gpt-6-luna", "llm/summary"]
+summary  = ["main"]
 approver = ["openai/gpt-6-luna"]
 
 [context]
-strategy = "lcm"                     # lcm | classical
 memory_files = true                   # AGENTS.md + CLAUDE.md; restart-only switch
 compact_threshold_tokens = 200000
 # window_tokens = 400000            # omitted: the model's catalog window
@@ -577,27 +574,17 @@ dirs = []                             # extra skill collections after project an
 enabled = true                        # live: false leaves this one skill out of new catalogs
 
 [context.lcm]
-summary_input = "auto"               # auto | fork | episode: auto forks the main prefix where the provider can (Chat, Messages, Responses, Claude Code extension), else episode input (an extension without `summary_fork`); fork errors if it cannot
-episode_prompt = "v2"               # v2 | v3: v3 adds a gist line and an Actions: log
-chapter_prompt = "v1"               # v1 | v2: v2 adds decisions and sections
-decider_enabled = true              # false skips semantic chapter decisions; volume rollover remains available
+summary_input = "auto"               # auto | fork | episode: auto forks the main prefix where the provider can (Chat, Messages, Responses, Claude Code extension), else episode input; fork errors if it cannot
 source_target_tokens = 24000
 source_max_tokens = 32000
 summary_target_tokens = 2000
-chapter_summary_max_tokens = 8000
-chapter_description_tokens = 300
-chapter_budget_percent = 10          # closed-chapter summaries may take this percent of the view threshold; oldest are left out, newest stays; 0 = no cap
-chapter_rollover_tokens = 0          # disabled; positive values explicitly opt into volume rollover
-decision_context_tokens = 4000  # accumulated open-chapter decision input
+chapter_budget_percent = 10          # historical closed-chapter summaries may take this percent of the view threshold; oldest are left out, newest stays; 0 = no cap
 tool_evidence_tokens = 0             # full episode tool evidence; positive values opt into clipping (fork unchanged)
 raw_tail_tokens = 32000             # manual compaction tail; also the floor automatic apply leaves raw while summarizing toward the target
 index_tokens = 2000
 output_reserve_tokens = 16000
 child_compact_threshold_tokens = 100000
 # apply_target_tokens = 50000       # automatic apply summarizes complete episodes down to this; omitted: half the effective threshold (100000 of a 200000 threshold)
-
-[context.classical]
-verbatim_user_tokens = 20000
 
 [approvals]
 confirm = "auto"
@@ -715,46 +702,11 @@ stored. Default tool evidence retains the complete delivered canonical arguments
 and results, status and original message/call IDs. A positive
 `tool_evidence_tokens` explicitly opts episode-only input into bounded excerpts.
 
-`context.lcm.decider_enabled` defaults to `true`. Set it to `false` to gather
-episode summaries without calling the decider role or writing semantic decision
-records. Chapters then close only when accumulated
-episode-summary tokens reach a positive `chapter_rollover_tokens` size limit;
-the default `0` disables size rollover and keeps the chapter open. Summary and
-chapter models still run. When enabled, exhausted decider failures remain fatal
-to that gather and leave its source coverage unchanged. Like other LCM settings,
-the switch takes effect when the host starts. Examples:
-`--set context.lcm.decider_enabled=false` or
-`BUBBLEPAW_CONTEXT__LCM__DECIDER_ENABLED=false`.
-Metered replay also skips decider price and credential preflight while disabled;
-its summary and chapter routes still require their normal credentials.
-
-`context.lcm.chapter_budget_percent` (default `10`, range 0-100) caps the closed-chapter
-summaries in a served view at that percent of the view threshold (the context window
+`context.lcm.chapter_budget_percent` (default `10`, range 0-100) caps retained
+episode summaries in a served view at that percent of the view threshold (the context window
 less the output reserve; a child session uses its own window). Over it, the oldest
-chapters' summaries are left out at apply, oldest first; the newest closed chapter always
-stays. Left-out chapters keep an index row marked as such and remain readable through
-the history tools. `0` turns the cap off. See the [LCM contract](lcm-contract.md).
-
-`context.lcm.episode_prompt` selects the episode summary prompt: `v2` (default)
-or `v3`. Both use the same length target and limit. `v3` adds a one-sentence
-gist on line 2 and a required `Actions:` log immediately before `Open:`, one
-action per line (`- <Verb> <target>[ · <change>][ · <outcome>][ [<call-id>]][ ! <kind>: <reason>]`,
-with closed verb and kind sets, repo-relative paths and full IDs). The Actions
-rows replace the prose record of what was done, so a v3 summary is about as long
-as a v2 one. `bubblepaw_runner::episode_actions::parse_actions` parses that log
-into rows: several ` · ` outcomes are kept joined, Rewrote/Modified/Updated read
-as Edited, Wrote as Created and Executed as Ran, Listed as Read, and other malformed lines are
-skipped. `parse_gist` takes the first prose line after the title (skipping headings and
-lists, stopping at `Actions:`/`Open:`), without backticks, capped at 25 words. Chapter summaries, the store
-and the wire format are the same under either value. Like other LCM settings, it
-takes effect when the host starts: `--set context.lcm.episode_prompt=v3`.
-
-`context.lcm.chapter_prompt` selects `v1` (default) or opt-in `v2` at host
-start, using the usual file, environment and CLI layering. v2 adds grounded
-decision lines and named, contiguous episode sections to closed chapter data;
-malformed blocks produce a warning and the ordinary chapter memory is retained
-without the new fields. The grammar and storage contract are in
-[LCM chapter synthesis](lcm-contract.md#gather).
+summaries are left out at apply, oldest first; the newest summary always
+stays, and one open chapter tracks episode accumulation in the store. `0` turns the cap off. See the [LCM contract](lcm-contract.md).
 
 The approved [LCM contract](lcm-contract.md) treats
 `child_compact_threshold_tokens` as a child physical context cap, separately from
@@ -921,20 +873,15 @@ not table keys, because they may contain dots.
 
 ## Decisions (2026-10-09)
 
-- **Strategies use roles, not models.** LCM uses `summary`, `chapter` and `decider`.
-  Classical uses `summary`. Changing a role changes it for every strategy, which
-  keeps strategy comparisons fair.
-- **No per-strategy role overrides** for now. They can be added later as
-  `[context.<strategy>] <role> = ...` if needed.
-- **Only the strategy is fixed per session.** Models follow the current config.
-  Each summary and decision already records the model that produced it.
-- **The library takes typed settings** (`ModelRoles`, `ProviderEndpoints`, strategy).
+- **Compaction and approvals use roles, not models.** Compaction uses
+  `summary` (defaulting to the active main model and branching from it when
+  empty). Approvals use `approver`.
+- **No per-strategy overrides.** One unified LCM compactor serves all sessions.
+- **The library takes typed settings** (`ModelRoles`, `ProviderEndpoints`).
   Reading, layering and validating the file belongs to the runner.
 - Existing CLI flags remain as overrides of the matching keys.
 - A role entry may name another role (`"summary"`) or the main model (`"main"`).
   Decision roles may name an LLM through `llm/<role or provider/model>`.
-
-The decider list is an ordered fallback chain; the [OpenCode example](../examples/worker-opencode-go.toml) tries both Jev routes before falling back to Flash through the LLM adapter.
 
 ## Built (2026-10-09)
 
@@ -948,13 +895,12 @@ empty table clears that table. Role strings and lists normalize to `models`,
 retaining independently configured repeats and thresholds.
 
 Defaults remain the raw main model `gpt-6-luna`, with `model.provider = "codex"`
-for bare names. Summary/chapter select `opencode/deepseek-v4.1-flash`, then main.
-Decider and approver have no built-in model chain: set `roles.decider` and
-`roles.approver` yourself (for example `["openai/gpt-6-luna", "llm/summary", "llm/main"]`).
+for bare names. Summary defaults to `[]` (falling back to the active main model
+and prefix-branching when supported).
+Approver has no built-in model chain: set `roles.approver` yourself (for
+example `["openai/gpt-6-luna", "llm/summary", "llm/main"]`).
 A decision that needs a model with none configured fails at that point with an
-error naming the key; decisions with nothing to choose between do not call it.
-Decider leaves repeats/threshold unset, preserving selected-model Luna
-calibration (1 / 0.6) and other-model calibration (3 / 0.8).
+error naming the key.
 The approver makes one yes/no decision per call: `roles.approver.repeats` and
 `roles.approver.threshold` are rejected with a message to remove the key. Its
 prompt is `approvals.auto_prompt` (a template with `{user_request}`, `{tool}`,
@@ -966,7 +912,7 @@ model's catalog window) is refused before it is sent; the error names the estima
 and the window and suggests compacting manually. An unknown window is not
 refused (the cap is a compaction threshold, not a window). Each distinct image
 attachment counts as at least 6,000 tokens when the provider has no estimate.
-With no known window neither the main request nor a summary or chapter fork
+With no known window neither the main request nor a summary fork
 gets a token check, only the 2 MiB byte cap.
 Token estimates are approximate, so a provider can still reject a main request as
 too long for its window. With `auto_summarize = true` the run then compacts once,
@@ -974,15 +920,12 @@ whatever the threshold, and sends the request again; if the compaction fails,
 changes nothing, or the retried request is rejected too, the run ends with the
 provider's context error. With `auto_summarize = false` the run ends with that error.
 Compaction remains
-`min(window, compact_threshold_tokens) - output_reserve_tokens` (defaults: 16k reserve, 200k root physical cap; omitted window uses the cap); classical retains the default 20,000-token
-user-message budget. Only strategy is persisted per session; explicit strategy
-configuration must match a resumed session, while an unconfigured resume keeps
-the saved strategy. New run, script, stdio, web and replay sessions use config.
+`min(window, compact_threshold_tokens) - output_reserve_tokens` (defaults: 16k reserve, 200k root physical cap; omitted window uses the cap). Prior `context_strategy` rows remain readable in SQLite.
 
-Flags and `--set` apply in argument order. Role flags keep their legacy fallback
-lists: `--summary-model X` equals `--set 'roles.summary=["X", "main"]'` (bare X
-gets an `opencode/` prefix); `--decider X` / `--approver X` replace the first
-candidate while retaining `llm/summary` and `llm/main`. `--auto-approve [X]` sets
+Flags and `--set` apply in argument order. Role flags adjust the candidate lists:
+`--summary-model X` equals `--set 'roles.summary=["X"]'` (bare X
+gets an `opencode/` prefix); `--approver X` sets the first
+approver candidate while retaining `llm/summary` and `llm/main`. `--auto-approve [X]` sets
 `approvals.confirm=auto` and optionally the approver list. Per-tool modes win
 over the global mode. The legacy JSON reasoning alias replaces the whole
 reasoning object. `--extensions <json>` remains supported and loads
@@ -1048,10 +991,8 @@ kind = "opencode-decisions"
 base_url = "https://opencode.ai/inference/systemone/v1/systemone"
 key_env = "OPENCODE_API_KEY"
 
-[roles.decider]
+[roles.approver]
 models = ["opencode-decisions/jev-1.13-free", "opencode-decisions/jev-1.13"]
-repeats = 1
-threshold = 0.0
 ```
 
 The session goes in `x-opencode-session`. Explicit role candidates are attempted
@@ -1060,7 +1001,7 @@ uses the successful model; samples from a failed model are not mixed into it.
 See [decision providers](decision-providers.md) for the typed wire contract.
 
 The built-in Messages address is `opencode-messages/claude-haiku-5-5`.
-Select it for summaries and inherited chapter requests with
+Select it for fallback episode summaries with
 `--set 'roles.summary=["opencode-messages/claude-haiku-5-5"]'`.
 Role defaults are unchanged. `anthropic-messages` aliases accept `base_url`
 (including the `/v1` prefix) and `key_env`; for direct Anthropic, use
@@ -1070,28 +1011,20 @@ with low effort by default. Set role effort through `roles.<role>.reasoning_effo
 nonempty provider `reasoning` overrides remain rejected for Messages.
 `--model opencode-messages/claude-haiku-5-5` and the same `model.main` config value
 now select the primary Messages transport without requiring Codex credentials.
-Replay preserves recorded assistant turns, so selecting a primary model does
-not generate replacements. Messages `main` references resolve normally; using
-Haiku for replay summary/chapter/decider calls still requires the separate
-replay metering allow-list and relay update. The current allow-list rejects
-`llm/main` when `main` is Haiku, before replay creates its archive.
 
-Each of the four roles (`summary`, `chapter`, `decider`, `approver`) has
+Each of the two roles (`summary`, `approver`) has
 `reasoning_effort`, default `low`; accepted values are `low`, `medium`, `high`,
 `xhigh`, `max`. Reasoning stays on: `disabled`, `none` and unrecognized values
-fail validation. References share model selection, not effort; chapter keeps
-its own low default even if `chapter="summary"` and summary uses high.
-File, environment and CLI layering follows the ordinary config precedence:
+fail validation. File, environment and CLI layering follows the ordinary config precedence:
 
 ```toml
 [roles.summary]
 models = ["opencode-messages/claude-haiku-5-5"]
 reasoning_effort = "high"
 
-[roles.decider]
+[roles.approver]
 models = ["llm/summary"]
 reasoning_effort = "low"
-repeats = 3
 ```
 
 The corresponding environment override is

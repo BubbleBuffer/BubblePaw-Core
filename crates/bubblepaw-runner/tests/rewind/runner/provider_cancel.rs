@@ -29,8 +29,8 @@ async fn stdio_can_cancel_an_outstanding_provider_request() {
         "api",
         "--base-url",
         &format!("http://{address}"),
-        "--decider",
-        "llm/api/gpt-6-luna",
+        "--summary-model",
+        "api/gpt-6-luna",
         "--workspace",
     ])
     .arg(temp.path())

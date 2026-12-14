@@ -1,17 +1,4 @@
 use anyhow::Result;
-
-#[test]
-fn chapter_rollover_is_an_explicit_optional_policy() {
-    let defaults = bubblepaw_runner::episodes::EpisodeConfig::default();
-    assert_eq!(defaults.chapter_rollover_tokens, 0);
-    defaults.validate().unwrap();
-    bubblepaw_runner::episodes::EpisodeConfig {
-        chapter_rollover_tokens: 1,
-        ..defaults
-    }
-    .validate()
-    .unwrap();
-}
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, Harness, HarnessConfig, Message, MessageOrigin, ModelRequest, ModelResponse,
@@ -277,11 +264,7 @@ fn configuration_controls_source_targets_and_rejects_only_structural_invalidity(
             source_target_tokens: 1,
             source_max_tokens: 1,
             summary_target_tokens: 1,
-            chapter_summary_max_tokens: 1,
-            chapter_description_tokens: 1,
-            chapter_rollover_tokens: 1,
             tool_evidence_tokens: 1,
-            decision_context_tokens: 1,
             ..Default::default()
         }
         .validate()

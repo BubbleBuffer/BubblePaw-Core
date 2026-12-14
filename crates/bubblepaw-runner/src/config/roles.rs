@@ -49,7 +49,7 @@ fn resolve(
             vec![reference.into()]
         };
         ensure!(
-            !llm || matches!(name, "decider" | "approver"),
+            !llm || name == "approver",
             "LLM decision references are only valid in decision roles: roles.{name}"
         );
         for value in resolved {
@@ -67,18 +67,10 @@ fn resolve(
     Ok(models)
 }
 
-/// The four role names; each holds a model list or a table (see `RoleTable`).
+/// The role names; each holds a model list or a table (see `RoleTable`).
 pub(super) const ROLE_FIELDS: &[Field] = &[
     Field {
         name: "summary",
-        node: Node::Table(RoleTable::FIELDS),
-    },
-    Field {
-        name: "chapter",
-        node: Node::Table(RoleTable::FIELDS),
-    },
-    Field {
-        name: "decider",
         node: Node::Table(RoleTable::FIELDS),
     },
     Field {

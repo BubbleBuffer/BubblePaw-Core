@@ -2,10 +2,7 @@
 use super::*;
 use bubblepaw_core::Usage;
 use bubblepaw_runner::{
-    episode_models::{
-        ChapterInput, ChapterResult, ClassicalInput, ClassicalResult, EpisodeModels, SplitInput,
-        SplitResult, SummaryInput, SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
     summarization::{SummarizingContext, SummaryConfig},
 };
@@ -16,35 +13,10 @@ use crate::episode_fixture;
 struct SummaryModels;
 #[async_trait]
 impl EpisodeModels for SummaryModels {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        *probabilities.last_mut().unwrap() = 1.0;
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "scripted".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
-
     async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
         Ok(SummaryResult {
             title: "Host lifecycle".into(),
             summary: "Earlier fixture turns completed.".into(),
-            model: "scripted".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
-
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        anyhow::bail!("fixture has no subject changes")
-    }
-
-    async fn summarize_classical(&self, _: ClassicalInput) -> Result<ClassicalResult> {
-        Ok(ClassicalResult {
-            summary: "Earlier classical fixture turns completed.".into(),
             model: "scripted".into(),
             usage: Usage::default(),
             reasoning: None,
@@ -472,5 +444,4 @@ async fn lcm_apply_rebinds_current_host_prefix_and_reopen_preserves_latest_snaps
     drop(worker);
 }
 
-mod classical;
 mod custom_base;

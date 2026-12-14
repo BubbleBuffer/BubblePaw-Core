@@ -1,8 +1,7 @@
 //! Native forks keep a delegated main task's tools and use the already declared
 //! call_tool entrypoint for branch-local memory delivery, without wire schemas.
 use super::*;
-use bubblepaw_core::{ContextSubjectChapter, JsonSchema, SubjectChapterStatus};
-use bubblepaw_runner::episode_models::ChapterInput;
+use bubblepaw_core::JsonSchema;
 
 pub(super) fn main_schema() -> JsonSchema {
     JsonSchema::new(
@@ -99,72 +98,6 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
         assert!(!branch["tools"].to_string().contains("submit_summary"));
         assert_eq!(&rows[2].1, main);
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn native_chapter_preserves_tools_without_schema_and_uses_existing_related_parser()
--> Result<()> {
-    let text = "# Parser continuation\nExact parser evidence [source-t].\nRelated: earlier (task: \"resume parser repair\")";
-    let f = fixture(vec![
-        reply("{\"done\":false}"),
-        submit("submit_chapter", text),
-    ])
-    .await?;
-    let mut parent = native_request(true);
-    parent.reasoning_effort = Some(ReasoningEffort::Low);
-    f.registry
-        .generate(parent.clone(), Arc::new(|_| {}), CancellationToken::new())
-        .await?;
-    let result = models(f.registry.clone(), None)?
-        .close_chapter_fork(
-            ChapterInput {
-                session_id: "source-session".into(),
-                episodes: vec!["# Episode\nParser evidence [source-t].\nOpen: repair".into()],
-                previous_chapters: vec![ContextSubjectChapter {
-                    id: "earlier".into(),
-                    session_id: "source-session".into(),
-                    ordinal: 0,
-                    first_episode_ordinal: 0,
-                    last_episode_ordinal: 0,
-                    status: SubjectChapterStatus::Closed,
-                    description: Some("Parser repair".into()),
-                    summary: Some("Earlier parser state".into()),
-                    related_ids: vec![],
-                    related_evidence: vec![],
-                    decisions: None,
-                    sections: None,
-                    model: None,
-                    usage: None,
-                    reasoning: None,
-                }],
-                typed_user_texts: vec![],
-                task_instructions: vec!["resume parser repair".into()],
-            },
-            fork(f.registry.clone(), parent),
-        )
-        .await?;
-    assert_eq!(result.description, "Parser continuation");
-    assert_eq!(result.summary, "Exact parser evidence [source-t].");
-    assert_eq!(result.related_ids, ["earlier"]);
-    assert_eq!(result.related_evidence.len(), 1);
-    let rows = f.wire.requests.lock().unwrap();
-    let (main, branch) = (&rows[0].1, &rows[1].1);
-    assert_eq!(branch["tools"], main["tools"]);
-    assert!(main.get("response_format").is_none());
-    assert!(branch.get("response_format").is_none());
-    let prefix = main["messages"].as_array().unwrap();
-    assert_eq!(
-        &branch["messages"].as_array().unwrap()[..prefix.len()],
-        prefix
-    );
-    assert!(
-        branch["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("call_tool({name:'submit_chapter',arguments:{summary:'text'}})")
-    );
-    assert!(!branch["tools"].to_string().contains("submit_chapter"));
     Ok(())
 }
 
@@ -311,38 +244,6 @@ async fn js_fork_refuses_reserved_submission_and_rejects_other_undeclared_tools(
         }
         assert!(rows[0].1.get("response_format").is_none());
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn native_chapter_wrong_summary_target_exhausts_its_single_retry() -> Result<()> {
-    let wrong = submit("submit_summary", "# Wrong target\nOpen: none");
-    let f = fixture(vec![wrong.clone(), wrong]).await?;
-    let mut parent = native_request(true);
-    parent.reasoning_effort = Some(ReasoningEffort::Low);
-    let error = models(f.registry.clone(), None)?
-        .close_chapter_fork(
-            ChapterInput {
-                session_id: "source-session".into(),
-                episodes: vec!["# Memory\nEvidence.\nOpen: none".into()],
-                previous_chapters: vec![],
-                typed_user_texts: vec![],
-                task_instructions: vec![],
-            },
-            fork(f.registry.clone(), parent),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("tool_call_returned"));
-    assert_eq!(decision_error_usage(&error).unwrap().input_tokens, 1002);
-    let rows = f.wire.requests.lock().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(
-        rows[1].1["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .contains("submit_chapter")
-    );
     Ok(())
 }
 

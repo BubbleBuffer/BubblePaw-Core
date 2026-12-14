@@ -180,7 +180,7 @@ async fn live_context_and_config_reads_refresh_without_changing_frozen_context()
         74000
     );
     let revision = fixture.store.revision();
-    let edited = config("[providers.alt]\nkind='scripted'\n[context]\nwindow_tokens=150000\ncompact_threshold_tokens=130000\nauto_summarize=false\nstrategy='classical'\nmemory_files=false\nretry_base_ms=1\n[context.lcm]\noutput_reserve_tokens=30000\n[context.classical]\nverbatim_user_tokens=12345\n")
+    let edited = config("[providers.alt]\nkind='scripted'\n[context]\nwindow_tokens=150000\ncompact_threshold_tokens=130000\nauto_summarize=false\nmemory_files=false\nretry_base_ms=1\n[context.lcm]\noutput_reserve_tokens=30000\n")
         .replace("main='demo/first'", "main='alt/second'")
         .replace("confirm='allow'", "confirm='allow'\nread_only=true");
     fixture.write(&edited);
@@ -202,13 +202,7 @@ async fn live_context_and_config_reads_refresh_without_changing_frozen_context()
                 .contains(&format!("context.{path} updated (restart needed)"))
         );
     }
-    for path in [
-        "strategy",
-        "memory_files",
-        "retry_base_ms",
-        "lcm.output_reserve_tokens",
-        "classical.verbatim_user_tokens",
-    ] {
+    for path in ["memory_files", "retry_base_ms", "lcm.output_reserve_tokens"] {
         assert!(
             report
                 .changed
@@ -217,14 +211,9 @@ async fn live_context_and_config_reads_refresh_without_changing_frozen_context()
         );
     }
     let generation = fixture.providers.snapshot();
-    assert_eq!(
-        generation.settings.context_strategy,
-        bubblepaw_core::ContextStrategy::Lcm
-    );
     assert!(generation.settings.memory_files);
     assert_eq!(generation.settings.retry_base_ms, 500);
     assert_eq!(generation.settings.lcm.output_reserve_tokens, 16000);
-    assert_eq!(generation.settings.verbatim_user_tokens, 20000);
     let current = get("config.get", json!({})).await.unwrap();
     assert_eq!(current["model"], "alt/second");
     assert_eq!(current["provider"], "alt");

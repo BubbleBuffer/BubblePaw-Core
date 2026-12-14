@@ -1,6 +1,7 @@
 //! Stored chat message fixture for context-strategy tests.
 use bubblepaw_core::{Message, Role};
 
+#[allow(dead_code)]
 pub fn message(id: &str, role: Role, content: String) -> Message {
     Message {
         id: id.into(),

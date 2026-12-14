@@ -87,7 +87,7 @@ fn configuration_errors_are_typed() {
     }
     std::fs::write(
         root.path().join("config.toml"),
-        CONFIG.replace("[context]", "decider=['llm/nowhere']\n[context]"),
+        CONFIG.replace("summary=['demo/second','main']", "summary=['llm/nowhere']"),
     )
     .unwrap();
     assert!(matches!(

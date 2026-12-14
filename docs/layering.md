@@ -8,6 +8,7 @@ continues.
 - `bubblepaw-ai` talks to models and knows no sessions or stores.
 - `bubblepaw-agent` runs one run in memory and knows no database, HTTP or feature. Its API is unstable.
 - `bubblepaw-core` makes runs durable and knows no model API, tool or feature word.
+- `bubblepaw-context` owns LCM compaction, episode gathering, background listeners, and history snapshots. It depends only on `bubblepaw-ai` and `bubblepaw-core`.
 
 ## The ai crate
 
@@ -96,6 +97,7 @@ Normal and build dependencies obey these rules; dev-dependencies are exempt:
 - AI and process depend on no workspace crate.
 - Agent depends only on AI among workspace crates, and not on `rusqlite` or `reqwest`.
 - Core depends only on AI and agent among workspace crates, and not on `reqwest`.
+- Context depends only on AI and core among workspace crates, and not on `reqwest`.
 - No workspace crate depends on SDK; only SDK depends on runner.
 
 The guard skips rules for crates whose folders do not exist yet. Existing forbidden

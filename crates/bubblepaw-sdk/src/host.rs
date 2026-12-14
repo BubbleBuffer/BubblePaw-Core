@@ -283,9 +283,10 @@ impl HostBuilder {
 
         match summary {
             Some(summary) => {
-                let notes = code_mode
-                    .clone()
-                    .map(|repl| Arc::new(RuntimeNotes::without_processes(repl)));
+                let notes = code_mode.clone().map(|repl| {
+                    Arc::new(RuntimeNotes::without_processes(repl))
+                        as Arc<dyn bubblepaw_runner::RuntimeInventory>
+                });
                 let summary =
                     SummarizingContext::new(store.clone(), provider.clone(), summary, notes)
                         .context("cannot configure summarization")?;

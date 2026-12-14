@@ -15,7 +15,6 @@ mod episode_forks_http;
 mod episode_forks_tool_loop;
 mod episode_forks_wire;
 mod episode_models;
-mod episode_prompt;
 mod episode_summary_retry;
 mod episode_worker;
 mod episodes;

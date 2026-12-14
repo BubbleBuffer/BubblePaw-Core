@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail};
-use bubblepaw_core::ContextStrategy;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -79,9 +78,6 @@ pub struct Cli {
     /// Tools checked by the approver role before asking a person.
     #[arg(long, global = true, value_delimiter = ',')]
     pub confirm_auto: Vec<String>,
-    /// Decision model for episode subject splits (adapter/model).
-    #[arg(long, global = true)]
-    pub decider: Option<String>,
     /// Decision model for automatic approval checks (adapter/model).
     #[arg(long, global = true)]
     pub approver: Option<String>,
@@ -93,9 +89,6 @@ pub struct Cli {
     pub compact_threshold_tokens: usize,
     #[arg(long, global = true)]
     pub no_auto_summarize: bool,
-    /// Context strategy for a new session; an existing session keeps its saved selection.
-    #[arg(long, global = true, value_enum)]
-    pub context_strategy: Option<ContextStrategyChoice>,
     /// Episode chat-completions base URL; an empty value uses the main provider.
     #[arg(long, global = true)]
     pub episode_summary_base_url: Option<String>,
@@ -156,21 +149,6 @@ pub enum LoginProvider {
 pub enum TraceMode {
     Metadata,
     Contents,
-}
-
-#[derive(Clone, Copy, ValueEnum, Serialize, Deserialize)]
-pub enum ContextStrategyChoice {
-    Lcm,
-    Classical,
-}
-
-impl From<ContextStrategyChoice> for ContextStrategy {
-    fn from(value: ContextStrategyChoice) -> Self {
-        match value {
-            ContextStrategyChoice::Lcm => Self::Lcm,
-            ContextStrategyChoice::Classical => Self::Classical,
-        }
-    }
 }
 
 #[derive(Subcommand, Clone, Serialize, Deserialize)]

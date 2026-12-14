@@ -124,7 +124,7 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         .await?;
         let mut original = request();
         original.max_output_tokens = main_limit;
-        let mut roles = ModelRoles::for_models("opencode/flash".into(), "opencode/flash".into());
+        let mut roles = ModelRoles::for_models("opencode/flash".into());
         roles.summary.max_output_tokens = role_limit;
         let models = HttpEpisodeModels::from_registry(
             EpisodeModelConfig {

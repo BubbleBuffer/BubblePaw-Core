@@ -3,7 +3,7 @@
 //! as the runtime_inventory reminder, and the lookup hint is a cold note.
 //! P5: the Messages wire `system` stays byte-identical too; the view and the
 //! cold note render as user content.
-use anyhow::{Result, bail};
+use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, ContextStrategy, Harness, HarnessConfig, ModelRequest, ModelResponse,
@@ -13,10 +13,7 @@ use bubblepaw_core::{
 use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
     episodes::{EpisodeConfig, EpisodeSummaryInput},
     provider::MessagesProvider,
@@ -47,17 +44,6 @@ impl Provider for Main {
 struct Models;
 #[async_trait]
 impl EpisodeModels for Models {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        *probabilities.last_mut().unwrap() = 1.0;
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "scripted".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
         Ok(SummaryResult {
             title: "Retained facts".into(),
@@ -66,9 +52,6 @@ impl EpisodeModels for Models {
             usage: Usage::default(),
             reasoning: None,
         })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        bail!("no subject changes in this fixture")
     }
 }
 
@@ -114,7 +97,7 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
             store.clone(),
             main.clone(),
             SummaryConfig::default(),
-            Some(notes),
+            Some(notes as _),
         )?
         .with_auto_summarize(false),
     );

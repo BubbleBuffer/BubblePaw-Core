@@ -12,7 +12,7 @@ use bubblepaw_runner::{
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
-const USER: &str = "[model]\nmain='demo/first'\n[approvals]\nconfirm='allow'\n[roles]\nsummary='main'\nchapter='main'\ndecider='main'\napprover='main'\n";
+const USER: &str = "[model]\nmain='demo/first'\n[approvals]\nconfirm='allow'\n[roles]\nsummary='main'\napprover='main'\n";
 
 async fn call(ctx: &HostCtx, method: &str, params: Value) -> Value {
     dispatch(ctx, Profile::Full, method, params)

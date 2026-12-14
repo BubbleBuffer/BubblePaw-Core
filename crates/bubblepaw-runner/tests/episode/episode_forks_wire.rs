@@ -131,7 +131,7 @@ async fn main_then_fork(
     registry
         .generate(request.clone(), Arc::new(|_| {}), CancellationToken::new())
         .await?;
-    let roles = ModelRoles::for_models(request.model.clone(), request.model.clone());
+    let roles = ModelRoles::for_models(request.model.clone());
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,

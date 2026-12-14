@@ -281,10 +281,6 @@ fn short_flags_equal_their_set_keys() -> Result<()> {
             &["--set", "model.provider=\"demo\""],
         ),
         (
-            &["--context-strategy", "classical"],
-            &["--set", "context.strategy=\"classical\""],
-        ),
-        (
             &["--compact-threshold-tokens", "128000"],
             &["--set", "context.compact_threshold_tokens=128000"],
         ),
@@ -316,14 +312,7 @@ fn short_flags_equal_their_set_keys() -> Result<()> {
         ),
         (
             &["--summary-model", "opencode/mock"],
-            &["--set", "roles.summary=[\"opencode/mock\",\"main\"]"],
-        ),
-        (
-            &["--decider", "llm/demo/check"],
-            &[
-                "--set",
-                "roles.decider=[\"llm/demo/check\",\"llm/summary\",\"llm/main\"]",
-            ],
+            &["--set", "roles.summary=[\"opencode/mock\"]"],
         ),
         (
             &["--approver", "llm/demo/check"],
@@ -380,20 +369,13 @@ fn later_argument_wins_in_every_order() -> Result<()> {
         &'a str,
         &'a str,
     );
-    let pairs: [AliasPair<'_>; 3] = [
+    let pairs: [AliasPair<'_>; 2] = [
         (
             &["--model", "alias-model"],
             &["--set", "model.main=\"set-model\""],
             &["model", "main"],
             "alias-model",
             "set-model",
-        ),
-        (
-            &["--context-strategy", "classical"],
-            &["--set", "context.strategy=\"lcm\""],
-            &["context", "strategy"],
-            "classical",
-            "lcm",
         ),
         (
             &["--compact-threshold-tokens", "222222"],

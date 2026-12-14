@@ -42,8 +42,10 @@ async fn reload_changes_threshold_auto_and_model_window_but_retains_lcm() -> Res
     let live = Arc::new(LiveProviderConfig::new(effective)?);
     let store = Store::in_memory()?;
     let session = store.create_session("live context")?.id;
-    let context = SummarizingContext::new(store, live.clone(), SummaryConfig::default(), None)?
-        .with_live_config(live.clone());
+    let context = crate::with_live_config(
+        SummarizingContext::new(store, live.clone(), SummaryConfig::default(), None)?,
+        live.clone(),
+    );
     assert_eq!(
         context
             .config_for(&session, &live.main_model())

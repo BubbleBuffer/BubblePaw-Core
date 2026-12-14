@@ -78,7 +78,7 @@ pub(super) async fn summarize_fork_attempt(
         fork.last_message_id,
         delivery.instruction(),
         mapping,
-        summary_instructions(models, input)
+        summary_instructions(input)
     );
     if let Some(turn) = &input.turn_request {
         control.push_str(&format!(
@@ -385,12 +385,9 @@ fn refuse_tool_calls(
         });
     }
 }
-/// The configured episode prompt with its size limits and an optional manual focus.
-pub(super) fn summary_instructions(models: &HttpEpisodeModels, input: &SummaryInput) -> String {
-    let mut system = models
-        .episode_config
-        .episode_prompt
-        .text()
+/// The episode memory prompt with its size limits and an optional manual focus.
+pub(super) fn summary_instructions(input: &SummaryInput) -> String {
+    let mut system = crate::episodes::SUMMARY_PROMPT
         .replace("{target}", &input.cap.to_string())
         .replace("{limit}", &input.cap.to_string());
     if let Some(focus) = input

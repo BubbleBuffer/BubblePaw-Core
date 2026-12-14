@@ -58,27 +58,9 @@ impl EffectiveConfig {
                 "model.fallbacks must not repeat the primary or another fallback"
             );
         }
-        // Keep the legacy disabled-endpoint switch at the reference boundary,
-        // so custom chapter/decision references follow the selected summary too.
-        if raw
-            .providers
-            .get("opencode")
-            .and_then(|p| p.base_url.as_deref())
-            .is_some_and(|url| url.trim().is_empty())
-            && self
-                .sources
-                .get("roles.summary.models")
-                .is_some_and(|source| source == "default")
-            && let Some(RoleEntry::Table(summary)) = raw.roles.get_mut("summary")
-        {
-            summary.models = vec!["main".into()];
-        }
-        let mut roles =
-            ModelRoles::for_models("opencode/deepseek-v4.1-flash".into(), qualified.clone());
+        let mut roles = ModelRoles::for_models(qualified.clone());
         for (name, target) in [
             ("summary", &mut roles.summary),
-            ("chapter", &mut roles.chapter),
-            ("decider", &mut roles.decider),
             ("approver", &mut roles.approver),
         ] {
             let entry = raw
@@ -98,13 +80,6 @@ impl EffectiveConfig {
             }
         }
         roles.validate().map_err(crate::host_config::role_error)?;
-        let strategy = match raw.context.strategy.as_str() {
-            "lcm" => ContextStrategy::Lcm,
-            "classical" => ContextStrategy::Classical,
-            value => {
-                bail!("Invalid config value: context.strategy={value:?}; expected lcm or classical")
-            }
-        };
         ensure!(
             raw.context.compact_threshold_tokens > 0,
             "context.compact_threshold_tokens must be positive"
@@ -112,10 +87,6 @@ impl EffectiveConfig {
         ensure!(
             raw.context.window_tokens.is_none_or(|n| n > 0),
             "context.window_tokens must be positive"
-        );
-        ensure!(
-            raw.context.classical.verbatim_user_tokens > 0,
-            "context.classical.verbatim_user_tokens must be positive"
         );
         raw.context.lcm.validate()?;
         for (name, provider) in &mut raw.providers {
@@ -221,7 +192,6 @@ impl EffectiveConfig {
             roles,
             endpoints,
             providers: raw.providers,
-            context_strategy: strategy,
             memory_files: raw.context.memory_files,
             skills: raw.skills,
             toolsets: raw.toolsets,
@@ -229,7 +199,6 @@ impl EffectiveConfig {
             context_window_tokens: raw.context.window_tokens,
             auto_summarize: raw.context.auto_summarize,
             retry_base_ms: raw.context.retry_base_ms,
-            verbatim_user_tokens: raw.context.classical.verbatim_user_tokens,
             lcm: raw.context.lcm,
             approvals: raw.approvals,
             agents: raw.agents,

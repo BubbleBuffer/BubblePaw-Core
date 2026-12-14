@@ -64,23 +64,20 @@ fn explicit_main_fallbacks_validate_and_worker_profile_resolves() {
     );
     assert_eq!(settings.main_fallbacks, ["opencode/deepseek-v4.1-flash"]);
     assert_eq!(
-        settings.roles.decider.models,
+        settings.roles.summary.models,
+        ["opencode-free/deepseek-v4.1-flash-free"]
+    );
+    assert_eq!(
+        settings.roles.approver.models,
         [
             "opencode-decisions/jev-1.13-free",
             "opencode-decisions/jev-1.13",
             "llm/opencode/deepseek-v4.1-flash"
         ]
     );
-    assert_eq!(
-        settings.roles.approver.models,
-        settings.roles.decider.models
-    );
-    assert_eq!(settings.roles.decider.repeats, Some(1));
-    assert_eq!(settings.roles.decider.threshold, Some(0.0));
     assert_eq!(settings.context_window_tokens, Some(200000));
     assert_eq!(settings.compact_threshold_tokens, 200000);
     assert_eq!(settings.lcm.child_compact_threshold_tokens, Some(100000));
-    assert_eq!(settings.lcm.episodes.chapter_rollover_tokens, 0);
 }
 
 #[test]
@@ -122,7 +119,7 @@ fn approver_repeats_and_threshold_are_rejected_with_a_clear_message() {
     }
     let mut opts = options(root.path());
     opts.cli
-        .push(Override::set("roles.decider.threshold=0.7").unwrap());
+        .push(Override::set("roles.summary.threshold=0.7").unwrap());
     let settings = EffectiveConfig::load(opts).unwrap().settings().unwrap();
-    assert_eq!(settings.roles.decider.threshold, Some(0.7));
+    assert_eq!(settings.roles.summary.threshold, Some(0.7));
 }

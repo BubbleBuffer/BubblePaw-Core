@@ -2,14 +2,11 @@
 #[allow(unused_imports)]
 use crate::message_fixture;
 use anyhow::{Result, ensure};
-use bubblepaw_core::{ContextStrategy, Role, Store};
-use bubblepaw_runner::context_strategies::{typed_user_block, typed_user_block_with_budget};
-use message_fixture::message;
+use bubblepaw_core::{Role, Store};
 use serde_json::{Value, json};
 use std::{
-    io::Write,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, Mutex},
 };
 
@@ -77,11 +74,6 @@ async fn messages_role_and_registry_route_through_cli() -> Result<()> {
         printed["roles"]["summary"]["models"][0].as_str(),
         Some("opencode-messages/claude-haiku-5-5")
     );
-    // Config output preserves role references; typed settings resolve them.
-    assert_eq!(
-        printed["roles"]["chapter"]["models"][0].as_str(),
-        Some("summary")
-    );
     assert!(!root.path().join("archive.sqlite").exists());
 
     let mut cli = command(root.path());
@@ -127,147 +119,6 @@ async fn messages_role_and_registry_route_through_cli() -> Result<()> {
     assert_eq!(requests[0]["thinking"]["type"], "adaptive");
     assert_eq!(requests[0]["output_config"]["effort"], "low");
     assert!(String::from_utf8_lossy(&output.stdout).contains("messages fixture complete"));
-    Ok(())
-}
-
-fn fixture_config(root: &Path, strategy: Option<&str>) -> Result<std::path::PathBuf> {
-    let path = root.join("config.toml");
-    // Qualified configured main models do not require unrelated Codex credentials.
-    let mut config = "[model]\nmain='local/fixture'\n[providers.local]\nkind='scripted'\n[context]\nauto_summarize=false\n".to_owned();
-    if let Some(strategy) = strategy {
-        config.push_str(&format!("strategy='{strategy}'\n"));
-    }
-    config.push_str("[approvals]\nread_only=true\n");
-    std::fs::write(&path, config)?;
-    Ok(path)
-}
-
-#[test]
-fn removed_context_strategy_config_rejects_before_session_creation() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let config = fixture_config(root.path(), Some("minimal"))?;
-    let output = command(root.path())
-        .arg("--config")
-        .arg(config)
-        .args(["run", "hello"])
-        .output()?;
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("context.strategy=\"minimal\""), "{error}");
-    assert!(error.contains("expected lcm or classical"), "{error}");
-    assert!(!root.path().join("archive.sqlite").exists());
-    Ok(())
-}
-
-#[test]
-fn configured_strategy_creates_session_and_explicit_mismatch_rejects_resume() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let config = fixture_config(root.path(), Some("classical"))?;
-    let output = command(root.path())
-        .arg("--config")
-        .arg(&config)
-        .args(["run", "hello"])
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let store = Store::open(root.path().join("archive.sqlite"))?;
-    let session = store.list_sessions()?.remove(0);
-    assert_eq!(session.context_strategy, ContextStrategy::Classical);
-    drop(store);
-    let output = command(root.path())
-        .arg("--config")
-        .arg(&config)
-        .args([
-            "--set",
-            "context.strategy=lcm",
-            "run",
-            "continue",
-            "--session",
-            &session.id,
-        ])
-        .output()?;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Context strategy is fixed"));
-    let store = Store::open(root.path().join("archive.sqlite"))?;
-    assert_eq!(
-        store.session(&session.id)?.context_strategy,
-        ContextStrategy::Classical
-    );
-    Ok(())
-}
-
-#[test]
-fn unconfigured_strategy_resume_keeps_the_saved_selection() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let config = fixture_config(root.path(), None)?;
-    let store = Store::open(root.path().join("archive.sqlite"))?;
-    store.bind_workspace(root.path())?;
-    let session = store.create_session_with_strategy("existing", ContextStrategy::Classical)?;
-    drop(store);
-    let output = command(root.path())
-        .arg("--config")
-        .arg(&config)
-        .args(["run", "hello", "--session", &session.id])
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        Store::open(root.path().join("archive.sqlite"))?
-            .session(&session.id)?
-            .context_strategy,
-        ContextStrategy::Classical
-    );
-    Ok(())
-}
-
-#[test]
-fn stdio_session_open_uses_configured_strategy() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let config = fixture_config(root.path(), Some("classical"))?;
-    let mut child = command(root.path())
-        .arg("--config")
-        .arg(&config)
-        .arg("stdio")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    child.stdin.take().unwrap().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.open\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}\n")?;
-    let output = child.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let result: Value = String::from_utf8(output.stdout)?
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .into_iter()
-        .find(|record| record["id"] == 1)
-        .unwrap();
-    assert_eq!(result["result"]["context_strategy"], "classical");
-    Ok(())
-}
-
-#[test]
-fn configured_verbatim_budget_changes_text_retention_and_keeps_ids() -> Result<()> {
-    let history = vec![
-        message("user-old", Role::User, "old-detail ".repeat(100)),
-        message("user-new", Role::User, "new-detail ".repeat(100)),
-    ];
-    let tokenizer = tiktoken_rs::bpe_for_tokenizer(tiktoken_rs::tokenizer::Tokenizer::O200kBase)?;
-    let defaults = typed_user_block(&history, tokenizer);
-    let small = typed_user_block_with_budget(&history, tokenizer, 64);
-    assert!(defaults.contains("new-detail") && defaults.contains("old-detail"));
-    assert!(!small.contains("new-detail") && !small.contains("old-detail"));
-    assert!(small.contains("user-new") && small.contains("user-old"));
     Ok(())
 }
 

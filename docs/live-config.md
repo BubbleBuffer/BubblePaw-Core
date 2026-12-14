@@ -99,8 +99,8 @@ Every live section is applied from the new config:
   context-window lookup use the current model.
 - **Context controls:** `context.window_tokens`, `context.compact_threshold_tokens`
   and `context.auto_summarize` apply to subsequent context preparation. Other
-  `context.*` keys remain restart-only, including strategy, memory-file enablement,
-  retry timing, classical settings and LCM settings.
+  `context.*` keys remain restart-only, including memory-file enablement,
+  retry timing and LCM settings.
 - **Approval modes and deny rules:** apply to the next tool call. Configured
   denies precede session allowances and every mode, including a pinned per-run
   override. Children union parent denies with their own policy.

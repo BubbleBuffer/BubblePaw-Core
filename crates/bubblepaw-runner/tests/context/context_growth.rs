@@ -10,10 +10,7 @@ use bubblepaw_core::{
 use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
     summarization::{SUMMARY_PROMPT, SummarizingContext, SummaryConfig},
 };
@@ -118,34 +115,10 @@ impl Tool for BulkyNative {
 struct FakeEpisodes;
 #[async_trait]
 impl EpisodeModels for FakeEpisodes {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        *probabilities.last_mut().unwrap() = 1.0;
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "fake".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
         Ok(SummaryResult {
             title: "Completed action".into(),
             summary: "Evidence retained; continue.".into(),
-            model: "fake".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        Ok(ChapterResult {
-            description: "subject".into(),
-            summary: "Retained subject".into(),
-            related_ids: vec![],
-            related_evidence: vec![],
-            decisions: None,
-            sections: None,
             model: "fake".into(),
             usage: Usage::default(),
             reasoning: None,

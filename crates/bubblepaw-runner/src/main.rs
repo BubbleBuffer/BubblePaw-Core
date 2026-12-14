@@ -63,7 +63,6 @@ fn config_overrides(
                 format!("providers.{selected_provider}.auth_file"),
                 T::String(value()?),
             )),
-            "--context-strategy" => Some(Override::value("context.strategy", T::String(value()?))),
             "--compact-threshold-tokens"
             | "--context-window-tokens"
             | "--episode-retry-base-ms" => {
@@ -155,10 +154,9 @@ fn config_overrides(
                 };
                 Some(Override::value(
                     "roles.summary",
-                    T::Array(vec![T::String(model), T::String("main".into())]),
+                    T::Array(vec![T::String(model)]),
                 ))
             }
-            "--decider" => Some(decision_override("decider", value()?)),
             "--approver" => Some(decision_override("approver", value()?)),
             "--episode-summary-base-url" => Some(Override::value(
                 "providers.opencode.base_url",

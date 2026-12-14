@@ -103,7 +103,7 @@ async fn fork_keeps_reasoning_of_an_open_tool_loop_in_the_shared_prefix() -> Res
     registry
         .generate(request.clone(), Arc::new(|_| {}), CancellationToken::new())
         .await?;
-    let roles = ModelRoles::for_models("opencode/flash".into(), "opencode/flash".into());
+    let roles = ModelRoles::for_models("opencode/flash".into());
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,

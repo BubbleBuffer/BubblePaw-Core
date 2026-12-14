@@ -6,10 +6,7 @@ use bubblepaw_core::{
     ProviderErrorKind, RequestKind, RunOptions, Store, StreamCallback, ToolRegistry, Usage,
 };
 use bubblepaw_runner::{
-    episode_models::{
-        ChapterInput, ClassicalInput, EpisodeModelConfig, EpisodeModels, HttpEpisodeModels,
-        SplitInput, SplitOption, SummaryInput,
-    },
+    episode_models::{EpisodeModelConfig, EpisodeModels, HttpEpisodeModels, SummaryInput},
     model_roles::{ModelRole, ModelRoles},
     provider::{ProviderRegistry, RetryPolicy},
 };
@@ -86,13 +83,12 @@ fn registry(store: &Store, fail_first_decision: bool) -> Result<Arc<ProviderRegi
     Ok(Arc::new(registry))
 }
 fn roles() -> ModelRoles {
-    let mut roles = ModelRoles::for_models("fixture/model".into(), "fixture/model".into());
-    roles.decider.models = vec!["decision/sample".into()];
-    roles.decider.repeats = Some(1);
+    let mut roles = ModelRoles::for_models("fixture/model".into());
+    roles.approver.models = vec!["decision/sample".into()];
     roles
 }
 #[tokio::test]
-async fn main_summary_and_decider_each_retain_one_request() -> Result<()> {
+async fn main_and_summary_each_retain_one_request() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("request usage fixture")?.id;
     let registry = registry(&store, false)?;
@@ -125,71 +121,31 @@ async fn main_summary_and_decider_each_retain_one_request() -> Result<()> {
             cap: 100,
         })
         .await?;
-    models
-        .decide(SplitInput {
-            session_id: session.clone(),
-            open_chapter: "prior".into(),
-            options: vec![SplitOption {
-                message_id: "first".into(),
-                user: "new subject".into(),
-                agent_before: String::new(),
-            }],
-        })
-        .await?;
     let records = store.request_usage()?;
-    assert_eq!(records.len(), 3);
-    for kind in [
-        RequestKind::Main,
-        RequestKind::SummaryFork,
-        RequestKind::Decider,
-    ] {
+    assert_eq!(records.len(), 2);
+    for kind in [RequestKind::Main, RequestKind::SummaryFork] {
         let row = records.iter().find(|row| row.kind == kind).unwrap();
         assert_eq!(row.session_id, session);
-        let expected = if kind == RequestKind::Decider {
-            // Custom decision adapters expose the existing DecisionUsage type,
-            // which has no reasoning count. Native adapters capture raw usage.
-            Usage {
-                reasoning_tokens: None,
-                ..usage()
-            }
-        } else {
-            usage()
-        };
-        assert_eq!(row.usage, expected);
+        assert_eq!(row.usage, usage());
         assert!(!row.failed);
         assert!(uuid::Uuid::parse_str(&row.request_id).is_ok());
         assert!(!row.created_at.is_empty());
         assert_eq!(row.run_id.is_some(), kind == RequestKind::Main);
-        assert_eq!(
-            row.provider,
-            if kind == RequestKind::Decider {
-                "decision"
-            } else {
-                "fixture"
-            }
-        );
-        assert_eq!(
-            row.model,
-            if kind == RequestKind::Decider {
-                "sample"
-            } else {
-                "model"
-            }
-        );
+        assert_eq!(row.provider, "fixture");
+        assert_eq!(row.model, "model");
     }
     assert_ne!(records[0].request_id, records[1].request_id);
-    assert_ne!(records[1].request_id, records[2].request_id);
     Ok(())
 }
 
 #[tokio::test]
-async fn repeated_decision_samples_and_failed_billable_retry_are_separate_rows() -> Result<()> {
+async fn failed_billable_decision_retry_writes_separate_row() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("decision retries")?.id;
     let registry = registry(&store, true)?;
     let role = ModelRole {
         repeats: Some(2),
-        ..roles().decider
+        ..roles().approver
     };
     let response = role
         .decide_with_retry(
@@ -221,50 +177,6 @@ async fn repeated_decision_samples_and_failed_billable_retry_are_separate_rows()
         };
         assert_eq!(row.usage, expected);
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn classical_and_chapter_requests_keep_existing_summary_kind() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("other auxiliary roles")?.id;
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles: roles(),
-            retry_base_delay: Duration::ZERO,
-        },
-        registry(&store, false)?,
-        None,
-    )?;
-    models
-        .summarize_classical(ClassicalInput {
-            session_id: session.clone(),
-            previous_summary: None,
-            latest_user_request: None,
-            span_text: "facts".into(),
-        })
-        .await?;
-    models
-        .close_chapter(ChapterInput {
-            session_id: session.clone(),
-            episodes: vec!["facts".into()],
-            previous_chapters: vec![],
-            typed_user_texts: vec![],
-            task_instructions: vec![],
-        })
-        .await?;
-    let records = store.request_usage()?;
-    assert_eq!(records.len(), 2);
-    assert!(
-        records
-            .iter()
-            .all(|row| row.kind == RequestKind::SummaryFork
-                && row.session_id == session
-                && row.provider == "fixture"
-                && row.model == "model"
-                && row.usage == usage()
-                && !row.failed)
-    );
     Ok(())
 }
 

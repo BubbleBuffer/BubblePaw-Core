@@ -40,7 +40,7 @@ impl<'a> SlashCommand<'a> {
         if let Some(message) = crate::rewind::rewind_command(text) {
             return Some(Self::Rewind(message));
         }
-        if let Some(focus) = crate::context_strategies::compact_command(text) {
+        if let Some(focus) = compact_command(text) {
             return Some(Self::Compact(focus));
         }
         crate::live_config::reload_command(text).map(Self::Reload)
@@ -50,6 +50,14 @@ impl<'a> SlashCommand<'a> {
     pub fn needs_session(self) -> bool {
         !matches!(self, Self::Reload(_))
     }
+}
+
+pub fn compact_command(text: &str) -> Option<Option<&str>> {
+    let suffix = text.trim().strip_prefix("/compact")?;
+    if !suffix.is_empty() && !suffix.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some((!suffix.trim().is_empty()).then(|| suffix.trim()))
 }
 
 /// The session is bound to a different workspace than this host serves.

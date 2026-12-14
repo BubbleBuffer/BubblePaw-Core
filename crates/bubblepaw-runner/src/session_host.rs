@@ -78,12 +78,6 @@ pub(super) async fn execute(
     let web = settings
         .web
         .net_config_with_env(&|name| effective.environment(name))?;
-    if effective.source("context.strategy") != Some("default") {
-        let strategy = settings.context_strategy;
-        if let Some(session) = existing {
-            store.ensure_context_strategy(session, strategy)?;
-        }
-    }
     let mut tools = ToolRegistry::new();
     let processes = register_native_tools_with_exec(
         &mut tools,
@@ -139,7 +133,7 @@ pub(super) async fn execute(
         trace.runtime_info(json!({
             "package_version":env!("CARGO_PKG_VERSION"),
             "source_fingerprint":crate::source_fingerprint::source_fingerprint(),
-            "source_fingerprint_scope":"main,source_fingerprint,root_prompt,host_attach,host_attach_io,host_lifetime,session_host,cli_output,session_scope,host_transport,config,codemode,input_files,agents,agent_handles,episodes,episode_models,episode_fork,history_snapshot,model_roles,registry,live_provider,images,retry,endpoints,decisions,chat,episode_worker,episode_background,summary_prompt_v2,summary_prompt_v3,chapter_prompt_v1,summarization,summary_prompt,runtime_note,command_template,trace,todo,question,process,core_lib,runtime,dispatch,decision,approvals,observation,host_state",
+            "source_fingerprint_scope":"main,source_fingerprint,root_prompt,host_attach,host_attach_io,host_lifetime,session_host,cli_output,session_scope,host_transport,config,codemode,input_files,agents,agent_handles,episodes,episode_models,episode_fork,history_snapshot,model_roles,registry,live_provider,images,retry,endpoints,decisions,chat,episode_worker,episode_background,summary_prompt_txt,summarization,summary_prompt,runtime_note,command_template,trace,todo,question,process,core_lib,runtime,dispatch,decision,approvals,observation,host_state",
             "model":settings.main_model,
             "provider":selected_main_provider(&settings),
             "platform":std::env::consts::OS,
@@ -238,7 +232,6 @@ pub(super) async fn execute(
         let summary_config = SummaryConfig {
             context_window: window,
             threshold_cap: settings.compact_threshold_tokens,
-            verbatim_user_tokens: settings.verbatim_user_tokens,
             max_request_bytes: config.max_request_bytes,
             lcm: settings.lcm.clone(),
             ..SummaryConfig::default()
@@ -255,9 +248,9 @@ pub(super) async fn execute(
             store.clone(),
             model_provider.clone(),
             summary_config,
-            Some(notes.clone()),
-        )?
-        .with_live_config(model_provider.clone());
+            Some(notes.clone() as _),
+        )?;
+        let summary = crate::with_live_config(summary, model_provider.clone());
         let summary = Arc::new(summary.with_surface_refresh(live_config.surface_refresh()));
         let models = Arc::new(
             HttpEpisodeModels::from_live(
@@ -345,7 +338,6 @@ pub(super) async fn execute(
     let mut ctx = HostCtx::new(harness.clone(), store.clone(), workspace.clone());
     ctx.read_scope = ReadScope::Workspace(workspace.clone());
     ctx.scope = scope.clone();
-    ctx.context_strategy = settings.context_strategy;
     ctx.storage_policy = Some(settings.root_storage_policy());
     ctx.hold_admission = scoped_request;
     ctx.input_limits = input_limits;
@@ -367,13 +359,15 @@ pub(super) async fn execute(
         harness.request_template(session)
     });
     let episode_background = episode_services.map(|(summary, worker)| {
-        EpisodeBackground::start_scoped(
+        let filter_store = store.clone();
+        let filter_scope = scope.clone();
+        EpisodeBackground::start_filtered(
             harness.subscribe(),
             store.clone(),
             summary,
             worker,
             episode_template,
-            scope.clone(),
+            Arc::new(move |session| filter_scope.contains(&filter_store, session)),
         )
     });
     if !scoped_request {
@@ -474,7 +468,7 @@ pub(super) async fn execute(
                         route,
                         workspace: workspace.clone(),
                         title,
-                        strategy: settings.context_strategy,
+                        strategy: bubblepaw_core::ContextStrategy::Lcm,
                         events,
                         collector: delegate_collector.clone(),
                     },

@@ -14,7 +14,7 @@ pub use bubblepaw_ai::adapter::{
 };
 pub(crate) use bubblepaw_ai::adapter::{
     PhysicalRequest, add_usage, cancelled, current_rejection_quota_count, is_loopback_url,
-    replay_state, with_retry,
+    with_retry,
 };
 use bubblepaw_ai::adapter::{attach_retry_after, classify, terminal_quota_failure, validate_url};
 use bubblepaw_ai::adapter::{http_dump, http_error, stream};

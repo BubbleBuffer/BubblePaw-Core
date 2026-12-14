@@ -234,7 +234,7 @@ impl Host {
 
 fn config(extra: &str) -> String {
     format!(
-        "[model]\nmain='demo/first'\n[approvals]\nconfirm='allow'\n[roles]\nsummary='main'\nchapter='main'\ndecider='main'\napprover='main'\n{extra}"
+        "[model]\nmain='demo/first'\n[approvals]\nconfirm='allow'\n[roles]\nsummary='main'\napprover='main'\n{extra}"
     )
 }
 fn context(session: &str) -> ToolContext {

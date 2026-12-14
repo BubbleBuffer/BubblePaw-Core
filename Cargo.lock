@@ -445,6 +445,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bubblepaw-context"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bubblepaw-ai",
+ "bubblepaw-core",
+ "chrono",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tiktoken-rs",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "bubblepaw-core"
 version = "0.2.1"
 dependencies = [
@@ -530,6 +551,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bubblepaw-ai",
+ "bubblepaw-context",
  "bubblepaw-core",
  "bubblepaw-mcp",
  "bubblepaw-process",

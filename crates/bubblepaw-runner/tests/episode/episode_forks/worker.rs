@@ -39,20 +39,6 @@ impl EpisodeModels for ForkModels {
             reasoning: None,
         })
     }
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        *probabilities.last_mut().unwrap() = 1.0;
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "decision".into(),
-            usage: Default::default(),
-            reasoning: None,
-        })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        anyhow::bail!("short test must not close a chapter")
-    }
 }
 #[tokio::test]
 async fn episode_worker_uses_fork_and_cleanup_releases_captures() -> Result<()> {
@@ -206,7 +192,6 @@ async fn pressure_catch_up_uses_explicit_cold_candidate_before_first_dispatch() 
     let mut f = Fixture::new()?;
     let mut config = SummaryConfig {
         threshold_cap: 16_000,
-        verbatim_user_tokens: 64,
         ..Default::default()
     };
     config.lcm.raw_tail_tokens = 32;

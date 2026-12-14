@@ -10,7 +10,7 @@ use crate::{
     toolsets::Toolset,
 };
 use anyhow::{Context, Result, bail, ensure};
-use bubblepaw_core::{ContextStrategy, ExecutionMode, ReasoningEffort, ReasoningReplay};
+use bubblepaw_core::{ExecutionMode, ReasoningEffort, ReasoningReplay};
 use bubblepaw_core::{
     config_schema::{LIVE, Node, RESTART},
     config_section,
@@ -201,7 +201,6 @@ pub struct Settings {
     pub roles: ModelRoles,
     pub endpoints: ProviderEndpoints,
     pub providers: BTreeMap<String, ProviderSettings>,
-    pub context_strategy: ContextStrategy,
     pub memory_files: bool,
     pub skills: SkillsConfig,
     pub toolsets: BTreeMap<String, Toolset>,
@@ -209,7 +208,6 @@ pub struct Settings {
     pub context_window_tokens: Option<usize>,
     pub auto_summarize: bool,
     pub retry_base_ms: u64,
-    pub verbatim_user_tokens: usize,
     pub lcm: crate::summarization::LcmConfig,
     pub approvals: ApprovalSettings,
     pub agents: Agents,

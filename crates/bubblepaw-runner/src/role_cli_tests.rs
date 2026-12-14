@@ -204,11 +204,9 @@ fn storage_commands_parse_offline_and_data_dir_conflicts_with_db() {
 }
 
 #[test]
-fn role_flags_keep_fallbacks_and_calibrate_luna_splits() {
+fn role_flags_keep_fallbacks_and_default_summary() {
     let arguments = [
         "bubblepaw",
-        "--decider",
-        "openai/gpt-6-luna",
         "--approver",
         "llm/demo/check",
         "--summary-model",
@@ -217,26 +215,7 @@ fn role_flags_keep_fallbacks_and_calibrate_luna_splits() {
         "hello",
     ];
     let roles = roles_for_args(&arguments).unwrap();
-    assert_eq!(roles.summary.models, ["custom/summary", "demo/gpt-6-luna"]);
-    assert_eq!(roles.chapter.models, roles.summary.models);
-    assert_eq!(
-        roles.decider.models,
-        [
-            "openai/gpt-6-luna",
-            "llm/custom/summary",
-            "llm/demo/gpt-6-luna"
-        ]
-    );
-    assert_eq!(roles.decider.repeats, None);
-    assert_eq!(roles.decider.threshold, None);
-    assert_eq!(
-        roles.decider.decision_settings("openai/gpt-6-luna"),
-        (1, 0.6)
-    );
-    assert_eq!(
-        roles.decider.decision_settings("llm/demo/gpt-6-luna"),
-        (3, 0.8)
-    );
+    assert_eq!(roles.summary.models, ["custom/summary"]);
     assert_eq!(roles.approver.models[0], "llm/demo/check");
     assert_eq!(roles.approver.repeats, None);
     assert_eq!(roles.approver.threshold, None);
@@ -244,7 +223,7 @@ fn role_flags_keep_fallbacks_and_calibrate_luna_splits() {
 
 #[test]
 fn decision_role_flags_require_qualified_models() {
-    for flag in ["--decider", "--approver", "--auto-approve"] {
+    for flag in ["--approver", "--auto-approve"] {
         for model in ["typesafe", "llm/bare", "openai/", "/model"] {
             let error = roles_for_args(&["bubblepaw", flag, model, "run", "hello"]).unwrap_err();
             assert!(
@@ -257,17 +236,17 @@ fn decision_role_flags_require_qualified_models() {
 }
 
 #[test]
-fn changing_decider_leaves_the_approver_unconfigured() {
+fn changing_summary_leaves_the_approver_unconfigured() {
     let arguments = [
         "bubblepaw",
-        "--decider",
+        "--summary-model",
         "openrouter/typesafe/jev-1.13",
         "run",
         "hello",
     ];
     let roles = roles_for_args(&arguments).unwrap();
-    assert!(!roles.decider.models.is_empty());
-    // The approver has no built-in chain, so --decider does not set it.
+    assert!(!roles.summary.models.is_empty());
+    // The approver has no built-in chain, so --summary-model does not set it.
     assert!(roles.approver.models.is_empty());
 }
 

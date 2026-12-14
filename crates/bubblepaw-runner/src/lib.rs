@@ -40,33 +40,29 @@ pub mod config;
 #[cfg(feature = "host")]
 pub mod config_set;
 #[cfg(feature = "host")]
-pub mod context_reads;
+pub use bubblepaw_context::RuntimeInventory;
+#[cfg(feature = "host")]
+pub use bubblepaw_context::context_reads;
 #[cfg(feature = "host")]
 mod context_routes;
-#[cfg(feature = "host")]
-pub mod context_strategies;
 #[cfg(feature = "host")]
 pub mod delegate;
 #[cfg(feature = "host")]
 pub mod environments;
 #[cfg(feature = "host")]
-pub mod episode_actions;
-#[cfg(feature = "host")]
-pub mod episode_background;
+pub use bubblepaw_context::episode_background;
 #[cfg(feature = "host")]
 pub mod episode_models;
 #[cfg(feature = "host")]
-pub mod episode_worker;
+pub use bubblepaw_context::episode_worker;
 #[cfg(feature = "host")]
-pub mod episodes;
+pub use bubblepaw_context::episodes;
 #[cfg(feature = "host")]
 mod exec_feed;
 #[cfg(feature = "host")]
 pub mod exec_shell;
 #[cfg(feature = "host")]
 pub mod execution_mode;
-#[cfg(feature = "host")]
-mod history_snapshot;
 #[cfg(feature = "host")]
 pub mod host_api;
 #[doc(hidden)]
@@ -154,7 +150,23 @@ pub mod spill;
 #[cfg(feature = "host")]
 mod stdio_transport;
 #[cfg(feature = "host")]
-pub mod summarization;
+pub use bubblepaw_context::summarization;
+
+#[cfg(feature = "host")]
+pub fn with_live_config(
+    context: summarization::SummarizingContext,
+    live: std::sync::Arc<provider::LiveProviderConfig>,
+) -> summarization::SummarizingContext {
+    let rx = live.hub().context();
+    context.with_live_context(
+        rx,
+        std::sync::Arc::new(move |model| live.snapshot().catalog_window(model)),
+    )
+}
+
+#[cfg(all(test, feature = "host"))]
+#[path = "summarization_runner_tests.rs"]
+mod summarization_runner_tests;
 #[cfg(feature = "host")]
 pub mod todo;
 #[cfg(feature = "host")]

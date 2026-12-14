@@ -104,8 +104,8 @@ async fn killed_runner_recovers_unknown_effect_without_repeating_it() {
         "api",
         "--base-url",
         &format!("http://{address}"),
-        "--decider",
-        "llm/api/gpt-6-luna",
+        "--summary-model",
+        "api/gpt-6-luna",
         "--workspace",
     ])
     .arg(&workspace)

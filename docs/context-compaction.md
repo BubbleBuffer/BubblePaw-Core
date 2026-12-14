@@ -17,12 +17,9 @@ IDs, an optional summary ID, a trigger and a short explanation.
 | Event kind | Trigger | When recorded |
 |---|---|---|
 | `episode_written` | `source_size` | Ordinary gathering reaches the source target or maximum at a complete exchange boundary. |
-| `episode_written` | `subject_change` | The decider selects a subject boundary. |
 | `episode_written` | `pressure` | Admission requests an ordinary pressure-gather step. |
 | `episode_written` | `emergency` | Admission forces a short complete episode to make room. |
 | `episode_written` | `manual` | Explicit compaction gathers older complete history. |
-| `chapter_closed` | `subject_change` | A split closes the previous chapter; the event covers that chapter's members. |
-| `chapter_closed` | `source_size` | The configured chapter summary-token rollover closes the chapter. |
 | `applied` | `pressure` | Automatic preparation exceeds an input admission cap and publishes new coverage, from either `Request` or `Pressure`. |
 | `applied` | `manual` | `Compact` publishes a changed view. |
 

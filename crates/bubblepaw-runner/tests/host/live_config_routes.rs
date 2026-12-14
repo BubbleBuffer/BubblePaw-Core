@@ -312,7 +312,7 @@ async fn stdio_manual_compact_rpc_and_slash_preserve_history_with_auto_disabled(
     std::fs::write(
         &file,
         format!(
-            "{}\n[roles]\nsummary='fixture/test'\nchapter='summary'\n",
+            "{}\n[roles]\nsummary='fixture/test'\n",
             config(&provider.base, root.path(), 8192)
         ),
     )

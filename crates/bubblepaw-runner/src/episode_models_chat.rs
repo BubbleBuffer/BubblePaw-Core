@@ -30,14 +30,24 @@ impl HttpEpisodeModels {
         reason: Option<&str>,
     ) -> Result<ChatResult> {
         let (roles, registry) = self.current_models();
-        let role: &ModelRole = if kind == "chapter" {
-            &roles.chapter
-        } else {
-            &roles.summary
-        };
+        let role = &roles.summary;
+        let mut candidates = role.models.clone();
+        if candidates.is_empty()
+            && let Some(live) = &self.live
+        {
+            let settings = &live.snapshot().settings;
+            let main = if settings.main_model.contains('/') {
+                settings.main_model.clone()
+            } else {
+                format!("{}/{}", settings.main_provider, settings.main_model)
+            };
+            if !main.is_empty() {
+                candidates.push(main);
+            }
+        }
         let mut total = Usage::default();
         let mut last_error = None;
-        for candidate in &role.models {
+        for candidate in &candidates {
             if !registry.llm_available(candidate) {
                 continue;
             }
@@ -75,15 +85,11 @@ impl HttpEpisodeModels {
                     let sent =
                         self.context_route
                             .build_side(request.clone(), session, kind, reason);
-                    // This existing provider override applies the role's reasoning. It does
-                    // not impose JSON formatting; classical still uses the summary
-                    // role and a tools-disabled ordinary text request. Keep LCM calls
-                    // on the original generation path.
                     let response = registry
                         .generate_auxiliary(
                             sent,
                             CancellationToken::new(),
-                            kind == "classical",
+                            false,
                             self.config.retry_base_delay,
                         )
                         .await;

@@ -5,13 +5,12 @@ use crate::chat_messages;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CacheTiers, CancellationToken, MessageOrigin, ModelRequest, ModelResponse, Provider,
-    ReasoningEffort, Role, Store, StreamCallback, ToolCall, ToolDefinition, Usage,
+    CacheTiers, CancellationToken, ModelRequest, ModelResponse, Provider, ReasoningEffort, Role,
+    Store, StreamCallback, ToolCall, ToolDefinition, Usage,
 };
 use bubblepaw_runner::{
     episode_models::{
-        ChapterInput, EpisodeFork, EpisodeModelConfig, EpisodeModels, HttpEpisodeModels,
-        SplitInput, SplitOption, SummaryInput,
+        EpisodeFork, EpisodeModelConfig, EpisodeModels, HttpEpisodeModels, SummaryInput,
     },
     model_roles::ModelRoles,
     provider::ProviderRegistry,
@@ -117,9 +116,7 @@ fn fixture() -> Result<Fixture> {
     let session = store.create_session("Side calls")?.id;
     let registry = Arc::new(ProviderRegistry::new("script", provider.clone()));
     registry.set_usage_store(store.clone());
-    let mut roles = ModelRoles::for_models("script/model".into(), String::new());
-    roles.decider.models = vec!["llm/script/model".into()];
-    roles.decider.repeats = Some(1);
+    let roles = ModelRoles::for_models("script/model".into());
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,
@@ -208,15 +205,6 @@ fn summary(session: &str) -> SummaryInput {
         cap: 2000,
     }
 }
-fn chapter(session: &str) -> ChapterInput {
-    ChapterInput {
-        session_id: session.into(),
-        episodes: vec!["EPISODE 1 memory".into()],
-        previous_chapters: vec![],
-        typed_user_texts: vec!["fix the parser".into()],
-        task_instructions: vec![],
-    }
-}
 
 /// The parent's bytes: system prompt, tools and the first `len` messages.
 fn prefix(request: &ModelRequest, len: usize) -> Result<Vec<u8>> {
@@ -267,70 +255,16 @@ async fn summary_fork_sends_the_parent_prefix_with_its_cache_tiers() -> Result<(
 }
 
 #[tokio::test]
-async fn chapter_fork_sends_the_parent_prefix_then_the_chapter_task() -> Result<()> {
-    let f = fixture()?;
-    let mut parent = parent();
-    parent.output_schema = Some(bubblepaw_core::JsonSchema::new(
-        "legacy",
-        json!({"type":"object","additionalProperties":false}),
-    )?);
-    f.parent(&parent);
-    let result = f
-        .models
-        .close_chapter_fork(chapter(&f.session), f.fork(&parent, "m3"))
-        .await?;
-    assert_eq!(result.description, "Recorded memory");
-    let sent = f.requests();
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].output_schema.is_none());
-    assert_eq!(prefix(&sent[0], 3)?, prefix(&parent, 3)?);
-    assert_eq!(sent[0].reasoning_effort, parent.reasoning_effort);
-    let task = &sent[0].messages[3..];
-    assert_eq!(task.len(), 1);
-    assert_eq!(task[0].role, Role::User);
-    assert_eq!(task[0].origin, Some(MessageOrigin::Generated));
-    assert!(
-        task[0]
-            .text()
-            .starts_with("<harness kind=\"chapter_task\">")
-    );
-    assert!(task[0].text().contains("TYPED REQUEST:\nfix the parser"));
-    assert_eq!(sent[0].cache_tiers, Some(PARENT_TIERS));
-    let built = f.built()?;
-    let fork = built.last().unwrap();
-    assert_eq!(fork["metrics"]["request_kind"], "chapter_fork");
-    assert_eq!(fork["metrics"]["classification"]["kind"], "append");
-    assert_eq!(fork["metrics"]["declared"], false);
-    Ok(())
-}
-
-#[tokio::test]
 async fn fresh_side_calls_declare_why_they_are_not_forks() -> Result<()> {
     let f = fixture()?;
-    f.models.close_chapter(chapter(&f.session)).await?;
-    // The chat runs another reasoning effort than the chapter role.
+    f.models.summarize(summary(&f.session)).await?;
     let mut other = parent();
     other.reasoning_effort = None;
     f.parent(&other);
-    f.models
-        .close_chapter_fork(chapter(&f.session), f.fork(&other, "m3"))
-        .await?;
     f.models.summarize(summary(&f.session)).await?;
-    f.models
-        .decide(SplitInput {
-            session_id: f.session.clone(),
-            open_chapter: "state".into(),
-            options: vec![SplitOption {
-                message_id: "m1".into(),
-                user: "task".into(),
-                agent_before: "progress".into(),
-            }],
-        })
-        .await?;
     let sent = f.requests();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), 2);
     assert!(sent.iter().all(|request| request.cache_tiers.is_none()));
-    assert_eq!(sent[1].messages.len(), 1, "a fresh chapter has no prefix");
     let built = f.built()?;
     let reasons: Vec<_> = built
         .iter()
@@ -342,11 +276,8 @@ async fn fresh_side_calls_declare_why_they_are_not_forks() -> Result<()> {
             )
         })
         .collect();
-    assert_eq!(reasons[0], ("chapter", "side_call_no_capture"));
-    assert_eq!(reasons[1], ("chapter", "side_call_settings"));
-    assert_eq!(reasons[2], ("summary", "side_call_episode_input"));
-    assert!(reasons[3].0.starts_with("decider"));
-    assert!(reasons[3].1.starts_with("side_call_"));
+    assert_eq!(reasons[0], ("summary", "side_call_episode_input"));
+    assert_eq!(reasons[1], ("summary", "side_call_episode_input"));
     Ok(())
 }
 
@@ -358,15 +289,15 @@ async fn a_tool_call_is_refused_once_then_the_fork_is_retried() -> Result<()> {
     *f.provider.tool_calls.lock().unwrap() = 1;
     let result = f
         .models
-        .close_chapter_fork(chapter(&f.session), f.fork(&parent, "m3"))
+        .summarize_fork(summary(&f.session), f.fork(&parent, "m3"))
         .await?;
     assert_eq!(result.usage.input_tokens, 24, "both attempts are billed");
     let sent = f.requests();
     assert_eq!(sent.len(), 2);
     let (first, retry) = (&sent[0], &sent[1]);
-    assert_eq!(retry.messages[..4], first.messages[..4]);
+    assert_eq!(retry.messages[..5], first.messages[..5]);
     assert_eq!(retry.tools.len(), parent.tools.len());
-    let refusal = &retry.messages[4..];
+    let refusal = &retry.messages[5..];
     assert_eq!(refusal.len(), 2);
     assert_eq!(refusal[0].role, Role::Assistant);
     assert_eq!(refusal[0].tool_calls[0].id, "call-0");

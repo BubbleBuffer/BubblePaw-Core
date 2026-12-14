@@ -86,11 +86,9 @@ fn lcm_sizes_are_layered_typed_and_visible_without_round_defaults() {
     let mut opts = options(root.path());
     opts.cli = vec![
         override_value("context.lcm.summary_input", "episode"),
-        override_value("context.lcm.chapter_rollover_tokens", "0"),
         override_value("context.lcm.source_target_tokens", "16000"),
         override_value("context.lcm.source_max_tokens", "28000"),
         override_value("context.lcm.summary_target_tokens", "1200"),
-        override_value("context.lcm.decision_context_tokens", "3000"),
         override_value("context.lcm.tool_evidence_tokens", "6000"),
         override_value("context.lcm.raw_tail_tokens", "16000"),
         override_value("context.lcm.apply_target_tokens", "45000"),
@@ -103,11 +101,9 @@ fn lcm_sizes_are_layered_typed_and_visible_without_round_defaults() {
         settings.lcm.episodes.summary_input,
         crate::episodes::EpisodeSummaryInput::Episode
     );
-    assert_eq!(settings.lcm.episodes.chapter_rollover_tokens, 0);
     assert_eq!(settings.lcm.episodes.source_target_tokens, 16000);
     assert_eq!(settings.lcm.episodes.source_max_tokens, 28000);
     assert_eq!(settings.lcm.episodes.summary_target_tokens, 1200);
-    assert_eq!(settings.lcm.episodes.decision_context_tokens, 3000);
     assert_eq!(settings.lcm.episodes.tool_evidence_tokens, 6000);
     assert_eq!(settings.lcm.raw_tail_tokens, 16000);
     assert_eq!(settings.lcm.apply_target_tokens, Some(45000));

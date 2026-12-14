@@ -12,10 +12,7 @@ use bubblepaw_core::{
     StreamCallback, SubjectChapterStatus, ToolCall, Usage,
 };
 use bubblepaw_runner::{
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
     summarization::{
         HISTORY_RETRIEVAL_INSTRUCTION, SummarizingContext, SummaryConfig, cached_context_window,
@@ -70,17 +67,6 @@ impl EpisodeModels for Models {
     fn record_pressure_gather(&self, _: &str, _: bool) {
         self.pressure_entered.notify_one();
     }
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        *probabilities.last_mut().unwrap() = 1.0;
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "fake".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
         let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -103,19 +89,6 @@ impl EpisodeModels for Models {
                 "Retained {count}.{}",
                 " datum".repeat(self.summary_tokens.load(Ordering::SeqCst))
             ),
-            model: "fake".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        Ok(ChapterResult {
-            description: "subject".into(),
-            summary: "closed subject".into(),
-            related_ids: vec![],
-            related_evidence: vec![],
-            decisions: None,
-            sections: None,
             model: "fake".into(),
             usage: Usage::default(),
             reasoning: None,
@@ -1467,7 +1440,7 @@ async fn real_harness_prompts_keep_exact_provider_prefix_across_background_saves
             threshold_cap: 100000,
             ..Default::default()
         },
-        Some(notes),
+        Some(notes as _),
     )?);
     let models = Arc::new(Models::default());
     let worker = new_episode_worker(f.store.clone(), models, policy.clone());

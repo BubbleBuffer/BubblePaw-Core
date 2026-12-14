@@ -152,8 +152,8 @@ async fn initial_vendor_namespace_uses_default_and_canonical_role_references() {
             .models
             .contains(&model)
     );
-    // No built-in decider: it stays empty until configured.
-    assert!(live.snapshot().settings.roles.decider.models.is_empty());
+    // No built-in approver: it stays empty until configured.
+    assert!(live.snapshot().settings.roles.approver.models.is_empty());
     provider
         .generate(
             scripted_request(&model),

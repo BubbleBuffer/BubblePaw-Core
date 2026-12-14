@@ -17,6 +17,7 @@ default = ["host"]
 host = [
     "bubblepaw-ai/http",
     "bubblepaw-ai/extension",
+    "dep:bubblepaw-context",
     "dep:bubblepaw-mcp",
     "dep:bubblepaw-process",
     "dep:getrandom",
@@ -75,6 +76,7 @@ required-features = ["test-fixtures"]
 
 [dependencies]
 bubblepaw-ai = { path = "../bubblepaw-ai" }
+bubblepaw-context = { path = "../bubblepaw-context", optional = true }
 bubblepaw-core = { path = "../bubblepaw-core" }
 bubblepaw-mcp = { path = "../bubblepaw-mcp", optional = true }
 bubblepaw-process = { path = "../bubblepaw-process", optional = true }

@@ -10,10 +10,7 @@ use bubblepaw_core::{
 };
 use bubblepaw_runner::{
     episode_background::EpisodeBackground,
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     summarization::{SummarizingContext, SummaryConfig},
     usage::{UsageSettings, session_usage},
 };
@@ -49,18 +46,6 @@ struct Models {
 }
 #[async_trait]
 impl EpisodeModels for Models {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        self.calls.lock().unwrap().push(input.session_id.clone());
-        let mut probabilities = vec![0.0; input.options.len()];
-        probabilities.push(1.0);
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "fake-decider".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
         self.calls.lock().unwrap().push(input.session_id);
         self.summaries.fetch_add(1, Ordering::SeqCst);
@@ -75,10 +60,6 @@ impl EpisodeModels for Models {
             usage: Usage::default(),
             reasoning: Some("fake reasoning".into()),
         })
-    }
-    async fn close_chapter(&self, input: ChapterInput) -> Result<ChapterResult> {
-        self.calls.lock().unwrap().push(input.session_id);
-        bail!("No split was scripted")
     }
 }
 
@@ -189,17 +170,6 @@ struct SlowModels {
 }
 #[async_trait]
 impl EpisodeModels for SlowModels {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len()];
-        probabilities.push(1.0);
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "fake-decider".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
         tokio::time::sleep(self.delay).await;
         Ok(SummaryResult {
@@ -215,9 +185,6 @@ Retained facts."
             },
             reasoning: None,
         })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        bail!("No split was scripted")
     }
     fn record_shutdown_abort(&self, aborted: usize, lost: usize, _: Duration) {
         *self.aborted.lock().unwrap() = Some((aborted, lost));
@@ -381,7 +348,6 @@ async fn all_sessions_are_scheduled(lagged: bool, immediate_shutdown: bool) -> R
     assert_eq!(store.context_episodes(&native.id)?.len(), 2);
     assert_eq!(store.context_episodes(&hidden.id)?.len(), 2);
     assert_eq!(store.context_subject_chapters(&hidden.id)?.len(), 1);
-    assert!(!store.context_decisions(&hidden.id)?.is_empty());
     assert_eq!(models.summaries.load(Ordering::SeqCst), 6);
     assert!(
         models
@@ -423,7 +389,7 @@ fn removed_episode_activation_flag_is_rejected() {
 async fn runner_explicit_episode_policy_gathers_responses_source_and_applies_at_pressure()
 -> Result<()> {
     use axum::{Json, Router, routing::post};
-    let episode_prompt = include_str!("../../src/summary_prompt_v2.txt")
+    let episode_prompt = include_str!("../../../bubblepaw-context/src/summary_prompt.txt")
         .split("{target}")
         .next()
         .unwrap();
@@ -487,8 +453,6 @@ async fn runner_explicit_episode_policy_gathers_responses_source_and_applies_at_
                 // The synthetic OpenAI key would otherwise select the Luna default.
                 "--episode-summary-base-url=",
                 "--episode-summary-reasoning-fields={}",
-                "--decider",
-                "llm/api/fake-main",
                 "--compact-threshold-tokens",
                 "100000",
                 "run",
@@ -513,14 +477,7 @@ async fn runner_explicit_episode_policy_gathers_responses_source_and_applies_at_
         );
         assert!(!store.context_episodes(&session)?.is_empty());
         assert!(!store.context_subject_chapters(&session)?.is_empty());
-        if index == 0 {
-            assert!(
-                store.context_decisions(&session)?.is_empty(),
-                "The first episode seeds the chapter; later episodes assess continuation"
-            );
-        } else {
-            assert!(!store.context_decisions(&session)?.is_empty());
-        }
+        assert!(store.context_decisions(&session)?.is_empty());
         if index == 1 {
             let estimator = SummarizingContext::new(
                 store.clone(),
