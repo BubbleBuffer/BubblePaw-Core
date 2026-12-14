@@ -8,18 +8,12 @@ pub enum EpisodePrompt {
     #[default]
     V2,
     V3,
-    /// The first v3 draft, kept only to re-measure against.
-    #[cfg(feature = "bench")]
-    #[serde(rename = "v3-draft")]
-    V3Draft,
 }
 impl EpisodePrompt {
     pub fn text(self) -> &'static str {
         match self {
             Self::V2 => include_str!("summary_prompt_v2.txt"),
             Self::V3 => include_str!("summary_prompt_v3.txt"),
-            #[cfg(feature = "bench")]
-            Self::V3Draft => include_str!("summary_prompt_v3_draft.txt"),
         }
     }
 }

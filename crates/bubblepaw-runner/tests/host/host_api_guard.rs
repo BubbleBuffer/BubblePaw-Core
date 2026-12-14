@@ -5,7 +5,6 @@ fn transport(name: &str) -> bool {
     name == "main.rs"
         || name == "question_stdio.rs"
         || name.starts_with("stdio")
-        || name.starts_with("web")
         || name.starts_with("cli")
 }
 
@@ -23,10 +22,7 @@ fn scan(dir: &Path, failures: &mut Vec<String>) {
         if name == "tests.rs" || name.ends_with("_tests.rs") {
             continue;
         }
-        let web_module = path.components().any(|part| part.as_os_str() == "web");
-        if path.extension().is_none_or(|extension| extension != "rs")
-            || !(transport(name) || web_module)
-        {
+        if path.extension().is_none_or(|extension| extension != "rs") || !transport(name) {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();

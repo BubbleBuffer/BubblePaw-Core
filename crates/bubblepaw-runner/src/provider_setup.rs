@@ -16,10 +16,6 @@ mod input;
 mod keys;
 mod probe;
 mod save;
-#[cfg(all(test, feature = "web"))]
-pub(crate) use input::loopback_url;
-#[cfg(all(test, feature = "web"))]
-pub(crate) use probe::{ConfirmedHost, auth_status, codex_auth_file, confirmed_host, model_url};
 
 pub(crate) const KINDS: &[&str] = &[
     "codex",
@@ -114,10 +110,7 @@ fn absolute(path: &FilePath) -> Result<PathBuf> {
 }
 
 #[derive(Debug)]
-pub(crate) struct ApiError(
-    #[cfg_attr(not(feature = "web"), allow(dead_code))] pub(crate) StatusCode,
-    pub(crate) String,
-);
+pub(crate) struct ApiError(#[allow(dead_code)] pub(crate) StatusCode, pub(crate) String);
 pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 pub(crate) fn bad() -> ApiError {
     ApiError(

@@ -16,8 +16,6 @@ default = ["host"]
 # `Client::attach`, `remote::pair`, saved hosts, `remote::probe_host` and the
 # device key.
 host = ["bubblepaw-runner/host"]
-# The optional local web host, re-exported from bubblepaw-runner.
-web = ["host", "bubblepaw-runner/web"]
 
 [lib]
 name = "bubblepaw_sdk"

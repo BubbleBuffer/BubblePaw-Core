@@ -303,90 +303,15 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Read an imported source's latest usable compaction and its canonical
-    /// boundary without decoding covered history. The summary remains derived
-    /// source material in the chat; this small model projection is disposable.
-    pub fn imported_history_seed(&self, session: &str) -> Result<(Option<i64>, Vec<Message>)> {
-        if let Some(chat) = self.scoped(session)? {
-            return chat.imported_history_seed(session);
-        }
-        self.read(|conn| Self::imported_history_seed_at(conn, session))
-    }
-
-    pub(super) fn imported_history_seed_at(
-        conn: &Connection,
-        session: &str,
-    ) -> Result<(Option<i64>, Vec<Message>)> {
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='imported_derived')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Ok((None, Vec::new()));
-        }
-        let mut statement = conn.prepare("SELECT boundary_seq,data FROM imported_derived WHERE session_id=?1 AND kind IN ('codex_compaction','claude_compaction_summary') AND boundary_seq IS NOT NULL ORDER BY source_line DESC,id DESC")?;
-        let mut rows = statement.query([session])?;
-        while let Some(row) = rows.next()? {
-            let boundary: i64 = row.get(0)?;
-            let record: crate::transcript::ImportDerivedRecord =
-                serde_json::from_str(&row.get::<_, String>(1)?)?;
-            let Some(text) = Self::import_summary_text(&record) else {
-                continue;
-            };
-            return Ok((
-                Some(boundary),
-                vec![Message {
-                    id: format!("import-summary:{}", record.id),
-                    session_id: session.into(),
-                    role: Role::System,
-                    origin: None,
-                    content: crate::text_blocks(text),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                    provider_state: None,
-                    is_error: false,
-                    details: None,
-                    incomplete: None,
-                    created_at: record.created_at,
-                }],
-            ));
-        }
-        Ok((None, Vec::new()))
-    }
-
-    pub(super) fn import_summary_text(
-        record: &crate::transcript::ImportDerivedRecord,
-    ) -> Option<String> {
-        let value = record
-            .content
-            .get("message")
-            .or_else(|| record.content.get("content"))
-            .unwrap_or(&record.content);
-        let text = if let Some(text) = value.as_str() {
-            text.to_owned()
-        } else {
-            value
-                .as_array()?
-                .iter()
-                .filter_map(|part| part.get("text").and_then(|text| text.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        (!text.trim().is_empty()).then_some(text)
-    }
-
-    /// Model-serving history for a source import: latest imported summary plus
-    /// raw tail. For ordinary sessions this retains the full-history default.
-    /// Host-specific frozen views and masking remain ContextPreparation's job.
+    /// Model-serving history. For ordinary sessions this retains the
+    /// full-history default. Host-specific frozen views and masking remain
+    /// ContextPreparation's job.
     pub fn serving_messages(&self, session: &str) -> Result<Vec<Message>> {
-        let (frontier, mut prefix) = self.imported_history_seed(session)?;
-        prefix.extend(
-            self.messages_after(session, frontier.unwrap_or(0))?
-                .into_iter()
-                .map(|(_, message)| message),
-        );
-        Ok(prefix)
+        Ok(self
+            .messages_after(session, 0)?
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect())
     }
 
     pub(super) fn write_serving<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

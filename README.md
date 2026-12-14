@@ -85,18 +85,6 @@ The `cargo` commands are the same in `sh` and PowerShell. The binary is
 `target/release/bubblepaw` on Linux, and `target\release\bubblepaw.exe` on
 Windows. `cargo build --release` does not build the test fixtures.
 
-The optional HTTP host endpoint is a feature of `bubblepaw-runner`:
-
-```sh
-cargo build --release -p bubblepaw-runner --features web --bin bubblepaw
-```
-
-```powershell
-cargo build --release -p bubblepaw-runner --features web --bin bubblepaw
-```
-
-The `chapter-bench` and `replay` commands need `--features bench`.
-
 ### Checks
 
 CI (`.github/workflows/ci.yml`) runs on GitHub-hosted runners for every pull request
@@ -106,14 +94,12 @@ and every push to `main`. It installs the stable toolchain with
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings -A deprecated
-cargo clippy -p bubblepaw-runner --features web,bench --all-targets --locked -- -D warnings -A deprecated
 cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-sdk --locked --no-fail-fast
 cargo test -p bubblepaw-runner --locked --no-fail-fast
-cargo test -p bubblepaw-runner --features web,bench --locked --no-fail-fast
 ```
 
 The Linux job runs all of these. The Windows job runs the core, MCP, process and SDK
-test command and the `web,bench` runner test command. The extension job runs, in
+test command and the runner test command. The extension job runs, in
 `extensions/claude-code` with Bun 1.3.14:
 
 ```sh
@@ -196,7 +182,6 @@ in a build with that feature.
 | `logout` | Delete a stored console login. |
 | `quota` | Latest subscription and rate-limit readings, without contacting providers. |
 | `quota export` | Change-only quota history as `bubblepaw.quota.v1` JSONL. |
-| `import` | Import a local Claude Code or Codex transcript without contacting a provider. |
 | `archive` | Compress a whole idle chat, including its child sessions. |
 | `unarchive` | Restore an archived chat to its ordinary SQLite file. |
 | `search` | Search indexed text across chats. |
@@ -211,9 +196,6 @@ in a build with that feature.
 | `remote tunnel` | `install` downloads the pinned `cloudflared` and checks its SHA-256; `login` runs `cloudflared tunnel login`; `token` stores a Cloudflare API token from stdin. |
 | `delegate` | Run one delegated assignment (Markdown with TOML front matter). |
 | `delegations report` | Cost per accepted outcome by category, class, model and route reason. |
-| `chapter-bench` | (feature `bench`) Compare chapter selection on recorded chats without executing their tools. |
-| `replay` | (feature `bench`) Replay a recorded chat into a fresh isolated archive and report. |
-| `web` | (feature `web`) Serve the host over loopback HTTP: JSON-RPC at `POST /rpc`, SSE at `/api/events`, REST shims under `/api/`. `--port` defaults to 8788. |
 
 ## Web search
 
@@ -294,36 +276,17 @@ the file. `--db` and `--data-dir` cannot be combined. See
 .\target\release\bubblepaw.exe --data-dir C:\path\to\store run "Continue the work."
 ```
 
-## HTTP host endpoint
+## Attachment limits and execution modes
 
-`web` serves the host over loopback HTTP from this process, with the harness
-embedded directly. It needs the `web` feature. It is the same host API as stdio:
-`POST /rpc` takes JSON-RPC 2.0 requests, `GET /api/events` is a server-sent event
-stream, and the REST routes under `/api/` are shims over the same methods. It
-serves no user interface; other paths answer 404 with a one-line pointer to
-`/rpc`. See the [host contract](docs/web-contract.md).
-
-```sh
-./target/release/bubblepaw --workspace /path/to/project web --port 8788
-```
-
-```powershell
-.\target\release\bubblepaw.exe --workspace C:\path\to\project web --port 8788
-```
-
-The server binds to loopback only. It is not a remote deployment or
-account/login service.
-
-The web host enforces a prompt cap of 32,000 Unicode characters
-(`--max-prompt-chars`). Uploads are capped at 16 MiB per file
-(`--max-attachment-bytes`), 32 MiB per message (`--max-attachment-total-bytes`)
-and 16 files per message. Uploads are immutable workspace files under
-`.run/attachments/`; files above 4 KiB are also stored as SQLite blobs. Attachment
-text and reference metadata share a 10,000-token O200k estimate
-(`--attachment-inline-tokens`). Larger text and binary files are referenced by
-path for tools to read. Reading a supported image attaches it to the model request
-within the image caps. The CLI and stdio also enforce the prompt cap. Stored files
-have no automatic retention cleanup yet, including uploads from abandoned drafts.
+Prompts are capped at 32,000 Unicode characters (`--max-prompt-chars` on stdio)
+and uploads at 16 MiB per file (`--max-attachment-bytes`), 32 MiB per message
+(`--max-attachment-total-bytes`) and 16 files per message. Uploads are immutable
+workspace files under `.run/attachments/`; files above 4 KiB are also stored as
+SQLite blobs. Attachment text and reference metadata share a 10,000-token O200k
+estimate (`--attachment-inline-tokens`). Larger text and binary files are
+referenced by path for tools to read. Reading a supported image attaches it to
+the model request within the image caps. Stored files have no automatic
+retention cleanup yet, including uploads from abandoned drafts.
 
 New chats default to native tools: core capabilities plus `tool_search` and
 `call_tool`, without `js`. Use `--set agent.execution_mode=js` for the opt-in
@@ -458,8 +421,7 @@ when queued work follows. `events.gap` tells a client it missed events.
 `run.start` acknowledges durable admission, not completion.
 On an `events.gap` notification, reconstruct state with `session.state`.
 The wire contract is provisional. Host tools currently extend the Rust library;
-remote tool registration/callbacks are not implemented. The separate optional
-web host exposes the HTTP/SSE contract in [web-contract](docs/web-contract.md).
+remote tool registration/callbacks are not implemented.
 
 ## Storage and resource limits
 

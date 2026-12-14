@@ -271,20 +271,6 @@ impl SummarizingContext {
         }
         Ok(())
     }
-
-    /// Place the staged cold notes after the view's cold tier and classify the
-    /// request through `state`, as the live root path does.
-    #[cfg(feature = "bench")]
-    pub(crate) fn build_request(
-        &self,
-        session: &str,
-        mut request: ModelRequest,
-        state: &bubblepaw_core::ContextState,
-    ) -> Result<ModelRequest> {
-        let cold = self.saved_view_cold_indexes(session, &request)?;
-        let cold = state.place_cold_notes(&mut request, session, "root", &cold);
-        Ok(state.build(request, session, "root", &cold).request)
-    }
 }
 
 /// The cold note kind of the hint about the history tools.

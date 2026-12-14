@@ -4,14 +4,6 @@ use crate::message_fixture;
 use anyhow::{Result, ensure};
 use bubblepaw_core::{ContextStrategy, Role, Store};
 use bubblepaw_runner::context_strategies::{typed_user_block, typed_user_block_with_budget};
-#[cfg(feature = "bench")]
-use bubblepaw_runner::{
-    episode_models::EpisodeModelConfig,
-    pricing::PriceTable,
-    provider::ProviderEndpoints,
-    replay::{ReplayCorpus, ReplayOptions, run_corpus_with_context_config},
-    summarization::SummaryConfig,
-};
 use message_fixture::message;
 use serde_json::{Value, json};
 use std::{
@@ -150,115 +142,6 @@ fn fixture_config(root: &Path, strategy: Option<&str>) -> Result<std::path::Path
     Ok(path)
 }
 
-#[cfg(feature = "bench")]
-#[tokio::test]
-async fn messages_replay_main_resolves_without_calling_the_recorded_turn_provider() -> Result<()> {
-    use axum::{Json, Router, routing::post};
-    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let seen = requests.clone();
-    let app = Router::new().route(
-        "/v1/messages",
-        post(move |Json(body): Json<Value>| {
-            let seen = seen.clone();
-            async move {
-                seen.lock().unwrap().push(body);
-                Json(json!({"error":"recorded turns must not call the main provider"}))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}/v1", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let root = tempfile::tempdir()?;
-    let config = root.path().join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "[model]\nmain='opencode-messages/claude-haiku-5-5'\n[providers.opencode-messages]\nbase_url='{base}'\nkey_env='BUBBLEPAW_TEST_MESSAGES_KEY'\n[roles]\ndecider=['llm/main']\n"
-        ),
-    )?;
-    let corpus = root.path().join("corpus.json");
-    std::fs::write(
-        &corpus,
-        serde_json::to_vec(&json!({
-            "chat_id":"messages-primary", "instructions":"fixture",
-            "messages":[message("u1", Role::User, "hello".into()), message("a1", Role::Assistant, "recorded answer".into())]
-        }))?,
-    )?;
-    for (name, cli_model) in [("configured", false), ("cli", true)] {
-        let out = root.path().join(name);
-        let mut cli = command(root.path());
-        cli.arg("--config").arg(&config);
-        if cli_model {
-            cli.args(["--model", "opencode-messages/claude-haiku-5-5"]);
-        }
-        cli.args(["replay", "--chat"])
-            .arg(&corpus)
-            .arg("--out")
-            .arg(&out)
-            .arg("--dry-run")
-            .env("BUBBLEPAW_TEST_MESSAGES_KEY", "local-fixture-key")
-            .env("CODEX_HOME", root.path().join("absent-codex"));
-        let output = tokio::process::Command::from(cli).output().await?;
-        ensure!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report: Value = serde_json::from_slice(&std::fs::read(out.join("report.json"))?)?;
-        assert_eq!(report["status"], "complete");
-    }
-    // The priced Haiku address is also accepted through llm/main. Recorded
-    // history and dry mode still must not invoke that provider.
-    let mut cli = command(root.path());
-    cli.arg("--config")
-        .arg(&config)
-        .args(["--set", "roles.decider=[\"llm/main\"]", "replay", "--chat"])
-        .arg(&corpus)
-        .arg("--out")
-        .arg(root.path().join("priced-decider"))
-        .arg("--dry-run");
-    let output = tokio::process::Command::from(cli).output().await?;
-    server.abort();
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&std::fs::read(
-        root.path().join("priced-decider/report.json"),
-    )?)?;
-    assert_eq!(report["status"], "complete");
-    assert_eq!(report["mode"], "scripted");
-    assert_eq!(report["messages_replayed"], 2);
-    assert!(report["calls"].as_array().unwrap().is_empty());
-    assert!(requests.lock().unwrap().is_empty());
-    // Only canonical corpus JSON is accepted; other recorded-chat inputs fail
-    // before any output directory is created.
-    let raw = root.path().join("raw-chat.jsonl");
-    std::fs::write(&raw, "{\"type\":\"message\"}\n")?;
-    let rejected = root.path().join("rejected");
-    let mut cli = command(root.path());
-    cli.arg("--config")
-        .arg(&config)
-        .args(["replay", "--chat"])
-        .arg(&raw)
-        .arg("--out")
-        .arg(&rejected)
-        .arg("--dry-run")
-        .env("BUBBLEPAW_TEST_MESSAGES_KEY", "local-fixture-key")
-        .env("CODEX_HOME", root.path().join("absent-codex"));
-    let output = tokio::process::Command::from(cli).output().await?;
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("only canonical corpus JSON"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!rejected.exists());
-    Ok(())
-}
-
 #[test]
 fn removed_context_strategy_config_rejects_before_session_creation() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -385,58 +268,6 @@ fn configured_verbatim_budget_changes_text_retention_and_keeps_ids() -> Result<(
     assert!(defaults.contains("new-detail") && defaults.contains("old-detail"));
     assert!(!small.contains("new-detail") && !small.contains("old-detail"));
     assert!(small.contains("user-new") && small.contains("user-old"));
-    Ok(())
-}
-
-#[cfg(feature = "bench")]
-#[tokio::test]
-async fn replay_uses_configured_cap_with_the_recorded_window_reserve() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let report = run_corpus_with_context_config(
-        ReplayCorpus {
-            chat_id: "config-threshold".into(),
-            recorded_model: None,
-            context_window: Some(60_000),
-            instructions: "fixture".into(),
-            messages: vec![
-                message("u1", Role::User, "hello".into()),
-                message("a1", Role::Assistant, "done".into()),
-            ],
-            message_metadata: json!([]),
-            boundary_gold: None,
-            relates_gold: vec![],
-            provenance: json!({"fixture":true}),
-        },
-        ReplayOptions {
-            prices: PriceTable::shared(),
-            agents: Default::default(),
-            chat: "fixture".into(),
-            out: root.path().into(),
-            threshold: None,
-            dry_run: true,
-            context_strategy: ContextStrategy::Classical,
-            probes: None,
-            checkpoints_at_turns: vec![],
-            probe_plan: None,
-            plan_probes: false,
-            capture_turn_frontiers: false,
-            probe_limit: None,
-            max_cost_usd: None,
-        },
-        EpisodeModelConfig::default(),
-        ProviderEndpoints::default(),
-        SummaryConfig {
-            threshold_cap: 50_000,
-            verbatim_user_tokens: 64,
-            ..Default::default()
-        },
-    )
-    .await?;
-    // docs/lcm-contract.md "Apply": the configured cap is physical; the effective
-    // cap min(60k window, 50k) loses the 16k reserve exactly once.
-    assert_eq!(report["threshold"], 34_000);
-    assert_eq!(report["status"], "complete");
-    assert_eq!(report["totals"]["input_tokens"], 0);
     Ok(())
 }
 

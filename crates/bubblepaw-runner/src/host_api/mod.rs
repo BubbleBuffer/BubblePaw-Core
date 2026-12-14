@@ -270,7 +270,6 @@ methods! {
     SessionFork => ("session.fork", Edit, Sessions, None),
     SessionState => ("session.state", Read, Sessions, None),
     SessionHistory => ("session.history", Read, Sessions, None),
-    SessionImport => ("session.import", Full, Sessions, None),
     TodoList => ("todo.list", Read, Sessions, Some("todo")),
     QuestionPendingChild => ("question.pending_child", Read, Sessions, Some("child_events")),
     HostCommand => ("host.command", Edit, Runtime, None),

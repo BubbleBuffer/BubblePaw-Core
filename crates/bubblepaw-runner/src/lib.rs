@@ -21,13 +21,6 @@ mod agent_limits;
 pub mod agents;
 #[cfg(feature = "host")]
 pub mod artifacts;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod chapter_bench;
-#[cfg(feature = "bench")]
-#[doc(hidden)]
-#[cfg(feature = "host")]
-pub mod chapter_bench_cli;
 #[cfg(feature = "host")]
 mod child_workspaces;
 #[doc(hidden)]
@@ -62,9 +55,6 @@ pub mod episode_actions;
 pub mod episode_background;
 #[cfg(feature = "host")]
 pub mod episode_models;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod episode_prompt_bench;
 #[cfg(feature = "host")]
 pub mod episode_worker;
 #[cfg(feature = "host")]
@@ -111,9 +101,6 @@ mod os_label;
 pub mod plain_path;
 #[cfg(feature = "host")]
 pub mod pricing;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod probes;
 #[cfg(feature = "host")]
 mod process_output;
 pub mod profile;
@@ -136,9 +123,6 @@ pub mod quota_report;
 #[cfg(feature = "host")]
 pub mod quota_sources;
 pub mod remote;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod replay;
 #[cfg(feature = "host")]
 pub mod research;
 #[cfg(feature = "host")]
@@ -187,12 +171,6 @@ pub mod usage;
 pub mod usage_report;
 #[cfg(feature = "host")]
 pub mod wake;
-#[cfg(feature = "web")]
-#[cfg(feature = "host")]
-pub mod web;
-#[cfg(feature = "web")]
-#[cfg(feature = "host")]
-pub mod web_providers;
 #[cfg(feature = "host")]
 pub mod workspace_trust;
 #[cfg(feature = "host")]

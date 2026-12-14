@@ -1,9 +1,9 @@
 //! One-shot CLI commands over the store. They never start a provider or MCP
 //! server; each operation is a call into the shared host_api table.
-use crate::cli::{CatalogCommand, Command, ServingCommand, TranscriptFormat};
+use crate::cli::{CatalogCommand, Command, ServingCommand};
 use crate::print_json;
 use anyhow::Result;
-use bubblepaw_core::{ImportFormat, Store};
+use bubblepaw_core::Store;
 use bubblepaw_runner::{
     host_api::{HostCtx, Profile, ReadScope, dispatch},
     tools::{ProcessTools, WorkspaceTools},
@@ -62,20 +62,6 @@ async fn run_with_ctx(command: &Command, ctx: HostCtx) -> Result<()> {
             let mut stats = call(&ctx, "storage.stats", json!({})).await?;
             stats["sessions"] = call(&host_scope(&ctx), "session.list", json!({})).await?;
             print_json(&stats)
-        }
-        Command::Import {
-            format,
-            file,
-            title,
-            children,
-        } => {
-            let format = match format {
-                TranscriptFormat::ClaudeCode => ImportFormat::Claude,
-                TranscriptFormat::Codex => ImportFormat::Codex,
-            };
-            let params =
-                json!({"path": file, "format": format, "title": title, "children": children});
-            print_json(&call(&ctx, "session.import", params).await?)
         }
         Command::Archive { chat } => {
             let scoped = for_session(&ctx, chat)?;

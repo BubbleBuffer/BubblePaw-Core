@@ -10,7 +10,7 @@
 //!
 //! Everything reachable through the named modules ([`store`], [`harness`],
 //! [`events`], [`approvals`], [`tools`], [`providers`], [`context`],
-//! [`todo`], [`questions`], [`net`], [`web`], [`claude_code`], [`provider_keys`],
+//! [`todo`], [`questions`], [`net`], [`claude_code`], [`provider_keys`],
 //! [`sessions`], [`tunnel_settings`]), plus [`Host`], [`HostBuilder`]
 //! and [`Client`] with [`ClientError`] and [`Notifications`] (and, from
 //! 0.5.0, [`HostConfig`] with [`ConfigOptions`] and [`ConfigError`]),
@@ -72,8 +72,6 @@ pub mod todo;
 pub mod tools;
 pub mod trust_settings;
 pub mod tunnel_settings;
-#[cfg(feature = "web")]
-pub mod web;
 
 /// The engine, as a whole crate. **No stability promise**; see the crate docs.
 pub use bubblepaw_core as core;

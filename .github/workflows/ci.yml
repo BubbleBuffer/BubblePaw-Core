@@ -69,9 +69,6 @@ jobs:
       - name: cargo clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings -A deprecated
-      - name: cargo clippy (web, bench)
-        if: ${{ !cancelled() }}
-        run: cargo clippy -p bubblepaw-runner --features web,bench --all-targets --locked -- -D warnings -A deprecated
       # The ai crate is the bottom layer: it must build with no other crate of ours.
       - name: ai crate builds alone
         if: ${{ !cancelled() }}
@@ -88,18 +85,9 @@ jobs:
       - name: ai, agent, core, mcp, process and sdk tests
         if: ${{ !cancelled() }}
         run: cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-fail-fast
-      # The web,bench set is a superset of the default one (every feature gate
-      # in the runner tests is `cfg(feature = ...)`, none is `cfg(not(...))`),
-      # so the full suite runs once, below. Default features keep their clippy
-      # gate above and run only the targets that are not feature-gated and
-      # build without web/bench: the lib and bin unit tests plus two small
-      # integration tests.
-      - name: runner tests (default features, targeted)
+      - name: runner tests
         if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-runner --lib --bins --test execution_mode_unbound --test provider_live_forks --locked --no-fail-fast
-      - name: runner tests (web, bench)
-        if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-runner --features web,bench --locked --no-fail-fast
+        run: cargo test -p bubblepaw-runner --locked --no-fail-fast
       - name: disk use
         if: ${{ always() }}
         run: df -h / && du -sh target
@@ -181,23 +169,23 @@ jobs:
       - name: build all test targets
         run: |
           cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-run
-          cargo test -p bubblepaw-runner --features web,bench --locked --no-run
+          cargo test -p bubblepaw-runner --locked --no-run
       - name: agent, core, mcp, process, remote and sdk tests (platform-sensitive)
         if: ${{ !cancelled() }}
         run: cargo test -p bubblepaw-ai --features http,extension -p bubblepaw-agent -p bubblepaw-core --test storage --test tools -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-fail-fast
-      - name: runner tests (platform-sensitive, web, bench)
+      - name: runner tests (platform-sensitive)
         if: ${{ !cancelled() }}
         run: >
-          cargo test -p bubblepaw-runner --features web,bench --locked --no-fail-fast
+          cargo test -p bubblepaw-runner --locked --no-fail-fast
           --lib --bins
-          --test tools --test web --test host --test remote --test rewind --test children
+          --test tools --test host --test remote --test rewind --test children
           --test workspace_trust --test config_trust --test scratchpad_retention --test extension_stderr_log
       - name: runner extension processes (providers_host)
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p bubblepaw-runner --features web,bench --locked --no-fail-fast --test providers_host -- provider_ext | tee ext.log
+          cargo test -p bubblepaw-runner --locked --no-fail-fast --test providers_host -- provider_ext | tee ext.log
           # A renamed module would match nothing and pass silently.
           grep -E "^running [1-9][0-9]* tests?" ext.log > /dev/null || { echo "provider_ext filter matched no tests"; exit 1; }
       - name: host-less client

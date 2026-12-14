@@ -677,7 +677,6 @@ impl EpisodeWorker {
             }
         }
         let mut snapshot = HistorySnapshot::index(&self.store, session)?;
-        let (imported_frontier, imported_prefix) = self.store.imported_history_seed(session)?;
         let start = previous
             .as_ref()
             .map(|checkpoint| {
@@ -686,15 +685,6 @@ impl EpisodeWorker {
                     .map(|index| index + 1)
             })
             .transpose()?
-            .or(imported_frontier.map(|seq| {
-                snapshot
-                    .metadata
-                    .iter()
-                    .enumerate()
-                    .find(|(index, _)| snapshot.seq(*index) == seq)
-                    .map(|(index, _)| index + 1)
-                    .unwrap_or(0)
-            }))
             .unwrap_or(0);
         // Classical checkpoints are validated complete boundaries. The older
         // bodies supply neither pending calls nor new summary source text.
@@ -737,16 +727,7 @@ impl EpisodeWorker {
                     session_id: session.into(),
                     previous_summary: previous
                         .as_ref()
-                        .map(|checkpoint| checkpoint.summary.clone())
-                        .or_else(|| {
-                            (!imported_prefix.is_empty()).then(|| {
-                                imported_prefix
-                                    .iter()
-                                    .map(|message| message.text().into_owned())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
-                        }),
+                        .map(|checkpoint| checkpoint.summary.clone()),
                     latest_user_request,
                     span_text,
                 }),

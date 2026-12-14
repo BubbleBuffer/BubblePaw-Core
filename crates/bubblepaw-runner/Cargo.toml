@@ -23,7 +23,6 @@ host = [
     "dep:serde_yaml",
     "dep:toml",
     "dep:toml_edit",
-    "dep:uuid",
     "dep:rusqlite",
     "dep:httpdate",
     "dep:reqwest",
@@ -39,9 +38,6 @@ host = [
     "dep:futures-util",
     "dep:base64",
 ]
-web = ["host", "dep:axum"]
-# Episode-replay and probe benchmark code.
-bench = ["host"]
 # Builds native fixture binaries the integration tests spawn.
 test-fixtures = ["host"]
 
@@ -52,12 +48,6 @@ name = "bubblepaw_runner"
 name = "bubblepaw"
 path = "src/main.rs"
 required-features = ["host"]
-
-# Dev-only episode prompt v2/v3 comparison (docs/lcm-episode-v3-comparison.md).
-[[bin]]
-name = "bubblepaw-episode-prompt-bench"
-path = "src/bin/episode_prompt_bench.rs"
-required-features = ["bench"]
 
 # Test fixture for the out-of-process provider extension host.
 [[bin]]
@@ -101,7 +91,7 @@ serde_yaml = { version = "0.9", optional = true }
 toml = { version = "1.1", optional = true }
 toml_edit = { version = "0.25", features = ["serde"], optional = true }
 tokio = { workspace = true, features = ["net"] }
-uuid = { workspace = true, optional = true }
+uuid.workspace = true
 rusqlite = { workspace = true, optional = true }
 tempfile.workspace = true
 futures-util = { version = "0.3", optional = true }
@@ -118,7 +108,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
 zeroize = "1.9"
-axum = { version = "0.8", optional = true }
 
 [dev-dependencies]
 axum = "0.8"

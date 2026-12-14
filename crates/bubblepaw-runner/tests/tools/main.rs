@@ -4,6 +4,8 @@
 mod checkpoint_write;
 #[path = "../support/fixture_binary.rs"]
 mod fixture_binary;
+#[path = "../support/http_server.rs"]
+mod http_server;
 #[path = "../support/notice_fixture.rs"]
 mod notice_fixture;
 #[path = "../support/notice_provider.rs"]
@@ -40,5 +42,8 @@ mod skills;
 mod tool_defaults;
 mod tool_search;
 mod tools_native;
+mod web_cli;
+mod web_fallback;
+mod web_live;
 mod workspace_edit;
 mod workspace_edit_endings;

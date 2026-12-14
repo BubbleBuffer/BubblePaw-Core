@@ -39,19 +39,6 @@ pub(super) async fn close_chapter(
     Ok(close_chapter_probed(models, input, fork).await?.0)
 }
 
-#[cfg(feature = "bench")]
-impl HttpEpisodeModels {
-    /// Closes a fresh chapter like `close_chapter` and also returns the raw v2
-    /// Decisions/Sections text and the parser error, for prompt comparison.
-    pub async fn close_chapter_with_metadata(
-        &self,
-        input: ChapterInput,
-    ) -> Result<(ChapterResult, Option<String>, Option<&'static str>)> {
-        let (result, (text, error)) = close_chapter_probed(self, input, None).await?;
-        Ok((result, text, error))
-    }
-}
-
 async fn close_chapter_probed(
     models: &HttpEpisodeModels,
     input: ChapterInput,

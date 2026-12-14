@@ -747,8 +747,7 @@ as Edited, Wrote as Created and Executed as Ran, Listed as Read, and other malfo
 skipped. `parse_gist` takes the first prose line after the title (skipping headings and
 lists, stopping at `Actions:`/`Open:`), without backticks, capped at 25 words. Chapter summaries, the store
 and the wire format are the same under either value. Like other LCM settings, it
-takes effect when the host starts: `--set context.lcm.episode_prompt=v3`. See the
-[episode prompt v3 comparison](lcm-episode-v3-comparison.md).
+takes effect when the host starts: `--set context.lcm.episode_prompt=v3`.
 
 `context.lcm.chapter_prompt` selects `v1` (default) or opt-in `v2` at host
 start, using the usual file, environment and CLI layering. v2 adds grounded

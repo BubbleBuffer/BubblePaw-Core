@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(feature = "bench")]
-use bubblepaw_core::ContextStrategy;
 use bubblepaw_core::ExecutionMode;
 use bubblepaw_runner::cli::run_prompt;
 use bubblepaw_runner::config::LoadOptions;
@@ -142,75 +140,6 @@ fn roles_for_args(arguments: &[&str]) -> Result<bubblepaw_runner::model_roles::M
         cli: config_overrides(&cli, &arguments, "demo")?,
     })?;
     Ok(config.settings_for_main(Some("demo/gpt-6-luna"))?.roles)
-}
-
-#[cfg(feature = "bench")]
-#[test]
-fn context_strategy_flags_select_run_and_replay_and_default_new_sessions_to_lcm() {
-    let default = Cli::try_parse_from(["bubblepaw", "run", "hello"]).unwrap();
-    assert_eq!(
-        default
-            .context_strategy
-            .map(ContextStrategy::from)
-            .unwrap_or_default(),
-        ContextStrategy::Lcm
-    );
-    for (name, strategy) in [
-        ("lcm", ContextStrategy::Lcm),
-        ("classical", ContextStrategy::Classical),
-    ] {
-        let run =
-            Cli::try_parse_from(["bubblepaw", "run", "hello", "--context-strategy", name]).unwrap();
-        assert_eq!(
-            run.context_strategy.map(ContextStrategy::from),
-            Some(strategy)
-        );
-        let replay = Cli::try_parse_from([
-            "bubblepaw",
-            "replay",
-            "--chat",
-            "fixture.json",
-            "--out",
-            "output",
-            "--dry-run",
-            "--context-strategy",
-            name,
-        ])
-        .unwrap();
-        assert_eq!(
-            replay.context_strategy.map(ContextStrategy::from),
-            Some(strategy)
-        );
-    }
-    assert!(
-        Cli::try_parse_from(["bubblepaw", "run", "hello", "--context-strategy", "unknown"])
-            .is_err()
-    );
-}
-
-#[cfg(feature = "bench")]
-#[test]
-fn removed_context_strategy_is_rejected_by_run_and_replay() {
-    for args in [
-        vec!["bubblepaw", "run", "hello", "--context-strategy", "minimal"],
-        vec![
-            "bubblepaw",
-            "replay",
-            "--chat",
-            "fixture.json",
-            "--out",
-            "output",
-            "--context-strategy",
-            "minimal",
-        ],
-    ] {
-        let error = Cli::try_parse_from(args)
-            .err()
-            .expect("Removed strategy must be rejected")
-            .to_string();
-        assert!(error.contains("invalid value 'minimal'"), "{error}");
-        assert!(error.contains("lcm, classical"), "{error}");
-    }
 }
 
 #[test]

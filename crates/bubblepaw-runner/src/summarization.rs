@@ -275,7 +275,7 @@ impl SummarizingContext {
     }
     /// Replay checkpoint copy using the existing rendering, without estimator
     /// registration, worker activation, compaction or any persisted write.
-    #[cfg(any(test, feature = "bench"))]
+    #[cfg(test)]
     pub(crate) fn frozen_request(
         &self,
         session: &str,
@@ -819,7 +819,6 @@ impl SummarizingContext {
         self.capture_episode_request(session, &request, self.provider.clone(), false);
         drop(history);
         let mut snapshot = HistorySnapshot::index(&self.store, session)?;
-        let (imported_frontier, imported_prefix) = self.store.imported_history_seed(session)?;
         let saved_frontier = self
             .store
             .context_view(session)?
@@ -844,28 +843,9 @@ impl SummarizingContext {
             // Before the first frozen view, only legacy coverage is hidden;
             // background episodes have not changed the provider's raw history.
             Self::covered_cutoff(&snapshot.metadata, checkpoint.as_ref(), &chapters)?
-                .or(imported_frontier.map(|seq| {
-                    snapshot
-                        .metadata
-                        .iter()
-                        .enumerate()
-                        .find(|(index, _)| snapshot.seq(*index) == seq)
-                        .map(|(index, _)| index)
-                        .unwrap_or(0)
-                }))
                 .map_or(0, |index| index + 1)
         } else {
-            imported_frontier
-                .map(|seq| {
-                    snapshot
-                        .metadata
-                        .iter()
-                        .enumerate()
-                        .find(|(index, _)| snapshot.seq(*index) == seq)
-                        .map(|(index, _)| index + 1)
-                        .unwrap_or(0)
-                })
-                .unwrap_or(0)
+            0
         };
         snapshot.scan(scan_start, self)?;
         if strategy != ContextStrategy::Lcm {
@@ -922,28 +902,15 @@ impl SummarizingContext {
         let surface_rebind = self.refresh_surface(session, &mut request)?;
         let episodes = self.store.context_episodes(session)?;
         let subject_chapters = self.store.context_subject_chapters(session)?;
-        let mut legacy = self.legacy_prefix(
+        let legacy = self.legacy_prefix(
             session,
             &snapshot.metadata,
             checkpoint.as_ref(),
             &chapters,
             config.threshold(),
         )?;
-        if checkpoint.is_none() && chapters.is_empty() {
-            legacy.extend(imported_prefix);
-        }
         let legacy_cutoff =
-            Self::covered_cutoff(&snapshot.metadata, checkpoint.as_ref(), &chapters)?.or(
-                imported_frontier.map(|seq| {
-                    snapshot
-                        .metadata
-                        .iter()
-                        .enumerate()
-                        .find(|(index, _)| snapshot.seq(*index) == seq)
-                        .map(|(index, _)| index)
-                        .unwrap_or(0)
-                }),
-            );
+            Self::covered_cutoff(&snapshot.metadata, checkpoint.as_ref(), &chapters)?;
         let (mut selected, mut request) = self.prepared_episode_view(
             session,
             &snapshot,

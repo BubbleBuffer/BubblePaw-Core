@@ -15,9 +15,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "bench")]
-#[path = "registry_bench.rs"]
-mod benchmark;
 #[path = "registry_context.rs"]
 mod context_binding;
 #[path = "registry_hooks.rs"]

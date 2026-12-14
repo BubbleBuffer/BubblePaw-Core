@@ -300,36 +300,18 @@ fn export_unknown_session_does_not_create_a_layout() {
 }
 
 #[test]
-fn import_archive_restore_and_search_roundtrip_are_offline() {
+fn archive_restore_and_search_roundtrip_are_offline() {
     let fixture = Fixture::new();
-    let source = fixture.root.path().join("claude.jsonl");
-    let records = [
-        serde_json::json!({"type":"user","message":{"content":"Find the synthetic needle."}}),
-        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"The needle is retained."}]}}),
-        serde_json::json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
-        serde_json::json!({"type":"user","isCompactSummary":true,"message":{"content":"Source summary about the needle."}}),
-    ];
-    fs::write(
-        &source,
-        records
-            .iter()
-            .map(|record| format!("{record}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    let result: Value = serde_json::from_slice(&success(
-        fixture
-            .cli()
-            .args(["import", "claude-code"])
-            .arg(&source)
-            .args(["--title", "Imported synthetic"])
-            .output()
-            .unwrap(),
-    ))
-    .unwrap();
-    let id = result["root_session_id"].as_str().unwrap();
-    assert_eq!(result["stats"]["messages"], 2);
-    assert_eq!(result["stats"]["compactions"], 1);
+    let store = Store::open_data_dir(&fixture.data).unwrap();
+    let session = store.create_session("Synthetic roundtrip").unwrap();
+    store
+        .append_batch(&[
+            message(&session.id, Role::User, "Find the synthetic needle."),
+            message(&session.id, Role::Assistant, "The needle is retained."),
+        ])
+        .unwrap();
+    drop(store);
+    let id = session.id.as_str();
     let chat = fixture.data.join("chats").join(format!("{id}.db"));
     let archived = chat.with_extension("db.zst");
     let search = || -> Value {
@@ -345,7 +327,6 @@ fn import_archive_restore_and_search_roundtrip_are_offline() {
     let before = search();
     assert_eq!(before.as_array().unwrap().len(), 2);
     let history = success(fixture.cli().args(["export", id]).output().unwrap());
-    assert!(String::from_utf8_lossy(&history).contains("import_derived"));
     success(fixture.cli().args(["archive", id]).output().unwrap());
     assert!(archived.exists() && !chat.exists());
     assert_eq!(

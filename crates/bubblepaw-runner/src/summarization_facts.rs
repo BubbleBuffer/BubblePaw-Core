@@ -1,6 +1,4 @@
 //! Persisted measurements of an apply, without changing its rendered input.
-#[cfg(all(test, feature = "bench"))]
-use super::summarization_tokens::message_fingerprint;
 use super::*;
 
 impl SummarizingContext {
@@ -112,85 +110,6 @@ impl SummarizingContext {
             });
         }
         view.blocks_estimated = true;
-    }
-
-    /// Reconstruct the scripted replay oracle's native view using its exact
-    /// source snapshot. Used before and after generated-ID normalization.
-    #[cfg(all(test, feature = "bench"))]
-    pub(crate) fn episode_view_blocks_for_test(
-        &self,
-        view: &ContextView,
-        request: &ModelRequest,
-        history: &[Message],
-        episodes: &[ContextEpisode],
-        chapters: &[ContextSubjectChapter],
-    ) -> Result<Vec<ContextBlock>> {
-        // The report contains later gathering too. Reconstruct the records
-        // available at this apply snapshot, rather than looking up future
-        // episode boundaries in its earlier canonical history.
-        let available: HashSet<_> = history.iter().map(|message| message.id.as_str()).collect();
-        let episodes: Vec<_> = episodes
-            .iter()
-            .filter(|episode| {
-                available.contains(episode.first_message_id.as_str())
-                    && available.contains(episode.last_message_id.as_str())
-            })
-            .cloned()
-            .collect();
-        let mut chapters = chapters.to_vec();
-        for chapter in &mut chapters {
-            let heading = format!("\n## Open chapter {} ({})\n", chapter.ordinal, chapter.id);
-            if view
-                .prefix
-                .iter()
-                .any(|message| message.text().contains(&heading))
-            {
-                // A chapter may close after publication. Its frozen open
-                // representation remains the oracle's source of truth.
-                chapter.status = SubjectChapterStatus::Open;
-            }
-        }
-        let cutoff = view
-            .blocks
-            .iter()
-            .filter(|block| {
-                matches!(
-                    block.kind,
-                    ContextBlockKind::ChapterSummary | ContextBlockKind::EpisodeSummary
-                )
-            })
-            .filter_map(|block| block.last_message_id.as_deref())
-            .map(|id| Self::message_index(history, id))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .max();
-        let (prefix, blocks) = self.episode_prefix_with_blocks(
-            &view.session_id,
-            history,
-            &[],
-            &episodes,
-            &chapters,
-            cutoff,
-            view.threshold,
-        )?;
-        ensure!(
-            prefix.len() == view.prefix.len()
-                && prefix
-                    .iter()
-                    .zip(&view.prefix)
-                    .all(|(expected, actual)| message_fingerprint(expected)
-                        == message_fingerprint(actual)),
-            "Replay oracle must reconstruct the actual saved prefix"
-        );
-        let mut rebuilt = view.clone();
-        rebuilt.blocks = blocks;
-        self.finish_view_blocks(&mut rebuilt, request);
-        ensure!(
-            rebuilt.blocks.iter().map(|block| block.tokens).sum::<u64>() + 8
-                == self.estimated_tokens(request) as u64,
-            "Replay blocks must partition the exact prepared input"
-        );
-        Ok(rebuilt.blocks)
     }
 
     #[allow(clippy::too_many_arguments)]

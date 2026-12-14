@@ -37,14 +37,6 @@ pub struct SearchParams {
     pub limit: Option<usize>,
 }
 #[derive(Deserialize, Serialize)]
-pub struct ImportParams {
-    pub path: PathBuf,
-    pub format: bubblepaw_core::ImportFormat,
-    pub title: Option<String>,
-    #[serde(default)]
-    pub children: Vec<PathBuf>,
-}
-#[derive(Deserialize, Serialize)]
 pub struct SessionHistoryParams {
     pub session_id: String,
     #[serde(default)]
@@ -107,7 +99,6 @@ pub struct UnarchiveResult {
 }
 pub type OpenResult = bubblepaw_core::Session;
 pub type SearchResult = Vec<bubblepaw_core::SearchHit>;
-pub type ImportResult = bubblepaw_core::ImportResult;
 pub type TodoResult = Vec<crate::todo::TodoItem>;
 /// Protocol 0.1's snapshot contains independently evolving host projections.
 pub type StateResult = Value;
@@ -273,11 +264,10 @@ fn list_inner(ctx: &HostCtx, input: ListParams, paged: bool) -> Result<ListResul
 #[path = "session_title_search_tests.rs"]
 mod title_search_tests;
 
-pub use super::session_ops::{archive, history, import, messages, open, search, state, unarchive};
+pub use super::session_ops::{archive, history, messages, open, search, state, unarchive};
 pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
     match method {
         MethodId::SessionList => list_wire(ctx, params),
-        MethodId::SessionImport => encode(import(ctx, decode(params)?)?),
         MethodId::SessionOpen => {
             // Legacy aliases prefer a valid primary even when both are supplied.
             let mut normalized = if params.is_object() {

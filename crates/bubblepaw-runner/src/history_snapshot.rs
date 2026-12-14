@@ -36,7 +36,7 @@ impl HistorySnapshot {
             counts: vec![0; metadata.len()],
             first_known: metadata.len(),
         });
-        let mut snapshot = Self {
+        let snapshot = Self {
             store: store.clone(),
             session: session.into(),
             metadata,
@@ -44,15 +44,6 @@ impl HistorySnapshot {
             positions,
             tokens,
         };
-        if let Some(frontier) = store.imported_history_seed(session)?.0 {
-            let end = snapshot
-                .sequences
-                .iter()
-                .position(|seq| *seq == frontier)
-                .context("Imported boundary is missing from canonical history")?
-                + 1;
-            snapshot.seed_complete_prefix(end);
-        }
         Ok(snapshot)
     }
 

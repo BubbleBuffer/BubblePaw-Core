@@ -247,21 +247,15 @@ impl RequestContext for StockRequestContext {
         self.cursors.advance(session, messages)
     }
     fn history(&self, session_id: &str) -> Result<Vec<Message>> {
-        let host_frontier = self.hook.history_frontier(session_id)?;
-        let (frontier, prefix) = if host_frontier.is_some() {
-            (host_frontier, Vec::new())
-        } else {
-            self.store.imported_history_seed(session_id)?
-        };
+        let frontier = self.hook.history_frontier(session_id)?;
         let mut histories = self.state.histories.lock().unwrap();
         let history = histories.entry(session_id.into()).or_default();
-        let prefix_id = prefix.first().map(|message| message.id.clone());
-        if history.frontier != frontier || history.prefix_id != prefix_id {
+        if history.frontier != frontier || history.prefix_id.is_some() {
             *history = ParsedHistory {
                 through: frontier.unwrap_or(0),
                 frontier,
-                prefix_id,
-                messages: prefix,
+                prefix_id: None,
+                messages: Vec::new(),
                 ..Default::default()
             };
         }

@@ -560,63 +560,7 @@ fn archive_age_is_tree_wide_and_zero_disables() -> Result<()> {
 }
 
 #[test]
-fn installed_restore_crash_and_source_compaction_boundary_roundtrip() -> Result<()> {
-    use bubblepaw_core::transcript::ImportDerivedRecord;
-    let dir = tempfile::tempdir()?;
-    let store = Store::open_with_options(dir.path(), options())?;
-    let root = store.create_session("imported cold")?;
-    let messages: Vec<_> = (0..80).map(|index| message(&root.id, index)).collect();
-    let derived = |id: &str, kind: &str, index: usize| ImportDerivedRecord {
-        id: id.into(),
-        session_id: root.id.clone(),
-        source_line: index as u64,
-        source_kind: kind.into(),
-        through_message_id: Some(messages[index].id.clone()),
-        content: json!({"message":"source summary"}),
-        created_at: "2026-10-12T00:00:00Z".into(),
-        origin: "import".into(),
-    };
-    store.append_import_batch(
-        &messages,
-        &[
-            derived("compaction", "codex_compaction", 40),
-            derived("reasoning", "codex_reasoning", 79),
-        ],
-    )?;
-    store.set_import_metadata(&root.id, &json!({"source":"synthetic-fixture"}))?;
-    assert!(store.compress_cold_messages(&root.id)? > 16);
-    let path = store.chat_path(&root.id)?.unwrap();
-    let body: String = Connection::open(&path)?.query_row(
-        "SELECT data FROM messages WHERE message_id=?1",
-        [&messages[60].id],
-        |row| row.get(0),
-    )?;
-    assert!(!body.contains("_row_codec"));
-    let mut before = Vec::new();
-    store.export_jsonl(&root.id, &mut before)?;
-    assert!(store.archive_chat(&root.id)?);
-    let mut offline = Vec::new();
-    Store::export_data_dir_jsonl(dir.path(), &root.id, &mut offline)?;
-    assert_eq!(before, offline);
-    store.idle_checkpoint()?;
-    drop(store);
-    let archive = path.with_extension("db.zst");
-    std::fs::write(
-        &path,
-        zstd::stream::decode_all(std::fs::read(&archive)?.as_slice())?,
-    )?;
-    // Catalog still says archived: interruption happened after installed restore.
-    let reopened = Store::open_with_options(dir.path(), options())?;
-    assert_eq!(state(dir.path(), &root.id)?, "active");
-    assert!(!archive.exists());
-    assert_eq!(reopened.messages(&root.id)?, messages);
-    assert_eq!(reopened.import_derived(&root.id)?.len(), 2);
-    Ok(())
-}
-
-#[test]
 fn buffered_catalog_survives_serving_wipe_and_archived_deletion_stays_scoped() -> Result<()> {
-    use bubblepaw_core::transcript::ImportDerivedRecord;
     let dir = tempfile::tempdir()?;
     let store = Store::open_with_options(dir.path(), options())?;
     let root = store.create_session("root")?;
@@ -624,19 +568,7 @@ fn buffered_catalog_survives_serving_wipe_and_archived_deletion_stays_scoped() -
     let other = store.create_session("unrelated")?;
     let root_path = store.chat_path(&root.id)?.unwrap();
     let other_path = store.chat_path(&other.id)?.unwrap();
-    let derived = ImportDerivedRecord {
-        id: "child-source".into(),
-        session_id: child.id.clone(),
-        source_line: 1,
-        source_kind: "codex_reasoning".into(),
-        through_message_id: Some("message-0".into()),
-        content: json!({"reasoning":"synthetic"}),
-        created_at: "2026-10-12T00:00:00Z".into(),
-        origin: "import".into(),
-    };
-    store.append_import_batch(&[message(&child.id, 0)], &[derived])?;
-    store.set_import_metadata(&child.id, &json!({"source":"synthetic-child"}))?;
-    store.append_batch(&[message(&other.id, 2)])?;
+    store.append_batch(&[message(&child.id, 0), message(&other.id, 2)])?;
     // A record append leaves both serving terms and catalog activity buffered.
     store.serving_wipe()?;
     let new_child = store.create_session_with_parent(
@@ -663,16 +595,6 @@ fn buffered_catalog_survives_serving_wipe_and_archived_deletion_stays_scoped() -
         store.messages(&new_child.id)?,
         vec![message(&new_child.id, 3)]
     );
-    let conn = Connection::open(&root_path)?;
-    assert_eq!(
-        conn.query_row(
-            "SELECT COUNT(*) FROM imported_derived WHERE session_id=?1",
-            [&child.id],
-            |row| row.get::<_, i64>(0)
-        )?,
-        0
-    );
-    drop(conn);
     store.delete_session(&root.id)?;
     assert!(!root_path.exists());
     assert!(!other_path.exists());

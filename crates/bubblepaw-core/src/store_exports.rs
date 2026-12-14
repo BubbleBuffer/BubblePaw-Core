@@ -27,7 +27,6 @@ impl Store {
         let chat = self.scoped(session)?.unwrap_or_else(|| self.clone());
         let attachments = chat.read(|conn| Self::export_attachments(conn, session))?;
         let checkpoints = chat.read(|conn| Self::export_checkpoints(conn, session))?;
-        let provenance = self.import_metadata(session)?;
         let mut index = 0;
         let count = chat.read(|conn| {
             let mut statement = conn.prepare("SELECT data FROM messages WHERE session_id=?1 ORDER BY seq")?;
@@ -44,26 +43,11 @@ impl Store {
             if index == 0 && !checkpoints.is_empty() {
                 record["checkpoints"] = checkpoints.clone().into();
             }
-            if index == 0 && let Some(provenance)=&provenance { record["import_provenance"]=provenance.clone(); }
             serde_json::to_writer(&mut writer, &record)?;
             writer.write_all(b"\n")?;
             index += 1;
             }
             Ok(index)
-        })?;
-        if count == 0
-            && let Some(provenance) = &provenance
-        {
-            serde_json::to_writer(
-                &mut writer,
-                &serde_json::json!({"kind":"import_provenance","session_id":session,"root_id":root_id,"import_provenance":provenance}),
-            )?;
-            writer.write_all(b"\n")?;
-        }
-        self.for_each_import_derived(session,|derived| {
-            serde_json::to_writer(&mut writer,&serde_json::json!({"kind":"import_derived","session_id":session,"root_id":root_id,"derived":derived}))?;
-            writer.write_all(b"\n")?;
-            Ok(())
         })?;
         Ok(count)
     }
@@ -158,16 +142,6 @@ impl Store {
         let mut count = 0;
         let attachments = Self::export_attachments(&conn, session)?;
         let checkpoints = Self::export_checkpoints(&conn, session)?;
-        let provenance: Option<String> = conn
-            .query_row(
-                "SELECT value FROM metadata WHERE key=?1",
-                [format!("import:{session}")],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let provenance = provenance
-            .map(|data| serde_json::from_str::<serde_json::Value>(&data))
-            .transpose()?;
         for row in statement.query_map([session], |row| row.get::<_, String>(0))? {
             let message = Self::message_from_data(&conn, &row?)?;
             let mut record = crate::plain_content(
@@ -190,42 +164,9 @@ impl Store {
             if count == 0 && !checkpoints.is_empty() {
                 record["checkpoints"] = checkpoints.clone().into();
             }
-            if count == 0
-                && let Some(provenance) = &provenance
-            {
-                record["import_provenance"] = provenance.clone();
-            }
             serde_json::to_writer(&mut writer, &record)?;
             writer.write_all(b"\n")?;
             count += 1;
-        }
-        if count == 0
-            && let Some(provenance) = &provenance
-        {
-            serde_json::to_writer(
-                &mut writer,
-                &serde_json::json!({"kind":"import_provenance","session_id":session,"root_id":root_id,"import_provenance":provenance}),
-            )?;
-            writer.write_all(b"\n")?;
-        }
-        let imported: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='imported_derived')",
-            [],
-            |row| row.get(0),
-        )?;
-        if imported {
-            let mut statement = conn.prepare(
-                "SELECT data FROM imported_derived WHERE session_id=?1 ORDER BY source_line,id",
-            )?;
-            let mut rows = statement.query([session])?;
-            while let Some(row) = rows.next()? {
-                let derived: serde_json::Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
-                serde_json::to_writer(
-                    &mut writer,
-                    &serde_json::json!({"kind":"import_derived","session_id":session,"root_id":root_id,"derived":derived}),
-                )?;
-                writer.write_all(b"\n")?;
-            }
         }
         Ok(count)
     }

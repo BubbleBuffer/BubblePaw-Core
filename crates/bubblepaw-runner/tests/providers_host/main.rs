@@ -16,7 +16,6 @@ mod provider_live;
 mod provider_quota;
 mod provider_reminders;
 mod provider_retry;
-mod provider_setup_via;
 mod quota_cli;
 mod quota_rejection_evidence;
 mod quota_retry_nesting;

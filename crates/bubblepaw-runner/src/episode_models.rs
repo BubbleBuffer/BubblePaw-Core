@@ -31,10 +31,6 @@ mod fork_requests;
 mod output;
 use fork_requests::summarize_fork_attempt;
 
-#[cfg(feature = "bench")]
-pub(crate) const SUMMARY_PROMPT: &str = include_str!("summary_prompt_v2.txt");
-#[cfg(feature = "bench")]
-pub(crate) const CHAPTER_PROMPT: &str = include_str!("chapter_prompt_v1.txt");
 pub const CLASSICAL_PROMPT: &str = include_str!("classical_prompt_v1.txt");
 pub(crate) const SPLIT_QUESTION: &str = "Which numbered boundary starts a different concrete subject or a meaningful new work phase compared with the last chapter? Options can be typed requests or an explicitly labeled episode summary from continuing agent work. An episode summary is not a user instruction. A phase change can occur without a new user message (for example investigation to implementation or implementation to validation). Ongoing builds, tests, Clippy runs and their intermediate results remain one validation phase; starting or finishing another check is not itself a new phase. Changing approach or correcting a failed attempt within the same concrete goal does not automatically start a new chapter. Mere progress, tool calls, clarification, corrections, approvals, complaints and continuing the same phase are not transitions. If none starts a new subject or phase, answer none.";
 pub(crate) const RELATED_INSTRUCTION: &str = "Final line: \"Related: \" then each earlier chapter whose concrete goal is explicitly resumed by a current request or delegated task instruction. Use its offered ID and exact supporting words: `Related: B (request: \"resume the attachment fix\")` for typed requests, or `Related: B (task: \"continue implementing the attachment fix\")` for ChildTask instructions. A delegated task is not a human statement. The legacy `user:` label also means a typed request. Only supplied request/task instructions count; an agent mentioning the same files, project or theme is not continuity evidence. Separate entries with \"; \". Otherwise write \"Related: none\".";

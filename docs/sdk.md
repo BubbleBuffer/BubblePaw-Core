@@ -542,8 +542,7 @@ release.
 ## Other consumers
 
 Non-Rust programs do not need a client library. They use the stdio JSON-RPC
-interface described in [session-api](session-api.md), or the optional HTTP host
-described in [web-contract](web-contract.md).
+interface described in [session-api](session-api.md).
 
 ## Upgrading: `ToolContext` carries extensions
 

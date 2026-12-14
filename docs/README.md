@@ -9,8 +9,6 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 ## Context management
 
 - [lcm-contract](lcm-contract.md) — Gather/apply facts, trigger mapping and transaction budget; opt-in chapter v2 decisions and sections, exact timeline, prefix preservation and fallback.
-- [lcm-episode-v3-comparison](lcm-episode-v3-comparison.md) — Measured 2026-10-28: episode summary prompt v2, the v3 draft and v3.1 (three rounds) (gist + `Actions:` log, `context.lcm.episode_prompt`) on DeepSeek Flash over recorded episodes; verdict keeps v2 the default.
-- [lcm-chapter-v2-comparison](lcm-chapter-v2-comparison.md) — Measured 2026-10-29: chapter prompt v1 against v2 (Decisions and Sections blocks, `context.lcm.chapter_prompt`) on DeepSeek Flash over five frozen chapters, two rounds; parse rate, grounding, sections, size, cost and the cause of each fallback.
 - [context-compaction](context-compaction.md) — 2026-10-27: durable compaction events, applied-view block tokens, reported/estimated message tokens and SDK reads.
 - [memory-files](memory-files.md) — Runner memory files: bounded AGENTS.md and CLAUDE.md context, frozen between compactions and refreshed at apply, with one-time live change notes.
 - [skills](skills.md) — SKILL.md catalogs frozen between compactions, ordinary body reads, per-session folder access and durable live diffs.
@@ -38,7 +36,6 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 - [usage tracking](usage-tracking.md) - Durable per-request tokens and SDK-reported model IDs, one dated price table, grouped reports and the fixed `bubblepaw.usage.v1` JSONL export.
 - [quota](quota.md) — Native subscription/rate-limit/credit readings, change-only history, rejection-specific waits and restart recovery; piggybacked balances with explicit standalone recording times; OpenCode Go meters through a BubblePaw-owned console login (`bubblepaw login opencode`).
 - [rewind](rewind.md) — Built 2026-10-15; edit/write updated 2026-10-20: file checkpoints, content-addressed originals, conflict-safe session rewind, and rewind limited to the latest turn (a typed user row or ChildTask instruction; host notices never count), with checkpoints pruned to the current and previous turn.
-- [web-contract](web-contract.md) — Built; current 2026-10-27: `web` startup line (`--port 0`), local boundary checks, every JSON endpoint, SessionView shape, SSE and error statuses, including user answers to child questions.
 - [child-worktrees](child-worktrees.md) — Built 2026-10-15: opt-in child git workspaces, safe archive/delete cleanup and explicit continuation.
 - [child-sessions](child-sessions.md) — Built through 2026-10-27: durable run/question projections on the direct parent's event stream; user answers with atomic resolution, attribution and parent notice; recursive controls, acknowledgement and retention; hidden workers stay silent toward their callers.
 - [tracing](tracing.md) — Experimental, optional: disposable JSONL behavior tracing, off by default, with metadata or contents modes; prompt-cache events.
@@ -59,7 +56,6 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 ## Verification and experiments
 
 - [agentic-bench](agentic-bench.md) — End-to-end Bun/TypeScript benchmark comparing BubblePaw and `pi` on eight self-contained coding/forensics tasks (`bench/agentic/`) and one opt-in long-context task, with JSONL telemetry, baselines and Markdown reports.
-- [chapter-bench](chapter-bench.md) — How to run the chapter-selection benchmark: arms, cost cap, frozen episode stages and the report.
 - [delegation-bridge](delegation-bridge.md) — Built 2026-10-19 (v0): `bubblepaw delegate` runs an assignment with harness-run checks and rework, false-green detection, explicit class or model routing with in-class exploration, and a `delegations.db` ledger with metrics; `bubblepaw delegations report` groups outcomes by category, class and model.
 - [verification](verification.md) — How the project is verified now: CI gates (private CI also runs the claude-code extension's bun checks, 2026-10-25), the three acceptance levels, opt-in live tests and known limits.
 

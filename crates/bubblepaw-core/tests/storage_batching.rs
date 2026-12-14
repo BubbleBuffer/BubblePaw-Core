@@ -1,7 +1,7 @@
 mod support;
 
 use anyhow::Result;
-use bubblepaw_core::{Role, Store, transcript::ImportDerivedRecord};
+use bubblepaw_core::{Role, Store};
 use rusqlite::Connection;
 use serde_json::json;
 use support::stored_text;
@@ -69,108 +69,6 @@ fn graceful_close_flushes_but_wipe_can_drop_pending_projection() -> Result<()> {
     assert_eq!(store.messages(&session)?.len(), 2);
     assert!(store.reindex_search(None, 20)?.complete);
     assert_eq!(store.search_messages("cerulean", None, 10)?.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn imported_serving_summary_does_not_decode_covered_rows() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open_data_dir(dir.path())?;
-    let session = store.create_session("summary seed")?;
-    store.append_import_batch(
-        &[
-            stored_text(&session.id, "covered", "large old history"),
-            stored_text(&session.id, "tail", "new tail"),
-        ],
-        &[ImportDerivedRecord {
-            id: "compaction".into(),
-            session_id: session.id.clone(),
-            source_line: 3,
-            source_kind: "codex_compaction".into(),
-            through_message_id: Some("covered".into()),
-            content: json!({"message":"retained imported summary"}),
-            created_at: "2026-10-12T00:00:00Z".into(),
-            origin: "import".into(),
-        }],
-    )?;
-    Connection::open(store.chat_path(&session.id)?.unwrap())?.execute(
-        "UPDATE messages SET data='invalid covered body' WHERE message_id='covered'",
-        [],
-    )?;
-    let serving = store.serving_messages(&session.id)?;
-    assert_eq!(serving.len(), 2);
-    assert_eq!(serving[0].text(), "retained imported summary");
-    assert_eq!(serving[1].id, "tail");
-    Ok(())
-}
-
-struct Reuse;
-#[async_trait::async_trait]
-impl bubblepaw_core::Provider for Reuse {
-    async fn generate(
-        &self,
-        request: bubblepaw_core::ModelRequest,
-        _: bubblepaw_core::StreamCallback,
-        _: bubblepaw_core::CancellationToken,
-    ) -> Result<bubblepaw_core::ModelResponse> {
-        assert!(request.messages[0].text().ends_with("call\n</harness>"));
-        assert!(
-            !request
-                .messages
-                .iter()
-                .any(|message| message.id == "old-call")
-        );
-        Ok(bubblepaw_core::ModelResponse {
-            tool_calls: vec![bubblepaw_core::ToolCall {
-                id: "durable-old-id".into(),
-                name: "no-replay".into(),
-                arguments: json!({}),
-            }],
-            ..Default::default()
-        })
-    }
-}
-
-#[tokio::test]
-async fn lazy_imported_history_still_refuses_reused_tool_call_ids() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open_data_dir(dir.path())?;
-    let session = store.create_session("covered tool call")?;
-    let mut old = stored_text(&session.id, "old-call", "");
-    old.role = Role::Assistant;
-    old.tool_calls = vec![bubblepaw_core::ToolCall {
-        id: "durable-old-id".into(),
-        name: "no-replay".into(),
-        arguments: json!({}),
-    }];
-    store.append_import_batch(
-        &[old],
-        &[ImportDerivedRecord {
-            id: "summary".into(),
-            session_id: session.id.clone(),
-            source_line: 2,
-            source_kind: "codex_compaction".into(),
-            through_message_id: Some("old-call".into()),
-            content: json!({"message":"summary of previous tool call"}),
-            created_at: "2026-10-12T00:00:00Z".into(),
-            origin: "import".into(),
-        }],
-    )?;
-    let harness = bubblepaw_core::Harness::new(
-        store,
-        std::sync::Arc::new(Reuse),
-        bubblepaw_core::ToolRegistry::new(),
-        bubblepaw_core::HarnessConfig::default(),
-    );
-    let run = harness
-        .prompt(
-            &session.id,
-            "continue",
-            bubblepaw_core::RunOptions::default(),
-        )
-        .await?;
-    assert_eq!(run.status, "failed");
-    assert!(run.error.unwrap_or_default().contains("reused"));
     Ok(())
 }
 

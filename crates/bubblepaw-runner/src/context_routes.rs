@@ -56,7 +56,7 @@ impl ContextRoute {
         ACTIVE_ROUTE.scope(self.clone(), future).await
     }
 
-    #[cfg(any(test, feature = "bench"))]
+    #[cfg(test)]
     pub(crate) fn build(
         &self,
         request: ModelRequest,

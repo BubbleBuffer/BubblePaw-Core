@@ -153,12 +153,6 @@ pub enum LoginProvider {
 }
 
 #[derive(Clone, Copy, ValueEnum, Serialize, Deserialize)]
-pub enum TranscriptFormat {
-    ClaudeCode,
-    Codex,
-}
-
-#[derive(Clone, Copy, ValueEnum, Serialize, Deserialize)]
 pub enum TraceMode {
     Metadata,
     Contents,
@@ -262,17 +256,6 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<QuotaCommand>,
     },
-    /// Import a local coding-agent transcript without contacting a provider.
-    Import {
-        #[arg(value_enum)]
-        format: TranscriptFormat,
-        file: PathBuf,
-        #[arg(long)]
-        title: Option<String>,
-        /// Additional native child transcripts; descendants share the root chat file.
-        #[arg(long = "child")]
-        children: Vec<PathBuf>,
-    },
     /// Compress a whole idle chat, including its child sessions.
     Archive { chat: String },
     /// Restore an archived chat to its ordinary SQLite file.
@@ -315,48 +298,10 @@ pub enum Command {
         #[command(subcommand)]
         command: DelegationsCommand,
     },
-    #[cfg(feature = "bench")]
-    /// Compare chapter selection on recorded chats without executing their tools.
-    ChapterBench(crate::chapter_bench_cli::Args),
-    #[cfg(feature = "bench")]
-    /// Replay a recorded chat into a fresh isolated SQLite archive and report.
-    Replay {
-        /// Canonical corpus JSON (an object with "messages"); other formats are rejected.
-        #[arg(long)]
-        chat: String,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long)]
-        threshold: Option<usize>,
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long, requires = "plan_probes")]
-        probes: Option<PathBuf>,
-        /// Probe after the complete typed-user turn K, before user turn K+1.
-        #[arg(long, value_delimiter = ',')]
-        checkpoints_at_turns: Vec<usize>,
-        /// Build both scripted arms once, or derive a smaller existing plan.
-        #[arg(long)]
-        plan_probes: bool,
-        /// Consume the pinned common probe lists; no per-arm list overrides.
-        #[arg(long)]
-        probe_plan: Option<PathBuf>,
-        #[arg(long)]
-        probe_limit: Option<usize>,
-        #[arg(long)]
-        max_cost_usd: Option<f64>,
-    },
     /// Remote access through a relay or a Cloudflare Tunnel: serve, pair devices, list or revoke them.
     Remote {
         #[command(subcommand)]
         command: crate::remote::cli::RemoteCommand,
-    },
-    /// Serve the host over loopback HTTP (JSON-RPC at /rpc, SSE events, REST shims), embedding the harness in this process.
-    #[cfg(feature = "web")]
-    Web {
-        /// Local port to listen on (127.0.0.1); 0 picks a free port.
-        #[arg(long, default_value_t = 8788)]
-        port: u16,
     },
 }
 

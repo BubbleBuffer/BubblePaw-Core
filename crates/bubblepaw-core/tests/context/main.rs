@@ -15,5 +15,4 @@ mod prompt_log;
 mod request_template;
 mod request_usage;
 mod session_fork_at;
-mod transcript_import;
 mod usage_compatibility;

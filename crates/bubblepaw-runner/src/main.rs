@@ -2,11 +2,6 @@ mod cli_store;
 mod ephemeral_dir;
 use anyhow::{Context, Result, ensure};
 use bubblepaw_core::Store;
-#[cfg(feature = "bench")]
-use bubblepaw_runner::{
-    chapter_bench_cli, cli_host::episode_model_config, config::selected_main_provider,
-    summarization::SummaryConfig,
-};
 use bubblepaw_runner::{
     cli,
     config::{EffectiveConfig, Override},
@@ -123,7 +118,6 @@ fn config_overrides(
                                     | "history"
                                     | "stats"
                                     | "trace-report"
-                                    | "web"
                                     | "config"
                                     | "export"
                                     | "usage"
@@ -131,8 +125,6 @@ fn config_overrides(
                                     | "catalog"
                                     | "serving"
                             )
-                            && !(cfg!(feature = "bench")
-                                && matches!(next.as_str(), "replay" | "chapter-bench"))
                     });
                     has_model.then(|| args.next().unwrap().clone())
                 });
@@ -404,70 +396,6 @@ async fn run_cli() -> Result<()> {
         } => Some(cli::run_prompt(prompt.as_deref(), prompt_file.as_deref())?),
         _ => None,
     };
-    #[cfg(feature = "bench")]
-    if let Command::ChapterBench(args) = &cli.command {
-        return print_json(&chapter_bench_cli::run(args, &settings).await?);
-    }
-    #[cfg(feature = "bench")]
-    if let Command::Replay {
-        chat,
-        out,
-        threshold,
-        dry_run,
-        probes,
-        checkpoints_at_turns,
-        plan_probes,
-        probe_plan,
-        probe_limit,
-        max_cost_usd,
-    } = &cli.command
-    {
-        // Replay consumes recorded assistant turns. An explicitly selected
-        // Messages primary still supplies concrete `main` role references;
-        // the replay pricing/allow-list boundary validates those references.
-        let main = if settings
-            .providers
-            .get(selected_main_provider(&settings))
-            .is_some_and(|provider| provider.kind.as_deref() == Some("anthropic-messages"))
-        {
-            None
-        } else {
-            Some("replay/no-main-provider")
-        };
-        let settings = effective.settings_for_main(main)?;
-        let config = episode_model_config(&settings);
-        let report = bubblepaw_runner::replay::run_with_context_config(
-            bubblepaw_runner::replay::ReplayOptions {
-                prices: PriceTable::shared(),
-                agents: settings.agents.clone(),
-                chat: chat.clone(),
-                out: out.clone(),
-                threshold: *threshold,
-                dry_run: *dry_run,
-                context_strategy: settings.context_strategy,
-                probes: probes.clone(),
-                checkpoints_at_turns: checkpoints_at_turns.clone(),
-                probe_plan: probe_plan.clone(),
-                plan_probes: *plan_probes,
-                capture_turn_frontiers: false,
-                probe_limit: *probe_limit,
-                max_cost_usd: *max_cost_usd,
-            },
-            config,
-            settings.endpoints.clone(),
-            SummaryConfig {
-                threshold_cap: settings.compact_threshold_tokens,
-                context_window: settings.context_window_tokens,
-                verbatim_user_tokens: settings.verbatim_user_tokens,
-                lcm: settings.lcm.clone(),
-                ..SummaryConfig::default()
-            },
-        )
-        .await?;
-        return print_json(
-            &serde_json::json!({"report":out.join("report.md"),"status":report["status"],"totals":report["totals"]}),
-        );
-    }
     let workspace = cli
         .workspace
         .canonicalize()
@@ -638,7 +566,6 @@ async fn run_cli() -> Result<()> {
             | Command::Catalog { .. }
             | Command::Serving { .. }
             | Command::Delete { .. }
-            | Command::Import { .. }
             | Command::Archive { .. }
             | Command::Unarchive { .. }
             | Command::Search { .. }

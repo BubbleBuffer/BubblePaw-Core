@@ -40,7 +40,6 @@ mod request_metering;
 mod request_usage;
 mod runtime;
 mod store;
-pub mod transcript;
 // The run loop and the tool dispatcher live in `bubblepaw-agent`; the modules are
 // aliased here so the shell's code keeps its `crate::tool::...` paths.
 pub use approvals::{
@@ -113,9 +112,6 @@ pub use store::{
     EpisodeBatch, InputKind, QueuedInput, RelatedEvidence, RootStoragePolicy, SearchHit,
     SearchIndexProgress, SessionCleanup, SessionRecord, SessionSnapshot, StorageStats, Store,
     StoreError, StoreOptions, StoreSchemaError, SubjectChapterStatus,
-};
-pub use transcript::{
-    ImportDerivedRecord, ImportFormat, ImportOptions, ImportResult, ImportStats, import_file,
 };
 
 // The unit-test modules reach these through `crate::*` and `super::*`.

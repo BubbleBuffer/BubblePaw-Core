@@ -6,11 +6,9 @@ chapters, so the two can be swapped and compared on the same replay.
 ## Built (2026-10-09)
 
 Sessions select `lcm` (default) or `classical` when created.
-`bubblepaw run "..." --context-strategy classical` creates a classical session;
-`bubblepaw replay --chat <corpus.json> --out <fresh-dir> --dry-run
---context-strategy classical` selects a replay arm. Resuming without the flag uses
+`bubblepaw run "..." --context-strategy classical` creates a classical session. Resuming without the flag uses
 the saved strategy; explicitly requesting a different strategy rejects the run.
-Create a new session or replay archive to change it. The replay command needs a build with `--features bench`. Forks inherit the strategy
+Create a new session to change it. Forks inherit the strategy
 and start with a fresh disposable view.
 
 Manual `/compact [focus]` is available only for LCM sessions. Classical sessions

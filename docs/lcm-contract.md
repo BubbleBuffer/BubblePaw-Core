@@ -101,12 +101,10 @@ unchanged if no valid summary is available. No arbitrary minimum prose length.
 
 The episode summary prompt is `summary_prompt_v2.txt` unless
 `context.lcm.episode_prompt = "v3"` selects `summary_prompt_v3.txt` (2026-10-27,
-revised as v3.1 on 2026-10-28; the first draft remains only as the bench-only
-`v3-draft` value).
+revised as v3.1 on 2026-10-28).
 v3 keeps v2's rules and length limits and adds a line-2 gist and an `Actions:`
 log before `Open:` for the compacted-history UI; see
-[config](config.md#lcm-sizes-and-background-gathering) and the
-[v3 comparison](lcm-episode-v3-comparison.md). Validation is the same for both;
+[config](config.md#lcm-sizes-and-background-gathering). Validation is the same for both;
 a v3 summary missing its `Actions:` section is still accepted as memory.
 Chapter synthesis defaults to `context.lcm.chapter_prompt = "v1"`. Opting into
 `"v2"` adds two blocks after the prose: `Decisions:` followed by `- <decision>`

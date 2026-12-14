@@ -325,8 +325,6 @@ cause an external effect to run again. Clients resnapshot when replay reports a 
 
 - stdio: `session.state { session_id }` returns the state plus `seq` and
   `streaming_text`, then `event` notifications follow.
-- web: `GET /api/sessions/:id` returns a `SessionView` with `seq` and
-  `live_seen`; `GET /api/events` is the SSE stream ([web contract](web-contract.md)).
 - core: `Harness::snapshot_with(session_id, read)` runs `read` (store reads only)
   and returns its result with a `LogPosition { seq, streaming_text, live_seen }`;
   `Harness::subscribe()` follows.
@@ -338,8 +336,7 @@ policy to compact an idle session and returns an optional human-readable notice.
 Ordinary full-history hosts report that manual compaction is not configured.
 The runner supports LCM sessions through stdio `session.compact` with
 `{session_id, focus?}` (`focus` must be a string or null). `/compact [focus]` is
-also intercepted by CLI `run --session`, stdio message commands and web message
-routes. The response is `{notice: ...}` instead of a new run or queued input.
+also intercepted by CLI `run --session` and stdio message commands. The response is `{notice: ...}` instead of a new run or queued input.
 
 The runner bypasses automatic triggers, including `--no-auto-summarize`, but retains
 original messages. A short session with no older complete span returns an explicit

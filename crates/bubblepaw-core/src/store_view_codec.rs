@@ -174,17 +174,6 @@ impl Store {
                         } else {
                             message.body_text().into_owned()
                         }
-                    } else if table == "imported_derived" {
-                        anyhow::ensure!(field == "summary", "Unknown imported view source field");
-                        let data: String = conn.query_row(
-                            "SELECT data FROM imported_derived WHERE session_id=?1 AND id=?2",
-                            params![session_id, id],
-                            |row| row.get(0),
-                        )?;
-                        let record: crate::transcript::ImportDerivedRecord =
-                            serde_json::from_str(&data)?;
-                        Self::import_summary_text(&record)
-                            .context("Imported summary source has no text")?
                     } else if table == "context_checkpoint_versions" {
                         let hash: String = conn.query_row("SELECT summary_hash FROM context_checkpoint_versions WHERE session_id=?1 AND id=?2", params![session_id, id], |row| row.get(0))?;
                         String::from_utf8(Self::blob_get(conn, &hash)?)?

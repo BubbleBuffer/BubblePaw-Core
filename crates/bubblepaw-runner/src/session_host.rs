@@ -417,57 +417,6 @@ pub(super) async fn execute(
     // also bounds debug-build stack moves on the Windows entry thread.
     let outcome = Box::pin(async {
         match &cli.command {
-            #[cfg(feature = "web")]
-            Command::Web { port } => {
-                let provider_setup = providers(&effective, &model_provider, &live_config)?;
-                let provider_routes =
-                    bubblepaw_runner::web_providers::router(provider_setup.clone());
-                let listener =
-                    tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, *port)).await?;
-                let address = listener.local_addr()?;
-                diagnostic!("BubblePaw host: http://{address}");
-                let generation = model_provider.snapshot();
-                let settings = generation.settings.clone();
-                let config = bubblepaw_runner::web::WebConfig {
-                    workspace: workspace.to_string_lossy().into_owned(),
-                    model: settings.main_model.clone(),
-                    provider: selected_main_provider(&settings).to_owned(),
-                    read_only: settings.approvals.read_only,
-                };
-                bubblepaw_runner::web::serve_with_services(
-                    listener,
-                    harness.clone(),
-                    store.clone(),
-                    config,
-                    bubblepaw_runner::web::WebServices {
-                        read_scope: None,
-                        session_scope: Some(scope.clone()),
-                        storage_policy: Some(settings.root_storage_policy()),
-                        provider_setup: Some(provider_setup),
-                        provider_routes: Some(provider_routes),
-                        providers: Some(model_provider.clone()),
-                        live_config: Some(live_config.clone()),
-                        context_strategy: settings.context_strategy,
-                        agents: Some(agents.clone()),
-                        repl: Some(repl.clone()),
-                        processes: Some(processes.clone()),
-                        questions: Some(questions.clone()),
-                        artifacts: Some(artifacts.clone()),
-                        input_files: Some(input_files.clone()),
-                        codex_models_cache: effective.codex_models_cache(),
-                    },
-                    {
-                        let cancellation = cancellation.clone();
-                        async move {
-                            tokio::select! {
-                                _ = cancellation.cancelled() => {},
-                                _ = tokio::signal::ctrl_c() => {},
-                            }
-                        }
-                    },
-                )
-                .await
-            }
             Command::Stdio => host_context(ctx.clone(), host_mode.take(), &cancellation).await,
             Command::Remote { .. } => remote::cli::serve(&ctx, &settings, &cancellation).await,
             Command::Run { session, name, .. } => {

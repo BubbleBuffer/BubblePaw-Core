@@ -88,10 +88,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
     Ok(())
 }
 fn latest_frontier(conn: &Connection, session: &str) -> Result<Option<i64>> {
-    let mut frontier = ContextTables::latest_boundary(conn, session)?;
-    let boundary = Store::imported_history_seed_at(conn, session)?.0;
-    frontier = frontier.into_iter().chain(boundary).max();
-    Ok(frontier)
+    ContextTables::latest_boundary(conn, session)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,17 +112,6 @@ fn compression_policy_signature(
         let version:Option<(String,i64)>=conn.query_row(&format!("SELECT id,{boundary} FROM {table} WHERE session_id=?1 ORDER BY rowid DESC LIMIT 1"),[session],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
         if let Some((id, boundary)) = version {
             versions.push((table.to_owned(), id, boundary));
-        }
-    }
-    let imported: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='imported_derived')",
-        [],
-        |row| row.get(0),
-    )?;
-    if imported {
-        let version:Option<(String,i64)>=conn.query_row("SELECT id,boundary_seq FROM imported_derived WHERE session_id=?1 AND kind IN ('codex_compaction','claude_compaction_summary') AND boundary_seq IS NOT NULL ORDER BY source_line DESC,id DESC LIMIT 1",[session],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
-        if let Some((id, boundary)) = version {
-            versions.push(("imported_derived".into(), id, boundary));
         }
     }
     // Only canonical view references affect cold eligibility. Token estimates,

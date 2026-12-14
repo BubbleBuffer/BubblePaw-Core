@@ -162,16 +162,9 @@ impl Store {
         session_id: &str,
         frontier: i64,
     ) -> Result<()> {
-        // The source's own compaction closes its prior serving round. Original
-        // unmatched source calls remain in history and the no-reuse registry;
-        // they are not BubblePaw effects and cannot block later native summaries.
-        let source = Self::imported_history_seed_at(conn, session_id)?
-            .0
-            .filter(|source| *source <= frontier)
-            .unwrap_or(0);
         let mut statement = conn.prepare("SELECT call_id FROM message_tool_calls WHERE session_id=?1 AND message_seq>?2 AND message_seq<=?3 GROUP BY call_id HAVING MAX(CASE WHEN kind='call' THEN message_seq END)>COALESCE(MAX(CASE WHEN kind='result' THEN message_seq END),0)")?;
         let pending = statement
-            .query_map(params![session_id, source, frontier], |row| {
+            .query_map(params![session_id, 0_i64, frontier], |row| {
                 row.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -269,13 +262,6 @@ impl Store {
                     [session_id],
                     |row| row.get(0),
                 )?;
-                let cutoff = if cutoff == 0 {
-                    Self::imported_history_seed_at(conn, session_id)?
-                        .0
-                        .unwrap_or(0)
-                } else {
-                    cutoff
-                };
                 (0, cutoff)
             }
         };
