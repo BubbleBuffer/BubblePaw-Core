@@ -76,7 +76,7 @@ impl SourceStore {
         backend: &str,
     ) -> Result<Source> {
         let root = self.root(session)?;
-        let mut url = super::checked_url(url)?;
+        let mut url = crate::http_guard::checked_url(url)?;
         url.set_fragment(None);
         let url = url.to_string();
         // Store attachments are immutable. Serialize allocation across registries

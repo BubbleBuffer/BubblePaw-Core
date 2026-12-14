@@ -1,8 +1,9 @@
 //! One immutable provider/config generation per request, replaced as a unit.
 use super::{ProviderRegistry, extension_provider};
+#[cfg(feature = "net")]
+use crate::net::{NetBackendSnapshot, build_snapshot};
 use crate::{
     config::{EffectiveConfig, LoadOptions, Settings, selected_main_provider},
-    net::NetBackendSnapshot,
     no_provider::NoProviderConfigured,
 };
 use anyhow::{Context, Result};
@@ -32,6 +33,7 @@ pub struct ProviderGeneration {
     pub registry: Arc<ProviderRegistry>,
     pub effective: EffectiveConfig,
     pub settings: Settings,
+    #[cfg(feature = "net")]
     pub net: Arc<NetBackendSnapshot>,
     id: u64,
     removed_models: BTreeSet<String>,
@@ -90,19 +92,15 @@ impl LiveProviderConfig {
         registry.checked_route(&canonical)?;
         settings = effective.settings_for_main(Some(&canonical))?;
         settings.main_model = canonical;
-        let web = settings
-            .web
-            .net_config_with_env(&|name| effective.environment(name))?;
-        let net = Arc::new(NetBackendSnapshot::from_config_with_env(
-            web.as_ref(),
-            &|name| effective.environment(name),
-        )?);
+        #[cfg(feature = "net")]
+        let net = build_snapshot(&settings, &effective)?;
         Ok(Self {
             hub: crate::settings_hub::SettingsHub::new(&settings),
             active: tokio::sync::watch::channel(Arc::new(ProviderGeneration {
                 registry: Arc::new(registry),
                 effective: effective.clone(),
                 settings: settings.clone(),
+                #[cfg(feature = "net")]
                 net,
                 id: 0,
                 removed_models: BTreeSet::new(),
@@ -209,18 +207,14 @@ impl LiveProviderConfig {
         registry.checked_route(&canonical)?;
         settings = projected.settings_for_main(Some(&canonical))?;
         settings.main_model = canonical;
-        let web = settings
-            .web
-            .net_config_with_env(&|name| effective.environment(name))?;
-        let net = Arc::new(NetBackendSnapshot::from_config_with_env(
-            web.as_ref(),
-            &|name| effective.environment(name),
-        )?);
+        #[cfg(feature = "net")]
+        let net = build_snapshot(&settings, &effective)?;
         Ok(PreparedProviderConfig {
             generation: ProviderGeneration {
                 registry: Arc::new(registry),
                 effective,
                 settings,
+                #[cfg(feature = "net")]
                 net,
                 id: self.next_id.fetch_add(1, Ordering::Relaxed),
                 removed_models: removed,

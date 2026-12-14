@@ -336,24 +336,18 @@ async fn run_cli() -> Result<()> {
     if let Command::Trust(args) = &cli.command {
         return bubblepaw_runner::trust_cli::run(args, &cli.workspace);
     }
-    let mut effective = load_config(&cli, &arguments)?;
+    let effective = load_config(&cli, &arguments)?;
     // A delegation picks its model before anything else reads the configuration;
     // the choice is applied as the last CLI override so every role follows it.
-    let delegation = if let Command::Delegate {
+    #[cfg(feature = "delegate")]
+    let (effective, delegation) = if let Command::Delegate {
         assignment, seed, ..
     } = &cli.command
     {
-        let text = std::fs::read_to_string(assignment)
-            .with_context(|| format!("read assignment {}", assignment.display()))?;
-        let assignment = bubblepaw_runner::delegate::assignment::Assignment::parse(&text)?;
-        let mut rng = seed.map_or_else(
-            bubblepaw_runner::delegate::routing::Rng::from_entropy,
-            bubblepaw_runner::delegate::routing::Rng::seeded,
-        );
-        let route = bubblepaw_runner::delegate::routing::choose(
-            &assignment,
+        let (assignment, route) = bubblepaw_runner::delegate::prepare_assignment(
+            assignment,
+            *seed,
             &effective.settings()?.delegate,
-            &mut rng,
         )?;
         let mut routed = arguments.clone();
         let at = routed
@@ -368,11 +362,14 @@ async fn run_cli() -> Result<()> {
             ),
         );
         // The route override must be layered on the same config, not replace it.
-        effective = load_config(&cli, &routed)?;
-        Some((assignment, route))
+        (load_config(&cli, &routed)?, Some((assignment, route)))
     } else {
-        None
+        (effective, None)
     };
+    #[cfg(not(feature = "delegate"))]
+    if matches!(&cli.command, Command::Delegate { .. }) {
+        anyhow::bail!("delegation support is not enabled (missing `delegate` feature)");
+    }
     if matches!(cli.command, Command::Config) {
         use std::io::Write;
         std::io::stdout()
@@ -461,9 +458,10 @@ async fn run_cli() -> Result<()> {
         command: DelegationsCommand::Report,
     } = &cli.command
     {
-        let ledger =
-            bubblepaw_runner::delegate::ledger::Ledger::open(&data_dir.join("delegations.db"))?;
-        return print_json(&ledger.report()?);
+        #[cfg(feature = "delegate")]
+        return print_json(&bubblepaw_runner::delegate::report_json(&data_dir)?);
+        #[cfg(not(feature = "delegate"))]
+        anyhow::bail!("delegation support is not enabled (missing `delegate` feature)");
     }
     // Export opens only the authoritative chat read-only: no migration, cleanup,
     // workspace binding, credential access or provider registration.
@@ -574,6 +572,15 @@ async fn run_cli() -> Result<()> {
             input_limits.validate_prompt(prompt)?;
         }
     }
+    let make_request = |dir| PreparedRequest {
+        cli: cli.clone(),
+        effective: effective.clone(),
+        #[cfg(feature = "delegate")]
+        delegation: delegation.clone(),
+        task_prompt: task_prompt.clone(),
+        workspace: workspace.clone(),
+        data_dir: dir,
+    };
     let election_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let store = loop {
         match host_config::open_store(&data_dir, &settings) {
@@ -587,15 +594,8 @@ async fn run_cli() -> Result<()> {
                     .await
                     {
                         Ok(connection) => {
-                            let request = PreparedRequest {
-                                cli: cli.clone(),
-                                effective: effective.clone(),
-                                delegation: delegation.clone(),
-                                task_prompt: task_prompt.clone(),
-                                workspace: workspace.clone(),
-                                data_dir: data_dir.clone(),
-                            };
-                            return host_attach::attach(request, connection).await;
+                            return host_attach::attach(make_request(data_dir.clone()), connection)
+                                .await;
                         }
                         Err(error) if tokio::time::Instant::now() >= election_deadline => {
                             return Err(error.context(
@@ -620,15 +620,7 @@ async fn run_cli() -> Result<()> {
     if one_shot {
         return cli_store::run(&cli.command, store, &workspace, usage_settings).await;
     }
-    let request = PreparedRequest {
-        cli,
-        effective,
-        delegation,
-        task_prompt,
-        workspace,
-        data_dir,
-    };
-    Box::pin(host_attach::serve(request, store)).await
+    Box::pin(host_attach::serve(make_request(data_dir), store)).await
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod attach_env;
 mod layering;
 mod mcp_settings;
 mod root_settings;
+#[cfg(feature = "net")]
 mod web_settings;
 use layering::options_with_env;
 mod providers_quota;

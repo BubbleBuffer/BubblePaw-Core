@@ -1,7 +1,21 @@
 //! Explicit routes with in-class exploration and a seedable generator.
 use super::assignment::{Assignment, Route};
-use crate::config::DelegateSettings;
 use anyhow::{Result, anyhow, ensure};
+
+/// Model classes for `bubblepaw delegate`.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct DelegateSettings {
+    #[serde(default)]
+    pub classes: std::collections::BTreeMap<String, ModelClass>,
+}
+
+/// One model class: its default and the other candidates, each `provider/model`.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct ModelClass {
+    pub default: String,
+    #[serde(default)]
+    pub candidates: Vec<String>,
+}
 
 /// SplitMix64: small, seedable and good enough for an explore share.
 #[derive(Clone, Debug)]
@@ -110,7 +124,6 @@ fn choose_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{DelegateSettings, ModelClass};
 
     fn settings() -> DelegateSettings {
         DelegateSettings {

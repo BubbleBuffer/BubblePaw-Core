@@ -4,11 +4,13 @@ use crate::{
     agents::{AgentRegistry, AgentTools},
     codemode::CodeMode,
     config::Agents,
-    net::WebConfig,
     provider::LiveProviderConfig,
-    research::recursive_research_profile,
     tools::ProcessTools,
 };
+#[cfg(feature = "net")]
+use crate::{net::WebConfig, research::recursive_research_profile};
+#[cfg(not(feature = "net"))]
+pub struct WebConfig;
 use anyhow::{Result, ensure};
 use bubblepaw_core::{
     Harness, HarnessConfig, Provider, Store, ToolRegistry, derived_registry_resolver,
@@ -306,6 +308,7 @@ fn child_agent_host_impl(
         |manager| {
             let mut child_config = config.clone();
             manager.configure_child_approval(&mut child_config);
+            #[cfg_attr(not(feature = "net"), allow(unused_mut))]
             let mut profiles = workspace_profiles_with_agents(
                 store.clone(),
                 provider.clone(),
@@ -319,13 +322,17 @@ fn child_agent_host_impl(
             if let Some(live) = &live {
                 let live = Arc::downgrade(live);
                 manager.set_profile_availability(Arc::new(move |name| match name {
+                    #[cfg(feature = "net")]
                     "research" => live.upgrade().is_some_and(|live| live.hub().web().enabled),
+                    #[cfg(not(feature = "net"))]
+                    "research" => false,
                     "workspace" => live
                         .upgrade()
                         .is_some_and(|live| !live.hub().approvals().read_only),
                     _ => true,
                 }));
             }
+            #[cfg(feature = "net")]
             if web.is_some() || live.is_some() {
                 let mut default_web = WebConfig::default();
                 if let Some(live) = &live {
@@ -345,6 +352,8 @@ fn child_agent_host_impl(
                     manager,
                 )?);
             }
+            #[cfg(not(feature = "net"))]
+            let _ = web;
             Ok(profiles)
         },
     )?;

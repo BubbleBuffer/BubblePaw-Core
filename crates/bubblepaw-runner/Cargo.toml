@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["host"]
+default = ["host", "net", "delegate"]
 # The embedded host: the harness, store, tools, MCP, process control, the
 # host API and its serving side of remote access. Without it the crate keeps
 # only the client side (pairing, saved hosts, the device key, and a host-API
@@ -30,7 +30,6 @@ host = [
     "dep:sha2",
     "dep:regex",
     "dep:ignore",
-    "dep:html2text",
     "dep:rquickjs",
     "dep:clap",
     "dep:tiktoken-rs",
@@ -39,6 +38,8 @@ host = [
     "dep:futures-util",
     "dep:base64",
 ]
+net = ["host", "dep:bubblepaw-net"]
+delegate = ["host", "dep:bubblepaw-delegate"]
 # Builds native fixture binaries the integration tests spawn.
 test-fixtures = ["host"]
 
@@ -78,7 +79,9 @@ required-features = ["test-fixtures"]
 bubblepaw-ai = { path = "../bubblepaw-ai" }
 bubblepaw-context = { path = "../bubblepaw-context", optional = true }
 bubblepaw-core = { path = "../bubblepaw-core" }
+bubblepaw-delegate = { path = "../bubblepaw-delegate", optional = true }
 bubblepaw-mcp = { path = "../bubblepaw-mcp", optional = true }
+bubblepaw-net = { path = "../bubblepaw-net", optional = true }
 bubblepaw-process = { path = "../bubblepaw-process", optional = true }
 bubblepaw-remote = { path = "../bubblepaw-remote" }
 anyhow.workspace = true
@@ -102,7 +105,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 sha2 = { version = "0.11", optional = true }
 regex = { version = "1", optional = true }
 ignore = { version = "0.4", optional = true }
-html2text = { version = "=0.17.4", optional = true }
 rquickjs = { version = "0.14", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 tiktoken-rs = { version = "0.12", optional = true }

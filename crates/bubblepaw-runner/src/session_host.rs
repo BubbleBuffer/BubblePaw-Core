@@ -3,6 +3,8 @@ use bubblepaw_runner::host_api::{
     HostCtx, Profile, ReadScope, approvals::deny_unattended, dispatch,
 };
 mod cli_run;
+#[cfg(feature = "delegate")]
+mod delegate;
 pub mod host_context;
 mod open;
 #[path = "session_prompts.rs"]
@@ -25,6 +27,7 @@ pub(super) async fn execute(
     let PreparedRequest {
         cli,
         effective,
+        #[cfg(feature = "delegate")]
         delegation,
         task_prompt,
         workspace,
@@ -75,6 +78,7 @@ pub(super) async fn execute(
     macro_rules! diagnostic {
         ($($arg:tt)*) => { output.stderr(format!("{}\n", format_args!($($arg)*)))? };
     }
+    #[cfg(feature = "net")]
     let web = settings
         .web
         .net_config_with_env(&|name| effective.environment(name))?;
@@ -171,6 +175,7 @@ pub(super) async fn execute(
     };
     let notes = Arc::new(RuntimeNotes::new(repl.clone(), processes.clone()));
     // Delegate metrics read existing observation records; a user trace still gets every record.
+    #[cfg(feature = "delegate")]
     let delegate_collector = delegation.is_some().then(|| {
         bubblepaw_runner::delegate::metrics::Collector::new(
             trace.as_ref().map(JsonlTrace::observation),
@@ -184,9 +189,18 @@ pub(super) async fn execute(
         }),
         execution_mode: settings.agent.execution_mode,
         max_rounds: settings.agent.max_rounds,
-        observation: match &delegate_collector {
-            Some(collector) => Some(collector.observation()),
-            None => trace.as_ref().map(JsonlTrace::observation),
+        observation: {
+            #[cfg(feature = "delegate")]
+            {
+                match &delegate_collector {
+                    Some(collector) => Some(collector.observation()),
+                    None => trace.as_ref().map(JsonlTrace::observation),
+                }
+            }
+            #[cfg(not(feature = "delegate"))]
+            {
+                trace.as_ref().map(JsonlTrace::observation)
+            }
         },
         approval,
         ..HarnessConfig::default()
@@ -290,6 +304,10 @@ pub(super) async fn execute(
             .with_scope(scope.clone())
             .with_output(output.clone()),
     );
+    #[cfg(feature = "net")]
+    let web_ref = web.as_ref();
+    #[cfg(not(feature = "net"))]
+    let web_ref = None;
     let agents = child_agent_host_live(
         store.clone(),
         model_provider.clone(),
@@ -298,7 +316,7 @@ pub(super) async fn execute(
         &live_config.child_harness_config(&config),
         &workspace,
         true,
-        web.as_ref(),
+        web_ref,
         settings.agents.clone(),
         registry.clone(),
         processes.clone(),
@@ -443,51 +461,27 @@ pub(super) async fn execute(
                     }
                 }
             }
+            #[cfg(feature = "delegate")]
             Command::Delegate { name, .. } => {
-                let (assignment, route) = delegation
-                    .clone()
-                    .expect("delegation resolved before startup");
-                let mut ledger = bubblepaw_runner::delegate::ledger::Ledger::open(
-                    &data_dir.join("delegations.db"),
-                )?;
-                let json_output = cli.json;
-                let events: Option<bubblepaw_runner::delegate::EventSink> =
-                    json_output.then(|| -> bubblepaw_runner::delegate::EventSink {
-                        let output = output.clone();
-                        Arc::new(move |event| {
-                            let _ = output.event(event, true);
-                        })
-                    });
-                let title = session_title(name.as_deref(), "Delegation")?;
-                let result = bubblepaw_runner::delegate::run_controlled(
+                delegate::execute(
                     harness.clone(),
                     &store,
-                    &mut ledger,
-                    bubblepaw_runner::delegate::DelegateRun {
-                        assignment,
-                        route,
-                        workspace: workspace.clone(),
-                        title,
-                        strategy: bubblepaw_core::ContextStrategy::Lcm,
-                        events,
-                        collector: delegate_collector.clone(),
-                    },
-                    bubblepaw_runner::delegate::DelegateControl {
-                        cancellation: cancellation.clone(),
-                        on_session: Some({
-                            let scope = scope.clone();
-                            Arc::new(move |session| scope.set_root(session))
-                        }),
-                        storage_policy: Some(settings.root_storage_policy()),
-                        environment: Some(effective.runtime_environment()),
-                    },
+                    &data_dir,
+                    &workspace,
+                    name.as_deref(),
+                    cli.json,
+                    &output,
+                    &cancellation,
+                    &scope,
+                    &effective,
+                    delegation.clone(),
+                    delegate_collector.clone(),
                 )
-                .await?;
-                output.json(&result)?;
-                if result.status == "failed" {
-                    bail!("delegation failed; ledger id {}", result.ledger_id);
-                }
-                Ok(())
+                .await
+            }
+            #[cfg(not(feature = "delegate"))]
+            Command::Delegate { .. } => {
+                bail!("delegation support is not enabled (missing `delegate` feature)")
             }
             Command::Script {
                 file,

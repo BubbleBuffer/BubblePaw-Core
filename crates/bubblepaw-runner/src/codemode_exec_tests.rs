@@ -1,8 +1,9 @@
 use super::{CodeMode, View, WaitKind};
+#[cfg(feature = "net")]
+use crate::net::{SearchBackend, WebConfig, register_fetch_search_tools};
 use crate::{
     artifacts::ArtifactStore,
     config::ExecConfig,
-    net::{SearchBackend, WebConfig, register_fetch_search_tools},
     provider::{ScriptedProvider, ScriptedStep},
     tools::{ProcessTools, WorkspaceTools},
 };
@@ -336,6 +337,7 @@ async fn sync_exec_backgrounds_at_configured_timeout_after_outlasting_idle_limit
     fixture.shutdown().await;
 }
 
+#[cfg(feature = "net")]
 struct PendingWebResponse {
     url: String,
     started: tokio::sync::oneshot::Receiver<()>,
@@ -344,6 +346,7 @@ struct PendingWebResponse {
     task: tokio::task::JoinHandle<()>,
 }
 
+#[cfg(feature = "net")]
 async fn pending_web_response(search: bool) -> PendingWebResponse {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -387,6 +390,7 @@ async fn pending_web_response(search: bool) -> PendingWebResponse {
     }
 }
 
+#[cfg(feature = "net")]
 fn waiting_web_fixture(url: &str, search: bool) -> Fixture {
     let web = WebConfig {
         search: vec![SearchBackend::SearxNg { url: url.into() }],
@@ -405,6 +409,7 @@ fn waiting_web_fixture(url: &str, search: bool) -> Fixture {
     Fixture::with_config_and_web(code, ExecConfig::default(), Some(&web))
 }
 
+#[cfg(feature = "net")]
 #[tokio::test]
 async fn real_web_calls_outlast_shortened_idle_deadlines() {
     for search in [false, true] {
@@ -437,6 +442,7 @@ async fn real_web_calls_outlast_shortened_idle_deadlines() {
     }
 }
 
+#[cfg(feature = "net")]
 #[tokio::test]
 async fn real_web_calls_cancel_cleanly_after_outlasting_idle_deadlines() {
     for search in [false, true] {

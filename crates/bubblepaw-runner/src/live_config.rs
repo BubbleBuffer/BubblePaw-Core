@@ -1,9 +1,10 @@
 //! Host-owned config refresh. Disk edits are checked once at each turn boundary.
+#[cfg(feature = "net")]
+use crate::net::{NetClient, client_with_store_live, register_sources};
 use crate::{
     agents::AgentTools,
     config::{ApprovalSettings, EffectiveConfig, Settings, SkillsConfig},
     memory_files::MemoryFiles,
-    net::{NetClient, register_sources},
     provider::LiveProviderConfig,
     skills::Skills,
     tools::ProcessTools,
@@ -96,6 +97,7 @@ pub struct LiveConfig {
     tools: RwLock<ToolRegistry>,
     main_tools: RwLock<ToolRegistry>,
     removed: Mutex<HashMap<String, String>>,
+    #[cfg(feature = "net")]
     web_client: Mutex<Option<NetClient>>,
     agents: Mutex<Weak<AgentTools>>,
     state: Mutex<State>,
@@ -139,6 +141,7 @@ impl LiveConfig {
             tools: RwLock::default(),
             main_tools: RwLock::default(),
             removed: Mutex::default(),
+            #[cfg(feature = "net")]
             web_client: Mutex::default(),
             agents: Mutex::new(Weak::new()),
             state: Mutex::new(State {
@@ -351,7 +354,6 @@ impl LiveConfig {
     }
     fn publish_tools(&self) -> Result<()> {
         let mut tools = self.base.read().unwrap().clone();
-        let settings = self.providers.snapshot();
         if let Some(agents) = self.agents.lock().unwrap().upgrade() {
             // Profile availability changes the input schema as well as its
             // description. Compile validators from the new definition.
@@ -361,26 +363,30 @@ impl LiveConfig {
             agents.register(&mut tools)?;
             tools.show_always(["agent"]);
         }
-        if let Some(web) = self
-            .providers
-            .hub()
-            .web()
-            .net_config_with_env(&|name| settings.effective.environment(name))?
+        #[cfg(feature = "net")]
         {
-            let mut slot = self.web_client.lock().unwrap();
-            if slot.is_none() {
-                *slot = Some(NetClient::with_store_live(
-                    &web,
-                    &self.store,
-                    self.providers.clone(),
-                )?);
+            let settings = self.providers.snapshot();
+            if let Some(web) = self
+                .providers
+                .hub()
+                .web()
+                .net_config_with_env(&|name| settings.effective.environment(name))?
+            {
+                let mut slot = self.web_client.lock().unwrap();
+                if slot.is_none() {
+                    *slot = Some(client_with_store_live(
+                        &web,
+                        &self.store,
+                        self.providers.clone(),
+                    )?);
+                }
+                register_sources(
+                    &mut tools,
+                    slot.as_ref().expect("web client").clone(),
+                    web.expose.fetch,
+                    web.expose.search,
+                )?;
             }
-            register_sources(
-                &mut tools,
-                slot.as_ref().expect("web client").clone(),
-                web.expose.fetch,
-                web.expose.search,
-            )?;
         }
         self.mcp.register_tools(&mut tools)?;
         if self.providers.hub().approvals().read_only {

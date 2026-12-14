@@ -45,7 +45,7 @@ pub use bubblepaw_context::RuntimeInventory;
 pub use bubblepaw_context::context_reads;
 #[cfg(feature = "host")]
 mod context_routes;
-#[cfg(feature = "host")]
+#[cfg(feature = "delegate")]
 pub mod delegate;
 #[cfg(feature = "host")]
 pub mod environments;
@@ -87,7 +87,7 @@ pub mod logging;
 pub mod memory_files;
 #[cfg(feature = "host")]
 pub mod model_roles;
-#[cfg(feature = "host")]
+#[cfg(feature = "net")]
 pub mod net;
 pub mod no_provider;
 #[cfg(feature = "host")]
@@ -119,7 +119,7 @@ pub mod quota_report;
 #[cfg(feature = "host")]
 pub mod quota_sources;
 pub mod remote;
-#[cfg(feature = "host")]
+#[cfg(feature = "net")]
 pub mod research;
 #[cfg(feature = "host")]
 pub mod rewind;

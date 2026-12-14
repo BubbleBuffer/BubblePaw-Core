@@ -78,12 +78,24 @@ impl Fixture {
         Self::with_config(code, ExecConfig::default())
     }
     pub(super) fn with_config(code: String, config: ExecConfig) -> Self {
-        Self::with_config_and_web(code, config, None)
+        Self::with_config_inner(code, config, |_: &mut ToolRegistry| {})
     }
+    #[cfg(feature = "net")]
     pub(super) fn with_config_and_web(
         code: String,
         config: ExecConfig,
         web: Option<&WebConfig>,
+    ) -> Self {
+        Self::with_config_inner(code, config, |registry| {
+            if let Some(web) = web {
+                register_fetch_search_tools(registry, web).unwrap();
+            }
+        })
+    }
+    fn with_config_inner(
+        code: String,
+        config: ExecConfig,
+        extra_tools: impl FnOnce(&mut ToolRegistry),
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         #[cfg(windows)]
@@ -101,9 +113,7 @@ impl Fixture {
         processes.register(&mut registry, &store).unwrap();
         processes.register_wait(&mut registry).unwrap();
         registry.register_host(Arc::new(StalledHost)).unwrap();
-        if let Some(web) = web {
-            register_fetch_search_tools(&mut registry, web).unwrap();
-        }
+        extra_tools(&mut registry);
         let artifacts =
             Arc::new(ArtifactStore::new(root.path(), root.path().join("artifacts")).unwrap());
         let mode = Arc::new(

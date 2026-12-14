@@ -1,8 +1,9 @@
 //! Local CLI attachment. The Store lease elects the owner; it outlives this host.
 use crate::cli_host::*;
+#[cfg(feature = "delegate")]
+use bubblepaw_runner::delegate::{assignment::Assignment, routing::RouteChoice};
 use bubblepaw_runner::{
     cli_output::{Record, Stream},
-    delegate::{assignment::Assignment, routing::RouteChoice},
     host_transport::{Connection, HostEndpoint},
 };
 use tokio::io::{AsyncWrite, BufReader};
@@ -19,6 +20,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(5);
 pub struct PreparedRequest {
     pub cli: Cli,
     pub effective: EffectiveConfig,
+    #[cfg(feature = "delegate")]
     pub delegation: Option<(Assignment, RouteChoice)>,
     pub task_prompt: Option<String>,
     pub workspace: PathBuf,
@@ -233,12 +235,18 @@ async fn connection_request(
         );
         ensure!(id.is_string() || id.is_number(), "submission needs an id");
         let mut request: PreparedRequest = serde_json::from_value(incoming["params"].clone())?;
+        #[cfg(feature = "delegate")]
         ensure!(
             matches!(
                 request.cli.command,
                 Command::Run { .. } | Command::Delegate { .. }
             ),
             "only run and delegate support attach"
+        );
+        #[cfg(not(feature = "delegate"))]
+        ensure!(
+            matches!(request.cli.command, Command::Run { .. }),
+            "only run supports attach without delegate"
         );
         ensure!(
             !matches!(
@@ -254,6 +262,7 @@ async fn connection_request(
             !matches!(request.cli.command, Command::Run { .. }) || request.task_prompt.is_some(),
             "run requires a prompt"
         );
+        #[cfg(feature = "delegate")]
         ensure!(
             !matches!(request.cli.command, Command::Delegate { .. })
                 || request.delegation.is_some(),

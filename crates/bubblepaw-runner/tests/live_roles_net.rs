@@ -12,7 +12,7 @@ use bubblepaw_runner::{
     codemode::CodeMode,
     config::{EffectiveConfig, LoadOptions},
     episode_models::{EpisodeModelConfig, EpisodeModels, HttpEpisodeModels, SummaryInput},
-    net::{NetClient, WebConfig, register_fetch_search_tools_with_store_live},
+    net::{WebConfig, client_with_store_live, register_fetch_search_tools_with_store_live},
     provider::{LiveProviderConfig, ScriptedProvider},
     research::research_profile_with_tools_live,
 };
@@ -222,7 +222,7 @@ async fn live_search_changes_do_not_reuse_removed_backend_cache_or_reset_budgets
     );
     let web = web_configuration(&live);
     let store = Store::in_memory().unwrap();
-    let client = NetClient::with_store_live(&web, &store, live.clone()).unwrap();
+    let client = client_with_store_live(&web, &store, live.clone()).unwrap();
     let inflight_client = client.clone();
     let inflight = tokio::spawn(async move {
         inflight_client

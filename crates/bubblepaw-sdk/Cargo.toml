@@ -15,7 +15,7 @@ default = ["host"]
 # Without it only the remote client builds: `Client::connect_remote` and
 # `Client::attach`, `remote::pair`, saved hosts, `remote::probe_host` and the
 # device key.
-host = ["bubblepaw-runner/host"]
+host = ["bubblepaw-runner/host", "bubblepaw-runner/net"]
 
 [lib]
 name = "bubblepaw_sdk"

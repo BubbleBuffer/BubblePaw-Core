@@ -82,9 +82,9 @@ jobs:
       - name: ai adapter and extension tests
         if: ${{ !cancelled() }}
         run: cargo test -p bubblepaw-ai --features http,extension --locked --no-fail-fast
-      - name: ai, agent, core, context, mcp, process and sdk tests
+      - name: ai, agent, core, context, delegate, mcp, net, process and sdk tests
         if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-context -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-fail-fast
+        run: cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-context -p bubblepaw-delegate -p bubblepaw-mcp -p bubblepaw-net -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-fail-fast
       - name: runner tests
         if: ${{ !cancelled() }}
         run: cargo test -p bubblepaw-runner --locked --no-fail-fast
@@ -114,11 +114,12 @@ jobs:
       - name: clippy (runner and sdk without host)
         run: |
           cargo clippy -p bubblepaw-runner --no-default-features --locked -- -D warnings -A deprecated
+          cargo clippy -p bubblepaw-runner --no-default-features --features host --locked -- -D warnings -A deprecated
           cargo clippy -p bubblepaw-sdk --no-default-features --all-targets --locked -- -D warnings -A deprecated
       - name: the embedded host stays out of the dependency tree
         run: |
           tree=$(cargo tree -p bubblepaw-sdk --no-default-features -e normal --locked)
-          for crate in bubblepaw-context bubblepaw-mcp bubblepaw-process rquickjs reqwest html2text clap; do
+          for crate in bubblepaw-context bubblepaw-delegate bubblepaw-mcp bubblepaw-net bubblepaw-process rquickjs reqwest html2text clap; do
             if echo "$tree" | grep -q " $crate "; then
               echo "$crate is in the host-less build"
               exit 1

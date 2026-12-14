@@ -37,6 +37,18 @@ const RULES: &[Rule] = &[
         words: &[],
     },
     Rule {
+        name: "bubblepaw-net",
+        allowed: &["bubblepaw-ai", "bubblepaw-core"],
+        forbidden: &[],
+        words: &[],
+    },
+    Rule {
+        name: "bubblepaw-delegate",
+        allowed: &["bubblepaw-ai", "bubblepaw-core", "bubblepaw-process"],
+        forbidden: &["reqwest"],
+        words: &[],
+    },
+    Rule {
         name: "bubblepaw-process",
         allowed: &[],
         forbidden: &[],
