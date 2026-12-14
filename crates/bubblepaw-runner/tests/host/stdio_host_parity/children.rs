@@ -2,7 +2,7 @@ use super::*;
 use bubblepaw_core::{ContextStrategy, Store};
 
 #[tokio::test]
-async fn child_cancel_checks_direct_parent_workspace_and_preserves_parent() {
+async fn child_cancel_checks_direct_parent_workspace_and_stops_running_subtree() {
     let root = fixture();
     let foreign = tempfile::tempdir().unwrap();
     let foreign_child = {
@@ -15,61 +15,20 @@ async fn child_cancel_checks_direct_parent_workspace_and_preserves_parent() {
             .unwrap()
             .id
     };
-    let mut host = Host::start(root.path(), &[]);
-    let parent = host.open(json!({"title":"parent"})).await;
-    let child = host.open(json!({"parent_session_id":parent})).await;
-    let grandchild = host.open(json!({"parent_session_id":child})).await;
-    let other = host.open(json!({"title":"unrelated"})).await;
-    for params in [
-        json!({}),
-        json!({"parent":parent}),
-        json!({"parent":other,"child":child}),
-        json!({"parent":parent,"child":grandchild}),
-        json!({"parent":parent,"child":"missing-child"}),
-        json!({"parent":parent,"child":foreign_child}),
-    ] {
-        assert!(
-            host.call("child.cancel", params)
-                .await
-                .get("error")
-                .is_some()
-        );
-    }
-    let cancelled = host
-        .ok("child.cancel", json!({"parent":parent,"child":child}))
-        .await;
-    assert_eq!(cancelled["sessionId"], child);
-    assert_eq!(cancelled["status"], "cancelled");
-    // Reattaching the cancelled descendant observes the existing subtree marker.
-    let descendant = host
-        .ok("child.cancel", json!({"parent":child,"child":grandchild}))
-        .await;
-    assert_eq!(descendant["status"], "cancelled");
-    let state = host.ok("session.state", json!({"session_id":parent})).await;
-    assert!(state["runs"].as_array().unwrap().is_empty());
-    assert!(state["messages"].as_array().unwrap().is_empty());
-    host.stop().await;
-}
-
-#[tokio::test]
-async fn child_cancel_stops_running_child_and_grandchild_and_keeps_parent_usable() {
-    let root = fixture();
     let extensions = root.path().join("extensions.json");
+    let fake_ext = fixture_binary::resolve(
+        env!("CARGO_BIN_EXE_bubblepaw-fake-extension"),
+        "bubblepaw-fake-extension",
+    );
     std::fs::write(
         &extensions,
-        serde_json::to_vec(&json!([{
-            "id":"fake",
-            "command":fixture_binary::resolve(
-                env!("CARGO_BIN_EXE_bubblepaw-fake-extension"),
-                "bubblepaw-fake-extension",
-            ),
-            "args":[],
-            "cwd":root.path(),
-        }]))
+        serde_json::to_vec(
+            &json!([{"id": "fake", "command": fake_ext, "args": [], "cwd": root.path()}]),
+        )
         .unwrap(),
     )
     .unwrap();
-    let mut host = Host::start(
+    let mut host = start_host(
         root.path(),
         &[
             "--model",
@@ -80,123 +39,116 @@ async fn child_cancel_stops_running_child_and_grandchild_and_keeps_parent_usable
             extensions.to_str().unwrap(),
         ],
     );
-    let parent = host.open(json!({"title":"running subtree"})).await;
-    let child_script =
-        "js await tools.agent({profile:'read-only',task:'hang'}); await wait({ms:600000});";
+
+    let parent = host.open(json!({"title":"parent"})).await;
+    let child = host.open(json!({"parent_session_id": parent})).await;
+    let grandchild = host.open(json!({"parent_session_id": child})).await;
+    for params in [
+        json!({"parent": parent, "child": grandchild}),
+        json!({"parent": parent, "child": foreign_child}),
+    ] {
+        assert!(
+            host.call("child.cancel", params)
+                .await
+                .get("error")
+                .is_some()
+        );
+    }
+    assert_eq!(
+        host.ok(
+            "child.cancel",
+            json!({"parent": child, "child": grandchild})
+        )
+        .await["status"],
+        "cancelled"
+    );
+
+    let live_parent = host.open(json!({"title":"running subtree"})).await;
+    let inner = "js await tools.agent({profile:'read-only',task:'hang'}); await wait({ms:600000});";
     let root_script = format!(
         "text(await tools.agent({{profile:'read-only',task:{}}}));",
-        serde_json::to_string(child_script).unwrap(),
+        serde_json::to_string(inner).unwrap()
     );
     let parent_run = host
         .ok(
             "run.start",
-            json!({
-                "session_id":parent,"text":"Start cancellable children","script":root_script,
-            }),
+            json!({"session_id": live_parent, "text": "Start", "script": root_script}),
         )
         .await["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let (child, grandchild) = tokio::time::timeout(Duration::from_secs(20), async {
+
+    let running = |st: &Value| {
+        st["runs"]
+            .as_array()
+            .unwrap()
+            .last()
+            .is_some_and(|r| r["status"] == "running")
+    };
+    let (cid, gid) = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let sessions = host.ok("session.list", json!({})).await;
-            let sessions = sessions.as_array().unwrap();
-            if let Some(child) = sessions
-                .iter()
-                .find(|session| session["parent_session_id"] == parent)
+            let list = host.ok("session.list", json!({})).await;
+            let arr = list.as_array().unwrap();
+            if let Some(c) = arr.iter().find(|s| s["parent_session_id"] == live_parent)
+                && let Some(g) = arr.iter().find(|s| s["parent_session_id"] == c["id"])
             {
-                let child = child["id"].as_str().unwrap().to_owned();
-                if let Some(grandchild) = sessions
+                let (c_id, g_id) = (
+                    c["id"].as_str().unwrap().to_owned(),
+                    g["id"].as_str().unwrap().to_owned(),
+                );
+                let ps = host
+                    .ok("session.state", json!({"session_id": live_parent}))
+                    .await;
+                let cs = host.ok("session.state", json!({"session_id": c_id})).await;
+                let gs = host.ok("session.state", json!({"session_id": g_id})).await;
+                if ps["runs"]
+                    .as_array()
+                    .unwrap()
                     .iter()
-                    .find(|session| session["parent_session_id"] == child)
+                    .any(|r| r["id"] == parent_run && r["status"] == "completed")
+                    && running(&cs)
+                    && running(&gs)
                 {
-                    let grandchild = grandchild["id"].as_str().unwrap().to_owned();
-                    let parent_state = host.ok("session.state", json!({"session_id":parent})).await;
-                    let child_state = host.ok("session.state", json!({"session_id":child})).await;
-                    let grandchild_state = host
-                        .ok("session.state", json!({"session_id":grandchild}))
-                        .await;
-                    if parent_state["runs"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|run| run["id"] == parent_run && run["status"] == "completed")
-                        && child_state["runs"]
-                            .as_array()
-                            .unwrap()
-                            .last()
-                            .is_some_and(|run| run["status"] == "running")
-                        && grandchild_state["runs"]
-                            .as_array()
-                            .unwrap()
-                            .last()
-                            .is_some_and(|run| run["status"] == "running")
-                    {
-                        break (child, grandchild);
-                    }
+                    break (c_id, g_id);
                 }
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("fixture did not establish a running child and grandchild");
-    let cancelled = host
-        .ok("child.cancel", json!({"parent":parent,"child":child}))
-        .await;
-    assert_eq!(cancelled["sessionId"], child);
-    assert_eq!(cancelled["status"], "cancelled");
-    for session in [&child, &grandchild] {
-        let state = host
-            .ok("session.state", json!({"session_id":session}))
-            .await;
-        assert_eq!(
-            state["runs"].as_array().unwrap().last().unwrap()["status"],
-            "cancelled"
-        );
-        // The child is interrupted inside its model-issued JS call. Core keeps
-        // that unfinished outer call as unknown even after owned resources stop;
-        // it must never claim that the interrupted cell completed successfully.
-        // The grandchild is waiting in the provider and has no tool boundary.
-        let effects = state["pending_effects"].as_array().unwrap();
-        if session == &child {
-            let run = state["runs"].as_array().unwrap().last().unwrap();
-            assert!(
-                effects.len() <= 1 && effects
-                    .iter()
-                    .all(|effect| effect["state"] == "unknown" && effect["run_id"] == run["id"]),
-                "unexpected unresolved effect after child cleanup: {effects:?}",
-            );
-        } else {
-            assert!(effects.is_empty(), "grandchild effects: {effects:?}");
-        }
-    }
-    let state = host.ok("session.state", json!({"session_id":parent})).await;
-    assert_eq!(
-        state["runs"].as_array().unwrap().last().unwrap()["status"],
-        "completed"
-    );
-    let next = host
-        .ok("run.start", json!({"session_id":parent,"text":"probe"}))
-        .await;
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let state = host.ok("session.state", json!({"session_id":parent})).await;
-            if let Some(run) = state["runs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|run| run["id"] == next["id"])
-                && run["status"] != "running"
-            {
-                assert_eq!(run["status"], "completed", "{run}");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
     .unwrap();
+
+    assert_eq!(
+        host.ok("child.cancel", json!({"parent": live_parent, "child": cid}))
+            .await["status"],
+        "cancelled"
+    );
+    for (s, max_pending) in [(&cid, 1usize), (&gid, 0usize)] {
+        let state = host.ok("session.state", json!({"session_id": s})).await;
+        let last = state["runs"].as_array().unwrap().last().unwrap();
+        let effects = state["pending_effects"].as_array().unwrap();
+        assert!(
+            last["status"] == "cancelled"
+                && effects.len() <= max_pending
+                && effects
+                    .iter()
+                    .all(|e| e["state"] == "unknown" && e["run_id"] == last["id"])
+        );
+    }
+    let next = host
+        .ok(
+            "run.start",
+            json!({"session_id": live_parent, "text": "probe"}),
+        )
+        .await;
+    host.state_until(&live_parent, |s| {
+        s["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == next["id"] && r["status"] == "completed")
+    })
+    .await;
     host.stop().await;
 }

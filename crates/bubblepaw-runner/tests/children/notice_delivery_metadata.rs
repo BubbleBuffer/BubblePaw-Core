@@ -1,63 +1,34 @@
 //! Runner producers and restart recovery preserve exact identities without text markers.
+use crate::common::{SyncProvider, ro_profile, text_resp};
 use anyhow::Result;
-use async_trait::async_trait;
-use bubblepaw_core::{
-    CancellationToken, ContextState, Harness, HarnessConfig, ModelRequest, ModelResponse, Provider,
-    RunOptions, Store, StreamCallback, ToolRegistry,
-};
+use bubblepaw_core::{ContextState, Harness, ModelRequest, RunOptions, Store, ToolRegistry};
 use bubblepaw_runner::{
-    agents::{AgentProfile, AgentTools},
+    agents::AgentTools,
     tools::{ProcessTools, WorkspaceTools},
 };
 use serde_json::json;
 use std::sync::Arc;
 
-struct Complete;
-#[async_trait]
-impl Provider for Complete {
-    async fn generate(
-        &self,
-        _: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        Ok(ModelResponse {
-            text: "done".into(),
-            ..Default::default()
-        })
-    }
-}
-fn profiles(harness: Arc<Harness>) -> Vec<AgentProfile> {
-    vec![AgentProfile {
-        name: "fixture".into(),
-        description: "fixture".into(),
-        harness,
-        model: None,
-        max_rounds: None,
-        approval: None,
-    }]
-}
-
 #[test]
 fn restored_process_delivery_uses_handle_metadata_when_text_has_no_handle() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
+    let (temp, store) = (tempfile::tempdir()?, Store::in_memory()?);
     let owner = store.create_session("process metadata")?.id;
     let handle = "process:synthetic-completed";
     store.store_attachment(
         &owner,
         &format!("bubblepaw-process-notice-v1:{handle}"),
-        &json!({"handle":handle,"notice":"A known terminal outcome; no handle appears here."})
-            .to_string(),
+        &json!({"handle":handle,"notice":"Known terminal outcome."}).to_string(),
         b"",
     )?;
     let processes = ProcessTools::new(WorkspaceTools::new(temp.path())?);
     processes.set_store(store.clone());
     let mut reminders = processes.take_reminders(&owner);
-    assert_eq!(reminders.len(), 1);
-    assert_eq!(reminders[0].deliveries[0].kind, "process_completion");
-    assert_eq!(reminders[0].deliveries[0].id, handle);
-    assert!(!reminders[0].text.contains(handle));
+    assert!(
+        reminders.len() == 1
+            && reminders[0].deliveries[0].kind == "process_completion"
+            && reminders[0].deliveries[0].id == handle
+            && !reminders[0].text.contains(handle)
+    );
     let state = ContextState::default();
     state.remind_with_metadata(&owner, "root", reminders.remove(0));
     state.build_persisted(ModelRequest::default(), &owner, "root", &[], &store, |_| {
@@ -65,9 +36,7 @@ fn restored_process_delivery_uses_handle_metadata_when_text_has_no_handle() -> R
     })?;
     let restored = ProcessTools::new(WorkspaceTools::new(temp.path())?);
     restored.set_store(store.clone());
-    assert!(restored.take_reminders(&owner).is_empty());
-    assert!(restored.take_reminders(&owner).is_empty());
-    assert_eq!(store.messages(&owner)?.len(), 1);
+    assert!(restored.take_reminders(&owner).is_empty() && store.messages(&owner)?.len() == 1);
     Ok(())
 }
 
@@ -80,31 +49,29 @@ async fn restored_child_delivery_uses_exact_session_and_run_metadata() -> Result
         .id;
     let harness = Arc::new(Harness::new(
         store.clone(),
-        Arc::new(Complete),
+        Arc::new(SyncProvider(|_| Ok(text_resp("done")))),
         ToolRegistry::new(),
-        HarnessConfig::default(),
+        Default::default(),
     ));
     let run = harness
         .prompt(&child, "synthetic task", RunOptions::default())
         .await?;
-    let agents = AgentTools::from_profiles(store.clone(), profiles(harness.clone()))?;
+    let profs = vec![ro_profile("fixture", harness.clone(), None, None)];
+    let agents = AgentTools::from_profiles(store.clone(), profs.clone())?;
     let mut reminders = agents.take_reminders(&owner);
-    assert_eq!(reminders.len(), 1);
-    assert_eq!(reminders[0].deliveries[0].kind, "child_completion");
-    assert_eq!(
-        reminders[0].deliveries[0].id,
-        serde_json::to_string(&[child.as_str(), run.id.as_str()])?
+    assert!(
+        reminders.len() == 1
+            && reminders[0].deliveries[0].kind == "child_completion"
+            && reminders[0].deliveries[0].id
+                == serde_json::to_string(&[child.as_str(), run.id.as_str()])?
     );
-    reminders[0].text = "Known child completion; no session or run marker appears here.".into();
+    reminders[0].text = "Known child completion; no marker.".into();
     let state = ContextState::default();
     state.remind_with_metadata(&owner, "root", reminders.remove(0));
     state.build_persisted(ModelRequest::default(), &owner, "root", &[], &store, |_| {
         Ok(())
     })?;
-    let restored = AgentTools::from_profiles(store.clone(), profiles(harness.clone()))?;
-    assert!(restored.take_reminders(&owner).is_empty());
-    assert!(restored.take_reminders(&owner).is_empty());
-    assert_eq!(store.messages(&owner)?.len(), 1);
-    harness.shutdown(std::time::Duration::from_secs(2)).await?;
-    Ok(())
+    let restored = AgentTools::from_profiles(store.clone(), profs)?;
+    assert!(restored.take_reminders(&owner).is_empty() && store.messages(&owner)?.len() == 1);
+    harness.shutdown(std::time::Duration::from_secs(2)).await
 }

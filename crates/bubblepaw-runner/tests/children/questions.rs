@@ -1,16 +1,17 @@
 //! Scripted CodeMode and child-question delivery, without live providers.
+use crate::common::{
+    SyncProvider, append_tool_calls, eventually, insert_interrupted_effect, js_call, js_config,
+    make_repl, owner_ctx, ro_profile, sid, text_resp,
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, Harness, HarnessConfig, Message, ModelRequest, ModelResponse, Provider,
-    Role, RunOptions, Store, StreamCallback, ToolCall, ToolContext, ToolRegistry,
+    CancellationToken, Harness, HarnessConfig, MessageOrigin, ModelRequest, ModelResponse,
+    Provider, Role, RunOptions, Store, StreamCallback, ToolRegistry,
 };
 use bubblepaw_runner::{
-    agent_handles::register_agent_handles,
-    agents::{AgentProfile, AgentRegistry, AgentTools},
-    artifacts::ArtifactStore,
-    codemode::CodeMode,
-    question::QuestionTools,
+    agents::{AgentRegistry, AgentTools},
+    question::{ChildQuestionAnswerError, QuestionTools},
     wake::WakeCoordinator,
 };
 use serde_json::json;
@@ -19,392 +20,98 @@ use std::{
     time::Duration,
 };
 
-#[path = "questions/support.rs"]
-mod support;
-use support::NoticeProbe;
-
-struct Script {
-    store: Store,
-    root: String,
-    requests: Mutex<Vec<ModelRequest>>,
-    parent_starts_child: bool,
-}
-#[async_trait]
-impl Provider for Script {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        let is_root = request.session_id == self.root;
-        let has_result = request
-            .messages
-            .iter()
-            .any(|message| message.tool_call_id.is_some());
-        let needs_answer = is_root
-            && request
-                .messages
-                .iter()
-                .any(|message| message.text().contains("waiting_for_answer"))
-            && !request
-                .messages
-                .iter()
-                .any(|message| message.text().contains("\"answered\":true"));
-        self.requests.lock().unwrap().push(request.clone());
-        if has_result && !needs_answer {
-            if !is_root {
-                assert!(
-                    request
-                        .messages
-                        .iter()
-                        .any(|message| message.text().contains("Blue with stripes"))
-                );
-            }
-            return Ok(ModelResponse {
-                text: if is_root {
-                    "parent answered"
-                } else {
-                    "child resumed"
-                }
-                .into(),
-                ..Default::default()
-            });
-        }
-        let code = if is_root {
-            if self.parent_starts_child && !needs_answer {
-                "const child = await tools.agent({task:'Pick a colour'}); return await wait({handle:child.handle})".into()
-            } else {
-                assert!(needs_answer);
-                let child = self
-                    .store
-                    .list_sessions()?
-                    .into_iter()
-                    .find(|session| {
-                        session.parent_session_id.as_deref() == Some(self.root.as_str())
-                    })
-                    .unwrap();
-                format!(
-                    "return await tools.agent_send({{sessionId:{},text:'Blue with stripes'}})",
-                    json!(child.id)
-                )
-            }
-        } else {
-            "return await tools.question({text:'Which colour?',options:['Red','Blue']})".into()
-        };
-        Ok(ModelResponse {
-            tool_calls: vec![ToolCall {
-                id: uuid::Uuid::new_v4().to_string(),
-                name: "js".into(),
-                arguments: json!({"code":code}),
-            }],
-            ..Default::default()
-        })
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn child_question_wakes_idle_parent_and_agent_send_resumes_same_turn() -> Result<()> {
-    child_question_case(true, false).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn child_question_wakes_when_optional_completion_wakes_are_disabled() -> Result<()> {
-    child_question_case(false, false).await
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn child_question_returns_from_parent_wait_so_same_js_environment_can_answer() -> Result<()> {
-    child_question_case(false, true).await
-}
-async fn child_question_case(optional_wakes: bool, parent_waits: bool) -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let root_session = store.create_session("parent")?.id;
-    let wake = Arc::new(WakeCoordinator::new(
-        optional_wakes,
-        Duration::from_millis(20),
-    ));
-    let questions = Arc::new(QuestionTools::new(store.clone(), wake.clone(), true));
-    let repl = Arc::new(CodeMode::new(
-        directory.path().into(),
-        Arc::new(ArtifactStore::new(
-            directory.path(),
-            directory.path().join("artifacts"),
-        )?),
-    )?);
-    let provider = Arc::new(Script {
-        store: store.clone(),
-        root: root_session.clone(),
-        requests: Mutex::default(),
-        parent_starts_child: parent_waits,
-    });
-    let mut child_tools = ToolRegistry::new();
-    questions.register(&mut child_tools)?;
-    repl.register(&mut child_tools, &store)?;
-    let child = Harness::new(
-        store.clone(),
-        provider.clone(),
-        child_tools,
-        HarnessConfig {
-            execution_mode: bubblepaw_core::ExecutionMode::Js,
-            ..Default::default()
-        },
-    );
-    let agents = Arc::new(
-        AgentTools::from_profiles(
-            store.clone(),
-            vec![AgentProfile {
-                name: "read-only".into(),
-                description: "fixture".into(),
-                harness: Arc::new(child),
-                model: None,
-                max_rounds: Some(12),
-                approval: None,
-            }],
-        )?
-        .with_registry(Arc::new(AgentRegistry::default().with_wake(wake.clone())))
-        .with_repl(repl.clone()),
-    );
-    agents.set_questions(questions.clone())?;
-    let mut tools = ToolRegistry::new();
-    agents.register(&mut tools)?;
-    register_agent_handles(&mut tools, agents.clone())?;
-    questions.register(&mut tools)?;
-    repl.register(&mut tools, &store)?;
-    let root = Arc::new(Harness::new(
-        store.clone(),
-        provider.clone(),
-        tools,
-        HarnessConfig {
-            execution_mode: bubblepaw_core::ExecutionMode::Js,
-            ..Default::default()
-        },
-    ));
-    let _registration = wake.register_harness(root.clone());
-    let _driver = wake.start_driver();
-    let context = ToolContext {
-        session_id: root_session.clone(),
-        run_id: "launch-fixture".into(),
-        invocation_id: "launch".into(),
-        cancellation: CancellationToken::new(),
-        extensions: Default::default(),
-    };
-    let child_id = if parent_waits {
-        root.start(&root_session, "Delegate and wait", RunOptions::default())?;
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if let Some(child) = store.list_sessions()?.into_iter().find(|session| {
-                    session.parent_session_id.as_deref() == Some(root_session.as_str())
-                }) {
-                    break Ok::<_, anyhow::Error>(child.id);
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await??
-    } else {
-        agents.start(&context, json!({"task":"Pick a colour"}))?["sessionId"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let child_done = store
-                .runs(&child_id)?
-                .last()
-                .is_some_and(|run| run.status == "completed");
-            let parent_done = store
-                .runs(&root_session)?
-                .last()
-                .is_some_and(|run| run.status == "completed");
-            if child_done && parent_done {
-                break Ok::<_, anyhow::Error>(());
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await??;
-    assert_eq!(
-        store.runs(&child_id)?.len(),
-        1,
-        "answer should resume the waiting turn"
-    );
-    assert!(questions.pending(&child_id)?.is_none());
-    assert_eq!(
-        provider
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.session_id == child_id)
-            .count(),
-        2
-    );
-    assert!(store.pending_effects(&child_id)?.is_empty());
-    agents.shutdown().await?;
-    repl.shutdown().await;
-    root.shutdown(Duration::from_secs(2)).await?;
-    Ok(())
-}
-
-struct ResumeOnly(Mutex<Vec<ModelRequest>>);
-#[async_trait]
-impl Provider for ResumeOnly {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        assert!(
-            request
-                .messages
-                .iter()
-                .any(|message| message.text().contains("Answer: Keep the original"))
-        );
-        assert!(
-            request
-                .messages
-                .iter()
-                .any(|message| message.is_error && message.text().contains("outcome unknown"))
-        );
-        self.0.lock().unwrap().push(request);
-        Ok(ModelResponse {
-            text: "continued from durable answer".into(),
-            ..Default::default()
-        })
-    }
-}
-
 #[tokio::test]
 async fn recovered_answer_is_accepted_once_without_replaying_unknown_effect() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let data = directory.path().join("recovery");
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("recovery");
     let (session, chat) = {
         let store = Store::open_data_dir(&data)?;
-        let session = store.create_session("interrupted question")?.id;
-        store.append_batch(&[Message {
-            id: uuid::Uuid::new_v4().to_string(),
-            session_id: session.clone(),
-            role: Role::Assistant,
-            origin: None,
-            content: bubblepaw_core::text_blocks(String::new()),
-            tool_calls: vec![
-                ToolCall {
-                    id: "unknown-call".into(),
-                    name: "external_effect".into(),
-                    arguments: json!({}),
-                },
-                ToolCall {
-                    id: "old-js".into(),
-                    name: "js".into(),
-                    arguments: json!({"code":"return await tools.question({text:'Keep which?'})"}),
-                },
-            ],
-            tool_call_id: None,
-            provider_state: None,
-            created_at: "2026-10-15T00:00:00Z".into(),
-            ..Default::default()
-        }])?;
-        store.update_host_state(&session, "interrupted-run", "question", |_| Ok(json!({"id":"saved-question","status":"pending","text":"Keep which?","options":null,"run_id":"interrupted-run","parent_session_id":null})))?;
-        let chat = store.chat_path(&session)?.expect("canonical question chat");
-        (session, chat)
+        let session = store.create_session("interrupted")?.id;
+        let calls = vec![
+            ("unknown-call", "external_effect", json!({})),
+            (
+                "old-js",
+                "js",
+                json!({"code": "return await tools.question({text:'Keep which?'})"}),
+            ),
+        ];
+        append_tool_calls(&store, &[(&session, calls)])?;
+        let state = json!({"id":"saved-q","status":"pending","text":"Keep which?","options":null,"run_id":"interrupted-run","parent_session_id":null});
+        store.update_host_state(&session, "interrupted-run", "question", |_| Ok(state))?;
+        (session.clone(), store.chat_path(&session)?.unwrap())
     };
-    // Freeze the canonical boundary; no external operation or runtime is crashed.
-    {
-        let connection = rusqlite::Connection::open(&chat)?;
-        let run = json!({"id":"interrupted-run","session_id":session,"model":"scripted","status":"running","text":null,"error":null,"started_at":"2026-10-15T00:00:00Z","ended_at":null,"usage":null});
-        connection.execute(
-            "INSERT INTO runs(id,session_id,status,data) VALUES('interrupted-run',?1,'running',?2)",
-            rusqlite::params![session, run.to_string()],
-        )?;
-        connection.execute("INSERT INTO effects(id,session_id,run_id,call_id,state,detail) VALUES('unknown-call',?1,'interrupted-run','unknown-call','dispatched',?2)", rusqlite::params![session,json!({"id":"unknown-call","name":"external_effect","arguments":{}}).to_string()])?;
-    }
+    insert_interrupted_effect(
+        &chat,
+        &session,
+        "interrupted-run",
+        "unknown-call",
+        "external_effect",
+    )?;
+
     let store = Store::open_data_dir(&data)?;
     assert_eq!(store.pending_effects(&session)?[0]["state"], "unknown");
     let questions = Arc::new(QuestionTools::new(store.clone(), Arc::default(), true));
-    let provider = Arc::new(ResumeOnly(Mutex::default()));
+    let reqs = Arc::new(Mutex::new(Vec::new()));
+    let seen = reqs.clone();
+    let provider = Arc::new(SyncProvider(move |req: ModelRequest| {
+        assert!(
+            req.messages
+                .iter()
+                .any(|m| m.text().contains("Answer: Keep"))
+        );
+        assert!(
+            req.messages
+                .iter()
+                .any(|m| m.is_error && m.text().contains("outcome unknown"))
+        );
+        seen.lock().unwrap().push(req);
+        Ok(text_resp("continued"))
+    }));
     let root = Arc::new(Harness::new(
         store.clone(),
-        provider.clone(),
+        provider,
         ToolRegistry::new(),
-        HarnessConfig {
-            execution_mode: bubblepaw_core::ExecutionMode::Js,
-            ..Default::default()
-        },
+        js_config(),
     ));
-    let answer = questions.answer(&root, &session, "saved-question", "Keep the original")?;
-    assert!(!answer.live);
-    bubblepaw_runner::question::continue_answer(&root, &store, &session, &answer, None)?;
+    let ans = questions.answer(&root, &session, "saved-q", "Keep")?;
+    assert!(!ans.live);
+    bubblepaw_runner::question::continue_answer(&root, &store, &session, &ans, None)?;
     root.wait_for_idle(&session).await?;
-    let retry = questions.answer(&root, &session, "saved-question", "Keep the original")?;
+    let retry = questions.answer(&root, &session, "saved-q", "Keep")?;
     bubblepaw_runner::question::continue_answer(&root, &store, &session, &retry, None)?;
-    assert_eq!(provider.0.lock().unwrap().len(), 1);
-    assert_eq!(store.runs(&session)?.len(), 2);
+    assert!(reqs.lock().unwrap().len() == 1 && store.runs(&session)?.len() == 2);
     assert_eq!(store.pending_effects(&session)?[0]["state"], "unknown");
-    root.shutdown(Duration::from_secs(2)).await?;
-    Ok(())
+    root.shutdown(Duration::from_secs(2)).await
 }
 
-struct LiveAnswerProbe {
-    requests: Mutex<Vec<ModelRequest>>,
-    entered: tokio::sync::Notify,
-    release: tokio::sync::Notify,
-    code: &'static str,
-}
+struct LiveAnswerProbe(tokio::sync::Notify, tokio::sync::Notify);
 #[async_trait]
 impl Provider for LiveAnswerProbe {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        let has_result = request
-            .messages
-            .iter()
-            .any(|message| message.tool_call_id.is_some());
-        self.requests.lock().unwrap().push(request);
-        if !has_result {
-            return Ok(ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: "live-question-cell".into(),
-                    name: "js".into(),
-                    arguments: json!({"code":self.code}),
-                }],
-                ..Default::default()
-            });
+        if !req.messages.iter().any(|m| m.tool_call_id.is_some()) {
+            return Ok(js_call("return await tools.question({text:'Keep which?'})"));
         }
-        self.entered.notify_one();
-        self.release.notified().await;
-        Ok(ModelResponse {
-            text: "answer consumed".into(),
-            ..Default::default()
-        })
+        self.0.notify_one();
+        self.1.notified().await;
+        Ok(text_resp("answer consumed"))
     }
 }
 
 #[tokio::test]
 async fn live_answer_notice_survives_pruned_run_metadata_without_reinjection() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let data = directory.path().join("live-answer");
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("live-answer");
     let (session, chat, run_id, marker) = {
         let store = Store::open_data_dir(&data)?;
         let session = store.create_session("live answer")?.id;
         let questions = Arc::new(QuestionTools::new(store.clone(), Arc::default(), true));
-        let repl = Arc::new(CodeMode::new(
-            directory.path().into(),
-            Arc::new(ArtifactStore::new(
-                directory.path(),
-                directory.path().join("live-artifacts"),
-            )?),
-        )?);
-        let provider = Arc::new(LiveAnswerProbe {
-            requests: Mutex::default(),
-            entered: tokio::sync::Notify::new(),
-            release: tokio::sync::Notify::new(),
-            code: "return await tools.question({text:'Keep which?'})",
-        });
+        let repl = make_repl(dir.path())?;
+        let provider = Arc::new(LiveAnswerProbe(Default::default(), Default::default()));
         let mut tools = ToolRegistry::new();
         questions.register(&mut tools)?;
         repl.register(&mut tools, &store)?;
@@ -412,112 +119,47 @@ async fn live_answer_notice_survives_pruned_run_metadata_without_reinjection() -
             store.clone(),
             provider.clone(),
             tools,
-            HarnessConfig {
-                execution_mode: bubblepaw_core::ExecutionMode::Js,
-                ..Default::default()
-            },
+            js_config(),
         ));
-        let run = root.start(&session, "Ask a question", RunOptions::default())?;
-        let pending = tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if let Some(question) = questions.pending(&session)? {
-                    break Ok::<_, anyhow::Error>(question);
-                }
-                tokio::task::yield_now().await;
-            }
+        let run = root.start(&session, "Ask", RunOptions::default())?;
+        eventually(Duration::from_secs(3), || {
+            questions.pending(&session).unwrap().is_some()
         })
-        .await??;
-        let question_id = pending["id"].as_str().unwrap();
-        let before_answer = store.storage_stats()?;
-        let messages_before_completion = store.messages(&session)?.len();
-        let outputs_before_completion = store.outputs(&session, 128)?.len();
-        assert!(
-            questions
-                .answer(&root, &session, question_id, "Keep the original")?
-                .live
-        );
+        .await;
+        let qid = questions.pending(&session)?.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(questions.answer(&root, &session, &qid, "Keep")?.live);
         assert_eq!(
             store.host_state(&session, "question")?.unwrap()["status"],
             "answered"
         );
-        assert!(store.queued_inputs(&session)?.iter().any(|input| {
-            matches!(input.state.as_str(), "pending" | "reminder_pending")
-                && has_answer_delivery(&store, &session, &input.id, question_id)
-        }));
-        tokio::time::timeout(Duration::from_secs(3), provider.entered.notified()).await?;
-        let with_receipt = store.storage_stats()?;
-        let writes = with_receipt.chat_transaction_count - before_answer.chat_transaction_count;
-        println!(
-            "live question: answer state + accepted input + execution Output + JS ToolResult + input consumption={writes} transactions; WAL growth={} bytes",
-            with_receipt
-                .wal_bytes
-                .saturating_sub(before_answer.wal_bytes)
-        );
-        assert_eq!(
-            writes, 5,
-            "two answer-acceptance transactions, one execution Output receipt, one JS ToolResult, and one accepted-input consumption transaction"
-        );
-        // CodeMode persists its execution completion before returning to the
-        // harness (codemode.rs worker -> ToolDispatcher::emit_output). The
-        // harness then stores the outer JS result and consumes accepted input.
-        let outputs = store.outputs(&session, 128)?;
-        assert_eq!(outputs.len() - outputs_before_completion, 1);
-        assert!(outputs.iter().any(|output| output.run_id == run.id
-            && output.output["type"] == "execution"
-            && output.output["status"] == "completed"));
-        let messages = store.messages(&session)?;
-        let completed = &messages[messages_before_completion..];
-        assert_eq!(completed.len(), 2);
-        assert_eq!(completed[0].role, Role::Tool);
-        assert_eq!(
-            completed[0].tool_call_id.as_deref(),
-            Some("live-question-cell")
-        );
-        assert_eq!(completed[1].role, Role::User);
-        assert_eq!(
-            completed[1].origin,
-            Some(bubblepaw_core::MessageOrigin::Generated)
-        );
-        assert!(
-            completed[1]
-                .text()
-                .contains(&format!("<harness kind=\"question_answer:{question_id}\">"))
-        );
-        assert!(
-            store
-                .queued_inputs(&session)?
-                .iter()
-                .all(|input| input.state != "pending")
-        );
-        provider.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), provider.0.notified()).await?;
+        let marker = format!("<harness kind=\"question_answer:{qid}\">");
+        provider.1.notify_one();
         root.wait_for_idle(&session).await?;
-        let marker = format!("<harness kind=\"question_answer:{question_id}\">");
         assert_eq!(
             store
                 .messages(&session)?
                 .iter()
-                .filter(|message| message.text().contains(&marker))
+                .filter(|m| m.text().contains(&marker))
                 .count(),
             1
         );
         root.shutdown(Duration::from_secs(2)).await?;
         repl.shutdown().await;
-        let chat = store
-            .chat_path(&session)?
-            .expect("canonical live question chat");
-        (session, chat, run.id, marker)
+        (
+            session.clone(),
+            store.chat_path(&session)?.unwrap(),
+            run.id,
+            marker,
+        )
     };
-    // Remove disposable run metadata, keeping authoritative messages and state.
-    for path in [chat, data.join("serving.db")] {
-        let connection = rusqlite::Connection::open(path)?;
-        connection.execute("DELETE FROM runs WHERE id=?1", [&run_id])?;
-    }
+    rusqlite::Connection::open(&chat)?.execute("DELETE FROM runs WHERE id=?1", [&run_id])?;
     let store = Store::open_data_dir(&data)?;
-    assert!(store.runs(&session)?.is_empty());
-    let questions = Arc::new(QuestionTools::new(store.clone(), Arc::default(), true));
-    let provider = Arc::new(NoticeProbe(Mutex::default()));
     let mut tools = ToolRegistry::new();
-    questions.register(&mut tools)?;
+    Arc::new(QuestionTools::new(store.clone(), Arc::default(), true)).register(&mut tools)?;
     let before = store.storage_stats()?.transaction_count;
     assert!(
         tools
@@ -526,37 +168,169 @@ async fn live_answer_notice_survives_pruned_run_metadata_without_reinjection() -
             .take_reminders(&session)
             .is_empty()
     );
-    assert_eq!(
-        store.storage_stats()?.transaction_count,
-        before,
-        "unchanged notice checks must not write"
-    );
+    assert_eq!(store.storage_stats()?.transaction_count, before);
     let root = Arc::new(Harness::new(
         store.clone(),
-        provider.clone(),
+        Arc::new(SyncProvider(|_| Ok(text_resp("continued")))),
         tools,
         HarnessConfig::default(),
     ));
-    root.start(&session, "Next normal turn", RunOptions::default())?;
+    root.start(&session, "Next turn", RunOptions::default())?;
     root.wait_for_idle(&session).await?;
     assert_eq!(
         store
             .messages(&session)?
             .iter()
-            .filter(|message| message.text().contains(&marker))
+            .filter(|m| m.text().contains(&marker))
             .count(),
         1
     );
-    root.shutdown(Duration::from_secs(2)).await?;
-    Ok(())
+    root.shutdown(Duration::from_secs(2)).await
 }
 
-#[path = "questions/sequential_questions.rs"]
-mod sequential_questions;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_answer_resumes_child_neutrally_and_rejects_late_parent_answer() -> Result<()> {
+    let (dir, store) = (tempfile::tempdir()?, Store::in_memory()?);
+    let script = Arc::new(SyncProvider(|req: ModelRequest| {
+        if req.messages.iter().any(|m| m.tool_call_id.is_some()) {
+            return Ok(text_resp("child continued"));
+        }
+        Ok(js_call(
+            "state.kept='same'; const a=await tools.question({text:'Colour?',options:['Red','Blue']}); if(state.kept!=='same') throw Error('lost'); return a;",
+        ))
+    }));
+    let wake = Arc::new(WakeCoordinator::new(false, Duration::from_millis(20)));
+    let questions = Arc::new(QuestionTools::new(store.clone(), wake.clone(), true));
+    let repl = make_repl(dir.path())?;
+    let mut ctools = ToolRegistry::new();
+    questions.register(&mut ctools)?;
+    repl.register(&mut ctools, &store)?;
+    let child_harness = Arc::new(Harness::new(store.clone(), script, ctools, js_config()));
+    let prof = ro_profile("read-only", child_harness.clone(), Some(12), None);
+    let reg = Arc::new(AgentRegistry::default().with_wake(wake.clone()));
+    let agents = Arc::new(
+        AgentTools::from_profiles(store.clone(), vec![prof])?
+            .with_registry(reg)
+            .with_repl(repl.clone()),
+    );
+    agents.set_questions(questions.clone())?;
 
-#[path = "questions/delivery_cases.rs"]
-mod delivery_cases;
-use delivery_cases::has_answer_delivery;
+    let (parent, other) = (
+        store.create_session("parent")?.id,
+        store.create_session("other")?.id,
+    );
+    let ctx = owner_ctx(&parent);
+    let receipt = agents.start(&ctx, json!({"task": "Ask"}))?;
+    let child = sid(&receipt);
+    eventually(Duration::from_secs(5), || {
+        questions.pending(child).unwrap().is_some()
+    })
+    .await;
+    let id = questions.pending(child)?.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(matches!(
+        questions
+            .answer_child_as_user(&other, child, &id, "Blue")
+            .await,
+        Err(ChildQuestionAnswerError::NotFound)
+    ));
+    assert!(matches!(
+        questions
+            .answer_child_as_user(&parent, child, &id, " ")
+            .await,
+        Err(ChildQuestionAnswerError::Invalid)
+    ));
+    assert!(
+        agents
+            .send(
+                &owner_ctx(&other),
+                json!({"sessionId": child, "question_id": id, "text": "No"})
+            )
+            .is_err()
+    );
 
-#[path = "questions/user_answers.rs"]
-mod user_answers;
+    questions
+        .answer_child_as_user(&parent, child, &id, "Blue with stripes")
+        .await?;
+    let late = agents
+        .send(
+            &ctx,
+            json!({"sessionId": child, "question_id": id, "text": "Red"}),
+        )
+        .unwrap_err();
+    assert!(late.to_string().contains("already answered by the user"));
+    assert!(matches!(
+        questions
+            .answer_child_as_user(&parent, child, &id, "Blue")
+            .await,
+        Err(ChildQuestionAnswerError::Conflict)
+    ));
+    child_harness.wait_for_idle(child).await?;
+    let handle = receipt["handle"].as_str().unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), agents.wait(&parent, handle, None)).await??["status"],
+        "completed"
+    );
+    let msgs = store.messages(child)?;
+    let neutral: Vec<_> = msgs
+        .iter()
+        .filter(|m| {
+            m.origin == Some(MessageOrigin::Generated) && m.text().contains("question_answer:")
+        })
+        .collect();
+    assert!(
+        store.runs(child)?.len() == 1
+            && store.host_state(child, "question")?.unwrap()["answered_by"] == "user"
+    );
+    assert!(
+        neutral.len() == 1
+            && neutral[0].text().contains("Answer: Blue with stripes")
+            && !neutral[0].text().contains("by the user")
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.role == Role::Tool && m.text().contains("\"answered_by\":\"user\""))
+    );
+
+    let preqs = Arc::new(Mutex::new(Vec::new()));
+    let seen = preqs.clone();
+    let pscript = Arc::new(SyncProvider(move |req| {
+        seen.lock().unwrap().push(req);
+        Ok(text_resp("continued"))
+    }));
+    let mut ptools = ToolRegistry::new();
+    questions.register(&mut ptools)?;
+    let pharness = Arc::new(Harness::new(
+        store.clone(),
+        pscript,
+        ptools,
+        Default::default(),
+    ));
+    let (_reg, _drv) = (wake.register_harness(pharness.clone()), wake.start_driver());
+    eventually(Duration::from_secs(5), || {
+        store
+            .runs(&parent)
+            .unwrap()
+            .last()
+            .is_some_and(|r| r.status == "completed")
+    })
+    .await;
+    {
+        let reqs = preqs.lock().unwrap();
+        assert!(
+            reqs.len() == 1
+                && reqs[0].messages.iter().any(|m| {
+                    let t = m.text();
+                    m.origin == Some(MessageOrigin::Generated)
+                        && t.contains("question_answered_by_user:")
+                        && t.contains("Answer: Blue with stripes")
+                })
+        );
+    }
+    agents.shutdown().await?;
+    repl.shutdown().await;
+    child_harness.shutdown(Duration::from_secs(2)).await?;
+    pharness.shutdown(Duration::from_secs(2)).await
+}

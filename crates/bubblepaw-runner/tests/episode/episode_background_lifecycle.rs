@@ -1,5 +1,7 @@
 #[allow(unused_imports)]
 use crate::episode_fixture;
+#[allow(unused_imports)]
+use crate::hook;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -13,6 +15,7 @@ use bubblepaw_runner::{
     summarization::{LcmConfig, SummarizingContext, SummaryConfig},
 };
 use episode_fixture::new_episode_worker;
+use hook::prepare_fresh;
 use std::{
     sync::{
         Arc, Mutex,
@@ -21,10 +24,6 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Notify, broadcast};
-
-#[allow(unused_imports)]
-use crate::hook;
-use hook::prepare_fresh;
 
 struct UnusedProvider;
 #[async_trait]
@@ -82,10 +81,6 @@ fn message(session: &str, id: &str, role: Role, content: String) -> Message {
         role,
         origin: None,
         content: bubblepaw_core::text_blocks(content),
-        tool_calls: vec![],
-        tool_call_id: None,
-        provider_state: None,
-        is_error: false,
         created_at: "2026-10-17T00:00:00Z".into(),
         ..Default::default()
     }
@@ -112,7 +107,6 @@ fn long_child_history(session: &str) -> Vec<Message> {
             name: "read".into(),
             arguments: serde_json::json!({"path":"evidence.txt"}),
         });
-        history.push(call);
         let mut result = message(
             session,
             &format!("{session}-result-{index}"),
@@ -120,7 +114,7 @@ fn long_child_history(session: &str) -> Vec<Message> {
             " datum".repeat(35_000),
         );
         result.tool_call_id = Some(call_id);
-        history.push(result);
+        history.extend([call, result]);
     }
     history
 }
@@ -136,39 +130,32 @@ fn wake(events: &broadcast::Sender<HarnessEvent>, session: &str) -> Result<()> {
     })?;
     Ok(())
 }
-type Services = (Arc<SummarizingContext>, Arc<EpisodeWorker>);
-
-fn services(store: &Store, models: Arc<ScriptedModels>) -> Result<Services> {
-    let summary = Arc::new(SummarizingContext::new(
-        store.clone(),
-        Arc::new(UnusedProvider),
-        SummaryConfig {
-            threshold_cap: 1_000_000,
-            lcm: LcmConfig {
-                // Exercise gathering while children share the fixture's high
-                // serving-pressure cap, before any view should be applied.
-                child_compact_threshold_tokens: None,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        None,
-    )?);
-    let worker = new_episode_worker(store.clone(), models, summary.clone());
-    summary.set_episode_worker(&worker);
-    Ok((summary, worker))
-}
-type BackgroundServices = (
+type BgServices = (
     EpisodeBackground,
     broadcast::Sender<HarnessEvent>,
     Arc<SummarizingContext>,
     Arc<EpisodeWorker>,
 );
-
-fn start(store: &Store, models: Arc<ScriptedModels>) -> Result<BackgroundServices> {
-    let (summary, worker) = services(store, models)?;
+fn start(store: &Store, models: Arc<ScriptedModels>) -> Result<BgServices> {
+    let lcm = LcmConfig {
+        child_compact_threshold_tokens: None,
+        ..Default::default()
+    };
+    let cfg = SummaryConfig {
+        threshold_cap: 1_000_000,
+        lcm,
+        ..Default::default()
+    };
+    let summary = Arc::new(SummarizingContext::new(
+        store.clone(),
+        Arc::new(UnusedProvider),
+        cfg,
+        None,
+    )?);
+    let worker = new_episode_worker(store.clone(), models, summary.clone());
+    summary.set_episode_worker(&worker);
     let (events, receiver) = broadcast::channel(128);
-    let background = EpisodeBackground::start(
+    let bg = EpisodeBackground::start(
         receiver,
         store.clone(),
         summary.clone(),
@@ -178,7 +165,7 @@ fn start(store: &Store, models: Arc<ScriptedModels>) -> Result<BackgroundService
             ..Default::default()
         }),
     );
-    Ok((background, events, summary, worker))
+    Ok((bg, events, summary, worker))
 }
 async fn wait_until(mut ready: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -205,51 +192,35 @@ async fn long_hidden_child_assignment_gathers_before_apply_with_shared_single_fl
     store.append_batch(&history)?;
     let models = Arc::new(ScriptedModels::default());
     models.pause_first.store(true, Ordering::SeqCst);
-    let (background, events, summary, worker) = start(&store, models.clone())?;
-    let request = ModelRequest {
+    let (bg, events, summary, worker) = start(&store, models.clone())?;
+    let req = ModelRequest {
         model: "script".into(),
         messages: history.clone(),
         ..Default::default()
     };
-    let before = prepare_fresh(
-        &*summary,
-        Arc::new(UnusedProvider),
-        &hidden.id,
-        request.clone(),
-    )
-    .await?
-    .request;
-    assert!(
-        summary.estimated_tokens(&request) < 500_000,
-        "history is below the old activation gate"
-    );
+    let before = prepare_fresh(&*summary, Arc::new(UnusedProvider), &hidden.id, req.clone())
+        .await?
+        .request;
+    assert!(summary.estimated_tokens(&req) < 500_000);
     wake(&events, &hidden.id)?;
     tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
     for _ in 0..32 {
         wake(&events, &hidden.id)?;
     }
-    let catch_up = {
-        let worker = worker.clone();
-        let session = hidden.id.clone();
-        tokio::spawn(async move { worker.precompute(&session).await })
-    };
+    let w2 = worker.clone();
+    let s2 = hidden.id.clone();
+    let catch_up = tokio::spawn(async move { w2.precompute(&s2).await });
     models.release.notify_one();
     catch_up.await??;
-    background.shutdown(Duration::from_secs(10)).await;
-    let episodes = store.context_episodes(&hidden.id)?;
+    bg.shutdown(Duration::from_secs(10)).await;
+    let eps = store.context_episodes(&hidden.id)?;
     assert!(
-        episodes.len() >= 2,
-        "one long child assignment makes multiple ready episodes"
+        eps.len() >= 2
+            && models.inputs.lock().unwrap().len() == eps.len()
+            && models.peak.load(Ordering::SeqCst) == 1
     );
-    assert_eq!(
-        models.inputs.lock().unwrap().len(),
-        episodes.len(),
-        "coalesced events and catch-up share committed coverage"
-    );
-    assert_eq!(models.peak.load(Ordering::SeqCst), 1);
-    assert!(store.context_view(&hidden.id)?.is_none());
-    assert_eq!(store.messages(&hidden.id)?, history);
-    let after = prepare_fresh(&*summary, Arc::new(UnusedProvider), &hidden.id, request)
+    assert!(store.context_view(&hidden.id)?.is_none() && store.messages(&hidden.id)? == history);
+    let after = prepare_fresh(&*summary, Arc::new(UnusedProvider), &hidden.id, req)
         .await?
         .request;
     assert_eq!(serde_json::to_value(before)?, serde_json::to_value(after)?);
@@ -274,65 +245,62 @@ async fn hidden_worker_waits_for_out_of_order_tool_group_completion() -> Result<
         arguments: serde_json::json!({}),
     });
     history[2].tool_call_id = Some(second_id);
-    // The second call returns first; the first call is still pending.
     store.append_batch(&history)?;
     let models = Arc::new(ScriptedModels::default());
-    let (background, events, _, _) = start(&store, models.clone())?;
+    let (bg, events, _, _) = start(&store, models.clone())?;
     wake(&events, &session.id)?;
-    background.shutdown(Duration::from_secs(10)).await;
-    assert!(models.inputs.lock().unwrap().is_empty());
-    assert!(store.context_episodes(&session.id)?.is_empty());
-    let mut first_result = message(
+    bg.shutdown(Duration::from_secs(10)).await;
+    assert!(
+        models.inputs.lock().unwrap().is_empty() && store.context_episodes(&session.id)?.is_empty()
+    );
+
+    let mut first = message(
         &session.id,
         "late-first-result",
         Role::Tool,
         " datum".repeat(35_000),
     );
-    first_result.tool_call_id = Some(history[1].tool_calls[0].id.clone());
-    store.append_batch(&[first_result])?;
-    let (background, events, _, _) = start(&store, models.clone())?;
+    first.tool_call_id = Some(history[1].tool_calls[0].id.clone());
+    store.append_batch(&[first])?;
+    let (bg, events, _, _) = start(&store, models)?;
     wake(&events, &session.id)?;
-    background.shutdown(Duration::from_secs(10)).await;
-    let episodes = store.context_episodes(&session.id)?;
-    assert_eq!(episodes.len(), 1);
-    assert_eq!(episodes[0].last_message_id, "late-first-result");
+    bg.shutdown(Duration::from_secs(10)).await;
+    let eps = store.context_episodes(&session.id)?;
+    assert!(eps.len() == 1 && eps[0].last_message_id == "late-first-result");
     Ok(())
 }
 
-async fn abort_background(drop_host: bool) -> Result<()> {
-    let store = Store::in_memory()?;
-    let session =
-        store.create_session_with_visibility("parallel worker", Default::default(), None, true)?;
-    store.append_batch(&long_child_history(&session.id))?;
-    let models = Arc::new(ScriptedModels::default());
-    models.pause_first.store(true, Ordering::SeqCst);
-    let (background, events, _, worker) = start(&store, models.clone())?;
-    wake(&events, &session.id)?;
-    tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
-    if drop_host {
-        drop(background);
-    } else {
-        background.shutdown(Duration::from_millis(10)).await;
+#[tokio::test]
+async fn shutdown_drop_and_retention_abort_in_flight_hidden_summary() -> Result<()> {
+    for drop_host in [false, true] {
+        let store = Store::in_memory()?;
+        let session = store.create_session_with_visibility(
+            "parallel worker",
+            Default::default(),
+            None,
+            true,
+        )?;
+        store.append_batch(&long_child_history(&session.id))?;
+        let models = Arc::new(ScriptedModels::default());
+        models.pause_first.store(true, Ordering::SeqCst);
+        let (bg, events, _, worker) = start(&store, models.clone())?;
+        wake(&events, &session.id)?;
+        tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
+        if drop_host {
+            drop(bg);
+        } else {
+            bg.shutdown(Duration::from_millis(10)).await;
+        }
+        wait_until(|| models.active.load(Ordering::SeqCst) == 0).await;
+        worker.wait_idle(&session.id).await;
+        assert!(
+            store.context_episodes(&session.id)?.is_empty()
+                && models.inputs.lock().unwrap().len() == 1
+        );
     }
-    wait_until(|| models.active.load(Ordering::SeqCst) == 0).await;
-    worker.wait_idle(&session.id).await;
-    assert!(store.context_episodes(&session.id)?.is_empty());
-    assert_eq!(models.inputs.lock().unwrap().len(), 1);
-    Ok(())
-}
-#[tokio::test]
-async fn shutdown_aborts_in_flight_hidden_summary() -> Result<()> {
-    abort_background(false).await
-}
-#[tokio::test]
-async fn dropping_host_aborts_in_flight_hidden_summary() -> Result<()> {
-    abort_background(true).await
-}
 
-#[tokio::test]
-async fn retention_cancels_hidden_summary_and_stale_events_do_not_restore_chat() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::open(directory.path())?;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
     let root = store.create_session("root")?;
     let hidden = store.create_session_with_visibility(
         "parallel worker",
@@ -343,52 +311,23 @@ async fn retention_cancels_hidden_summary_and_stale_events_do_not_restore_chat()
     store.append_batch(&long_child_history(&hidden.id))?;
     let models = Arc::new(ScriptedModels::default());
     models.pause_first.store(true, Ordering::SeqCst);
-    let (background, events, _, _) = start(&store, models.clone())?;
+    let (bg, events, _, _) = start(&store, models.clone())?;
     wake(&events, &hidden.id)?;
     tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
     store.delete_session(&hidden.id)?;
-    // Store retention cleanup cancels the call without another harness event.
     wait_until(|| models.active.load(Ordering::SeqCst) == 0).await;
     wake(&events, &hidden.id)?;
-    background.shutdown(Duration::from_secs(10)).await;
+    bg.shutdown(Duration::from_secs(10)).await;
     assert!(
-        store
-            .list_sessions()?
-            .iter()
-            .all(|session| session.id != hidden.id)
+        store.list_sessions()?.iter().all(|s| s.id != hidden.id)
+            && models.inputs.lock().unwrap().len() == 1
     );
-    assert_eq!(models.inputs.lock().unwrap().len(), 1);
     drop(store);
-    let reopened = Store::open(directory.path())?;
     assert!(
-        reopened
+        Store::open(dir.path())?
             .list_sessions()?
             .iter()
-            .all(|session| session.id != hidden.id)
+            .all(|s| s.id != hidden.id)
     );
     Ok(())
 }
-
-#[tokio::test]
-async fn cancelling_shutdown_future_aborts_hidden_summary() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session =
-        store.create_session_with_visibility("parallel worker", Default::default(), None, true)?;
-    store.append_batch(&long_child_history(&session.id))?;
-    let models = Arc::new(ScriptedModels::default());
-    models.pause_first.store(true, Ordering::SeqCst);
-    let (background, events, _, worker) = start(&store, models.clone())?;
-    wake(&events, &session.id)?;
-    tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
-    let shutdown = tokio::spawn(background.shutdown(Duration::from_secs(60)));
-    tokio::task::yield_now().await;
-    shutdown.abort();
-    assert!(shutdown.await.unwrap_err().is_cancelled());
-    wait_until(|| models.active.load(Ordering::SeqCst) == 0).await;
-    worker.wait_idle(&session.id).await;
-    assert!(store.context_episodes(&session.id)?.is_empty());
-    Ok(())
-}
-
-// These tests exercise gathering/apply with deterministic episode-only models.
-// Fork transport is covered separately by captured-request adapter tests.

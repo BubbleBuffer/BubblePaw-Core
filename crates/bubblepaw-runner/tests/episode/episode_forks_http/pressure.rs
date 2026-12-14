@@ -286,3 +286,124 @@ async fn unsupported_fork_warns_once_per_session_not_per_wake() -> Result<()> {
     );
     Ok(())
 }
+
+struct PhysicalWindow {
+    inner: Arc<dyn Provider>,
+    window: usize,
+}
+#[async_trait]
+impl bubblepaw_core::Branch for PhysicalWindow {
+    fn view(
+        &self,
+        request: &ModelRequest,
+        count: &dyn Fn(&Value) -> usize,
+    ) -> bubblepaw_core::BranchView {
+        bubblepaw_core::BranchView::of(self.inner.as_ref(), request, count)
+    }
+    async fn generate_branch(
+        &self,
+        request: ModelRequest,
+        cancellation: CancellationToken,
+    ) -> Result<ModelResponse> {
+        self.inner
+            .branch(&request.model)
+            .expect("fork support")
+            .generate_branch(request, cancellation)
+            .await
+    }
+}
+#[async_trait]
+impl Provider for PhysicalWindow {
+    fn branch(&self, model: &str) -> Option<&dyn bubblepaw_core::Branch> {
+        self.inner
+            .branch(model)
+            .map(|_| self as &dyn bubblepaw_core::Branch)
+    }
+    fn estimate_input_tokens(
+        &self,
+        req: &ModelRequest,
+        count: &dyn Fn(&Value) -> usize,
+    ) -> Result<Option<usize>> {
+        self.inner.estimate_input_tokens(req, count)
+    }
+    fn capabilities(&self, model: &str) -> bubblepaw_core::Capabilities {
+        let mut caps = self.inner.capabilities(model);
+        caps.context_window = Some(self.window);
+        caps
+    }
+    async fn generate(
+        &self,
+        _: ModelRequest,
+        _: StreamCallback,
+        _: CancellationToken,
+    ) -> Result<ModelResponse> {
+        panic!("captured provider only admits isolated fork dispatch")
+    }
+}
+
+#[tokio::test]
+async fn configured_output_reservation_bounds_fork_when_no_request_limit_exists() -> Result<()> {
+    let f = fixture(vec![]).await?;
+    let mut original = request();
+    original.max_output_tokens = None;
+    let mut captured = fork(f.registry.clone(), original);
+    captured.output_reserve_tokens = 200_000;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("trace.jsonl");
+    let trace = JsonlTrace::open(TraceConfig {
+        path: path.clone(),
+        ..Default::default()
+    })?;
+    let mut summary_input = input();
+    summary_input.cap = 400;
+    models(f.registry.clone(), Some(trace.clone()))?
+        .summarize_fork(summary_input, captured)
+        .await
+        .unwrap_err();
+    trace.flush(Duration::from_secs(2))?;
+    let events = std::fs::read_to_string(path)?;
+    assert!(events.contains("episode_fork_unavailable") && events.contains("context_window_limit"));
+    assert!(f.wire.requests.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn actual_window_or_byte_limit_has_categorical_failure_without_episode_substitution()
+-> Result<()> {
+    for (window, physical_window, bytes, reason) in [
+        (Some(10), None, 2 * 1024 * 1024, "context_window_limit"),
+        (
+            Some(200_000),
+            Some(10),
+            2 * 1024 * 1024,
+            "context_window_limit",
+        ),
+        (Some(200_000), None, 100, "request_byte_limit"),
+    ] {
+        let f = fixture(vec![]).await?;
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("trace.jsonl");
+        let trace = JsonlTrace::open(TraceConfig {
+            path: path.clone(),
+            ..Default::default()
+        })?;
+        let mut captured = fork(f.registry.clone(), request());
+        captured.context_window = window;
+        captured.max_request_bytes = bytes;
+        if let Some(window) = physical_window {
+            captured.provider = Arc::new(PhysicalWindow {
+                inner: f.registry.clone(),
+                window,
+            });
+        }
+        models(f.registry.clone(), Some(trace.clone()))?
+            .summarize_fork(input(), captured)
+            .await
+            .unwrap_err();
+        trace.flush(Duration::from_secs(2))?;
+        let events = std::fs::read_to_string(path)?;
+        assert!(events.contains("episode_fork_unavailable") && events.contains(reason));
+        assert!(f.wire.requests.lock().unwrap().is_empty());
+    }
+    Ok(())
+}

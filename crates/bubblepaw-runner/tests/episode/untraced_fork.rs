@@ -1,6 +1,4 @@
-//! Without a trace, a summary fork of the root chat still shares the host's
-//! prompt-cache ledger: its request continues the root turn's prefix, so the
-//! serving log classifies it as an append, not as a first request.
+//! Without a trace, a summary fork of the root chat still shares the host's prompt-cache ledger.
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -20,10 +18,8 @@ use std::{
     time::Duration,
 };
 
-/// Records every request; the chat gets a reply, the summary fork gets a memory.
 #[derive(Default)]
 struct Script(Mutex<Vec<ModelRequest>>);
-
 fn reply(text: &str) -> ModelResponse {
     ModelResponse {
         text: text.into(),
@@ -35,7 +31,6 @@ fn reply(text: &str) -> ModelResponse {
         ..Default::default()
     }
 }
-
 #[async_trait]
 impl bubblepaw_core::Branch for Script {
     fn view(
@@ -43,9 +38,13 @@ impl bubblepaw_core::Branch for Script {
         request: &ModelRequest,
         _: &dyn Fn(&Value) -> usize,
     ) -> bubblepaw_core::BranchView {
+        let srcs: Vec<_> = request
+            .messages
+            .iter()
+            .map(|m| json!({"source_id":m.id}))
+            .collect();
         bubblepaw_core::BranchView {
-            mapping: Ok(Some(json!({"sources":request.messages.iter()
-                .map(|message| json!({"source_id":message.id})).collect::<Vec<_>>()}))),
+            mapping: Ok(Some(json!({"sources":srcs}))),
             estimate: Ok(Some(10)),
         }
     }
@@ -60,7 +59,6 @@ impl bubblepaw_core::Branch for Script {
         ))
     }
 }
-
 #[async_trait]
 impl Provider for Script {
     fn branch(&self, _: &str) -> Option<&dyn bubblepaw_core::Branch> {
@@ -85,31 +83,23 @@ async fn untraced_summary_fork_appends_to_the_root_turn_in_the_serving_log() -> 
     let provider = Arc::new(Script::default());
     let registry = Arc::new(ProviderRegistry::new("script", provider.clone()));
     registry.set_usage_store(store.clone());
-    let harness = Harness::new(
-        store.clone(),
-        provider.clone(),
-        ToolRegistry::new(),
-        HarnessConfig {
-            model: "script/model".into(),
-            system_prompt: "Keep original instructions".into(),
-            ..Default::default()
-        },
-    );
-    let run = harness
+    let cfg = HarnessConfig {
+        model: "script/model".into(),
+        system_prompt: "Keep original instructions".into(),
+        ..Default::default()
+    };
+    let run = Harness::new(store.clone(), provider.clone(), ToolRegistry::new(), cfg)
         .prompt(&session, "Remember the fixture", RunOptions::default())
         .await?;
     assert_eq!(run.status, "completed", "{:?}", run.error);
 
     let root = provider.0.lock().unwrap()[0].clone();
-    assert!(!root.messages.is_empty(), "the root turn sent messages");
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles: ModelRoles::for_models("script/model".into()),
-            retry_base_delay: Duration::ZERO,
-        },
-        registry,
-        None,
-    )?;
+    assert!(!root.messages.is_empty());
+    let cfg = EpisodeModelConfig {
+        roles: ModelRoles::for_models("script/model".into()),
+        retry_base_delay: Duration::ZERO,
+    };
+    let models = HttpEpisodeModels::from_registry(cfg, registry, None)?;
     let fork = EpisodeFork {
         first_message_id: root.messages[0].id.clone(),
         last_message_id: root.messages.last().unwrap().id.clone(),
@@ -135,18 +125,19 @@ async fn untraced_summary_fork_appends_to_the_root_turn_in_the_serving_log() -> 
         .await?;
 
     let rows = store.model_requests(&session)?;
-    let root_row = rows
-        .iter()
-        .find(|row| row.lineage == "root")
-        .expect("the root turn writes a row");
-    assert_eq!(root_row.classification, "first");
-    let fork_row = rows
-        .iter()
-        .find(|row| row.lineage == "summary_fork")
-        .expect("the untraced fork writes a row");
     assert_eq!(
-        fork_row.classification, "append",
-        "the fork reuses the root prefix of the host's ledger"
+        rows.iter()
+            .find(|r| r.lineage == "root")
+            .unwrap()
+            .classification,
+        "first"
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.lineage == "summary_fork")
+            .unwrap()
+            .classification,
+        "append"
     );
     Ok(())
 }

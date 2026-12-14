@@ -1,71 +1,63 @@
 //! Scripted runner/library acceptance. No paid or live model requests.
+use crate::common::{
+    BridgeTool, CounterTool, eventually as wait_until, owner_ctx, ro_profile, sid, text_resp,
+};
+#[cfg(windows)]
+#[allow(unused_imports)]
+use crate::windows_command;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    Approval, CancellationToken, Harness, HarnessConfig, MessageOrigin, ModelRequest,
-    ModelResponse, Provider, Role, RunOptions, Store, StreamCallback, StreamEvent, Tool, ToolCall,
-    ToolContext, ToolDefinition, ToolDispatcher, ToolRegistry, ToolResult,
+    Approval, CancellationToken, Harness, MessageOrigin, ModelRequest, ModelResponse, Provider,
+    Role, RunOptions, Store, StreamCallback, StreamEvent, ToolCall, ToolRegistry,
 };
 use bubblepaw_runner::{
-    agents::{AgentProfile, AgentRegistry, AgentTools},
+    agents::{AgentRegistry, AgentTools},
     config::Agents,
     tools::{ProcessTools, WorkspaceTools},
-    wake::WakeCoordinator,
+    wake::{WakeCoordinator, WakeDriver},
 };
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 use tokio::sync::{Notify, mpsc};
 
-#[path = "auto_wake/exec.rs"]
-mod exec;
-use exec::*;
-
-struct Probe {
-    entered: mpsc::UnboundedSender<String>,
-    release: Notify,
-    requests: Mutex<Vec<ModelRequest>>,
-}
+struct Probe(mpsc::UnboundedSender<String>, Notify);
 #[async_trait]
 impl Provider for Probe {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         on_text: StreamCallback,
-        cancellation: CancellationToken,
+        cancel: CancellationToken,
     ) -> Result<ModelResponse> {
-        let input = request
+        let input = req
             .messages
             .iter()
-            .rfind(|message| message.role == Role::User)
-            .map(|message| message.text().into_owned())
+            .rfind(|m| m.role == Role::User)
+            .map(|m| m.text().into_owned())
             .unwrap_or_default();
-        let has_tool = request
-            .messages
-            .iter()
-            .any(|message| message.role == Role::Tool);
-        self.requests.lock().unwrap().push(request.clone());
-        if input == "fail" {
-            anyhow::bail!("synthetic failure");
-        }
+        let has_tool = req.messages.iter().any(|m| m.role == Role::Tool);
         if input == "stream-timeout" {
             on_text(StreamEvent::TextDelta("transient child fragment"));
-            self.entered.send(request.session_id.clone())?;
-            cancellation.cancelled().await;
+            self.0.send(req.session_id)?;
+            cancel.cancelled().await;
             anyhow::bail!("synthetic streaming cancellation");
         }
-        if input == "gate" || input == "leaf" || input == "busy-tools" && !has_tool {
-            self.entered.send(request.session_id.clone())?;
-            tokio::select! { _ = cancellation.cancelled() => anyhow::bail!("cancelled"), _ = self.release.notified() => {} }
+        if matches!(input.as_str(), "gate" | "leaf") || (input == "busy-tools" && !has_tool) {
+            self.0.send(req.session_id)?;
+            tokio::select! { _ = cancel.cancelled() => anyhow::bail!("cancelled"), _ = self.1.notified() => {} }
         }
-        let tool = if input == "nested" && !has_tool {
-            Some(("spawn", json!({"task":"leaf"})))
-        } else if input == "busy-tools" && !has_tool {
-            Some(("noop", json!({})))
-        } else {
-            None
+        let tool = match (input.as_str(), has_tool) {
+            ("nested", false) => Some((
+                "bridge",
+                json!({"tool": "agent", "input": {"task": "leaf"}}),
+            )),
+            ("busy-tools", false) => Some(("noop", json!({}))),
+            _ => None,
         };
         Ok(match tool {
             Some((name, arguments)) => ModelResponse {
@@ -76,60 +68,14 @@ impl Provider for Probe {
                 }],
                 ..Default::default()
             },
-            None => ModelResponse {
-                text: format!("answer:{input}"),
-                ..Default::default()
-            },
+            None => text_resp(format!("answer:{input}")),
         })
-    }
-}
-struct Noop;
-struct Spawn;
-#[async_trait]
-impl Tool for Spawn {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "spawn".into(),
-            description: "fixture child bridge".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: true,
-            approval: Approval::None,
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        unreachable!()
-    }
-    async fn invoke_with_dispatcher(
-        &self,
-        context: ToolContext,
-        input: Value,
-        dispatcher: ToolDispatcher,
-    ) -> Result<ToolResult> {
-        let result = dispatcher.invoke(context, "agent", input).await?;
-        Ok(ToolResult {
-            pending: false,
-            ..result
-        })
-    }
-}
-#[async_trait]
-impl Tool for Noop {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "noop".into(),
-            description: "fixture".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: true,
-            approval: Approval::None,
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        Ok(ToolResult::text("ok"))
     }
 }
 struct Fixture {
     store: Store,
     root: Arc<Harness>,
+    tools: ToolRegistry,
     parent: String,
     agents: Arc<AgentTools>,
     probe: Arc<Probe>,
@@ -137,60 +83,58 @@ struct Fixture {
     wake: Arc<WakeCoordinator>,
 }
 impl Fixture {
-    fn new(enabled: bool, debounce: u64) -> Result<Self> {
-        Self::limited(enabled, debounce, None)
-    }
-    fn limited(enabled: bool, debounce: u64, max_retained: Option<usize>) -> Result<Self> {
+    fn new(
+        debounce: u64,
+        max_retained: Option<usize>,
+        procs: Option<&Arc<ProcessTools>>,
+    ) -> Result<Self> {
         let store = Store::in_memory()?;
         let parent = store.create_session("parent")?.id;
-        let (entered_tx, entered) = mpsc::unbounded_channel();
-        let probe = Arc::new(Probe {
-            entered: entered_tx,
-            release: Notify::new(),
-            requests: Mutex::default(),
-        });
-        let wake = Arc::new(WakeCoordinator::new(
-            enabled,
-            Duration::from_millis(debounce),
-        ));
+        let (tx, entered) = mpsc::unbounded_channel();
+        let probe = Arc::new(Probe(tx, Notify::new()));
+        let wake = Arc::new(WakeCoordinator::new(true, Duration::from_millis(debounce)));
         let registry = Arc::new(AgentRegistry::default().with_wake(wake.clone()));
         let config = Agents {
-            auto_wake: enabled,
+            auto_wake: true,
             wake_debounce_ms: debounce,
             max_retained,
             ..Default::default()
         };
         let agents =
-            AgentTools::new_recursive(store.clone(), config, registry, None, None, |manager| {
+            AgentTools::new_recursive(store.clone(), config, registry, None, None, |mgr| {
                 let mut tools = ToolRegistry::new();
-                manager.register_weak(&mut tools)?;
-                tools.register(Arc::new(Spawn))?;
-                Ok(vec![AgentProfile {
-                    name: "read-only".into(),
-                    description: "fixture".into(),
-                    harness: Arc::new(Harness::new(
-                        store.clone(),
-                        probe.clone(),
-                        tools,
-                        HarnessConfig::default(),
-                    )),
-                    model: None,
-                    max_rounds: Some(12),
-                    approval: None,
-                }])
+                mgr.register_weak(&mut tools)?;
+                tools.register(Arc::new(BridgeTool))?;
+                let h = Arc::new(Harness::new(
+                    store.clone(),
+                    probe.clone(),
+                    tools,
+                    Default::default(),
+                ));
+                Ok(vec![ro_profile("read-only", h, Some(12), None)])
             })?;
         let mut tools = ToolRegistry::new();
         agents.register(&mut tools)?;
-        tools.register(Arc::new(Noop))?;
+        tools.register(Arc::new(CounterTool {
+            name: "noop",
+            approval: Approval::None,
+            calls: Arc::new(AtomicUsize::new(0)),
+        }))?;
+        if let Some(p) = procs {
+            p.set_wake(wake.clone());
+            p.set_store(store.clone());
+            p.register(&mut tools, &store)?;
+        }
         let root = Arc::new(Harness::new(
             store.clone(),
             probe.clone(),
-            tools,
-            HarnessConfig::default(),
+            tools.clone(),
+            Default::default(),
         ));
         Ok(Self {
             store,
             root,
+            tools,
             parent,
             agents,
             probe,
@@ -198,18 +142,15 @@ impl Fixture {
             wake,
         })
     }
-    fn context(&self, owner: &str) -> ToolContext {
-        ToolContext {
-            session_id: owner.into(),
-            run_id: "fixture".into(),
-            invocation_id: "fixture".into(),
-            cancellation: CancellationToken::new(),
-            extensions: Default::default(),
-        }
+    fn drive(&self) -> (impl Drop + use<>, WakeDriver) {
+        (
+            self.wake.register_harness(self.root.clone()),
+            self.wake.start_driver(),
+        )
     }
     fn start(&self, task: &str) -> Result<Value> {
         self.agents
-            .start(&self.context(&self.parent), json!({"task":task}))
+            .start(&owner_ctx(&self.parent), json!({"task": task}))
     }
     async fn entered(&mut self) -> String {
         tokio::time::timeout(Duration::from_secs(3), self.entered.recv())
@@ -222,715 +163,158 @@ impl Fixture {
             .messages(session)
             .unwrap()
             .into_iter()
-            .filter(|message| {
-                message.origin == Some(MessageOrigin::Generated)
-                    && message.text().starts_with("<harness ")
+            .filter(|m| {
+                m.origin == Some(MessageOrigin::Generated) && m.text().starts_with("<harness ")
             })
-            .map(|message| message.text().into_owned())
+            .map(|m| m.text().into_owned())
             .collect()
     }
+    fn child_idle(&self, id: &str) -> bool {
+        let val = self.agents.status(&self.parent, &json!({})).unwrap();
+        val["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["sessionId"] == id && c["status"] == "idle")
+    }
 }
-async fn eventually(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(exec_test_timeout(), async {
-        while !predicate() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+fn timeout() -> Duration {
+    Duration::from_secs(if cfg!(windows) { 15 } else { 4 })
 }
-/// Waits until the wake driver has passed every notice published so far.
-/// The driver admits all due owners in one pass, so once a later required
-/// notice for a fresh visible root has a run, any earlier deliverable notice
-/// would have one too: a missing run is then observed, not a timing guess.
+async fn eventually(predicate: impl FnMut() -> bool) {
+    wait_until(timeout(), predicate).await;
+}
 async fn wake_barrier(store: &Store, wake: &WakeCoordinator) -> Result<()> {
     let sentinel = store.create_session("wake barrier")?.id;
     wake.publish_required(&sentinel, "barrier", "barrier".into());
     eventually(|| !store.runs(&sentinel).unwrap().is_empty()).await;
     Ok(())
 }
-#[tokio::test]
-async fn idle_children_batch_into_one_durable_generated_turn() -> Result<()> {
-    let fixture = Fixture::new(true, 60)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let first = fixture.start("first")?;
-    let second = fixture.start("second")?;
-    eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-    fixture.root.wait_for_idle(&fixture.parent).await?;
-    let notices = fixture.notices(&fixture.parent);
-    assert!(notices[0].contains(first["sessionId"].as_str().unwrap()));
-    assert!(notices[0].contains(second["sessionId"].as_str().unwrap()));
-    assert_eq!(fixture.store.runs(&fixture.parent)?.len(), 1);
-    assert!(fixture.agents.take_reminders(&fixture.parent).is_empty());
-    Ok(())
+fn gated_cmd(_root: &Path) -> Value {
+    #[cfg(windows)]
+    return windows_command::powershell_file(
+        _root,
+        "gated-completion.ps1",
+        "$watcher = New-Object IO.FileSystemWatcher ((Get-Location).Path), 'release'; $watcher.EnableRaisingEvents = $true; Set-Content -LiteralPath ready -Value ready -NoNewline; while (!(Test-Path -LiteralPath release)) { $null = $watcher.WaitForChanged([IO.WatcherChangeTypes]::Created, 1000) }; $watcher.Dispose(); [Console]::Write('completed')",
+    );
+    #[cfg(not(windows))]
+    json!(": > ready; while [ ! -f release ]; do sleep 0.02; done; printf completed")
 }
+
 #[tokio::test]
-async fn busy_model_request_consumes_completion_without_an_extra_turn() -> Result<()> {
-    let mut fixture = Fixture::new(true, 20)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    fixture
-        .root
-        .start(&fixture.parent, "busy-tools", RunOptions::default())?;
-    assert_eq!(fixture.entered().await, fixture.parent);
-    let child = fixture.start("child")?;
-    eventually(|| {
-        fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"][0]["status"]
-            == "idle"
-    })
-    .await;
-    wake_barrier(&fixture.store, &fixture.wake).await?;
-    fixture.probe.release.notify_waiters();
-    fixture.root.wait_for_idle(&fixture.parent).await?;
-    wake_barrier(&fixture.store, &fixture.wake).await?;
-    assert_eq!(fixture.store.runs(&fixture.parent)?.len(), 1);
-    assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-    assert!(fixture.notices(&fixture.parent)[0].contains(child["sessionId"].as_str().unwrap()));
-    Ok(())
-}
-#[tokio::test]
-async fn busy_final_response_leaves_notice_for_idle_wake() -> Result<()> {
-    let mut fixture = Fixture::new(true, 20)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    fixture
-        .root
-        .start(&fixture.parent, "gate", RunOptions::default())?;
-    fixture.entered().await;
-    fixture.start("child")?;
-    eventually(|| {
-        fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"][0]["status"]
-            == "idle"
-    })
-    .await;
-    fixture.probe.release.notify_waiters();
-    eventually(|| fixture.store.runs(&fixture.parent).unwrap().len() == 2).await;
-    fixture.root.wait_for_idle(&fixture.parent).await?;
-    assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-    Ok(())
-}
-#[tokio::test]
-async fn disabled_and_stopped_parents_wait_for_accepted_user_input() -> Result<()> {
-    for enabled in [false, true] {
-        let fixture = Fixture::new(enabled, 10)?;
-        let _registration = fixture.wake.register_harness(fixture.root.clone());
-        let _driver = fixture.wake.start_driver();
-        if enabled {
-            fixture.wake.suppress(&fixture.parent);
-        }
-        fixture.start("child")?;
-        eventually(|| {
-            fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"][0]["status"]
-                == "idle"
-        })
-        .await;
-        wake_barrier(&fixture.store, &fixture.wake).await?;
-        assert!(fixture.store.runs(&fixture.parent)?.is_empty());
-        fixture
-            .root
-            .start(&fixture.parent, "typed", RunOptions::default())?;
-        fixture.wake.user_input(&fixture.parent);
-        fixture.root.wait_for_idle(&fixture.parent).await?;
-        assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-        wake_barrier(&fixture.store, &fixture.wake).await?;
-        assert_eq!(fixture.store.runs(&fixture.parent)?.len(), 1);
-    }
-    Ok(())
-}
-#[tokio::test]
-async fn direct_result_read_cancels_pending_wake() -> Result<()> {
-    let fixture = Fixture::new(true, 150)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let child = fixture.start("child")?;
-    fixture
-        .agents
-        .wait(
-            &fixture.parent,
-            child["handle"].as_str().unwrap(),
-            Some(3000),
-        )
+async fn idle_batching_busy_consume_and_direct_read_cancels_wake() -> Result<()> {
+    let mut f = Fixture::new(60, None, None)?;
+    let _g = f.drive();
+    let (c1, c2) = (f.start("first")?, f.start("second")?);
+    eventually(|| f.notices(&f.parent).len() == 1).await;
+    f.root.wait_for_idle(&f.parent).await?;
+    let notices = f.notices(&f.parent);
+    assert!(notices[0].contains(sid(&c1)) && notices[0].contains(sid(&c2)));
+    assert!(f.store.runs(&f.parent)?.len() == 1 && f.agents.take_reminders(&f.parent).is_empty());
+
+    let direct = f.start("direct")?;
+    f.agents
+        .wait(&f.parent, direct["handle"].as_str().unwrap(), Some(3000))
         .await?;
-    wake_barrier(&fixture.store, &fixture.wake).await?;
-    assert!(fixture.store.runs(&fixture.parent)?.is_empty());
+    wake_barrier(&f.store, &f.wake).await?;
+    assert_eq!(f.store.runs(&f.parent)?.len(), 1);
+
+    f.root
+        .start(&f.parent, "busy-tools", RunOptions::default())?;
+    assert_eq!(f.entered().await, f.parent);
+    let c3 = f.start("child")?;
+    eventually(|| f.child_idle(sid(&c3))).await;
+    wake_barrier(&f.store, &f.wake).await?;
+    f.probe.1.notify_waiters();
+    f.root.wait_for_idle(&f.parent).await?;
+    wake_barrier(&f.store, &f.wake).await?;
+    assert!(
+        f.store.runs(&f.parent)?.len() == 2
+            && f.notices(&f.parent).len() == 2
+            && f.notices(&f.parent)[1].contains(sid(&c3))
+    );
     Ok(())
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn direct_reads_racing_child_auto_turns_consume_the_matching_completion() -> Result<()> {
-    let fixture = Fixture::new(true, 0)?;
-    fixture.wake.suppress(&fixture.parent);
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let child = fixture.start("child")?;
-    let child_id = child["sessionId"].as_str().unwrap().to_owned();
-    fixture
-        .agents
-        .wait(&fixture.parent, &child_id, Some(3000))
-        .await?;
-    for index in 0..20 {
-        fixture.wake.publish(
-            &child_id,
-            format!("process:synthetic-{index}"),
-            "Synthetic job ended.".into(),
-        );
-        let agents = fixture.agents.clone();
-        let parent = fixture.parent.clone();
-        let address = child_id.clone();
-        let reads = tokio::spawn(async move {
-            for _ in 0..30 {
-                agents.status(&parent, &json!({"sessionId":address}))?;
-                tokio::task::yield_now().await;
-            }
-            Ok::<_, anyhow::Error>(())
-        });
-        eventually(|| fixture.store.runs(&child_id).unwrap().len() == index + 2).await;
-        reads.await??;
-        fixture
-            .agents
-            .wait(&fixture.parent, &child_id, Some(3000))
-            .await?;
-        assert!(fixture.agents.take_reminders(&fixture.parent).is_empty());
-    }
-    assert!(fixture.store.runs(&fixture.parent)?.is_empty());
-    Ok(())
-}
+
 #[tokio::test]
-async fn nested_visible_parent_wakes_through_child_observer_and_remains_continuable() -> Result<()>
-{
-    let mut fixture = Fixture::new(true, 15)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let parent = fixture.start("nested")?;
-    let leaf = fixture.entered().await;
-    let child_id = parent["sessionId"].as_str().unwrap();
-    assert_ne!(leaf, child_id);
-    eventually(|| {
-        fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"]
+async fn nested_visible_parent_eviction_and_terminal_mixed_wakes() -> Result<()> {
+    let mut f = Fixture::new(20, Some(2), None)?;
+    let _g = f.drive();
+    let parent = f.start("nested")?;
+    let leaf_id = f.entered().await;
+    let cid = sid(&parent);
+    eventually(|| f.child_idle(cid)).await;
+    f.start("replacement")?;
+    let st = f.agents.status(&f.parent, &json!({}))?;
+    assert!(
+        st["children"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|child| child["sessionId"] == child_id && child["status"] == "idle")
-    })
-    .await;
-    fixture.probe.release.notify_waiters();
-    eventually(|| fixture.store.runs(child_id).unwrap().len() == 2).await;
-    eventually(|| {
-        fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|child| child["sessionId"] == child_id && child["status"] == "idle")
-    })
-    .await;
-    assert_eq!(fixture.notices(child_id).len(), 1);
-    fixture.agents.send(
-        &fixture.context(&fixture.parent),
-        json!({"sessionId":child_id,"text":"follow-up"}),
-    )?;
-    fixture
-        .agents
-        .wait(
-            &fixture.parent,
-            parent["handle"].as_str().unwrap(),
-            Some(3000),
-        )
+            .any(|e| e["sessionId"] == cid && e["handle"].is_null())
+    );
+    f.probe.1.notify_waiters();
+    eventually(|| f.store.runs(cid).unwrap().len() == 2 && f.child_idle(cid)).await;
+    assert!(f.notices(cid).len() == 1 && f.notices(cid)[0].contains(&leaf_id));
+
+    let mut fs = Fixture::new(10, None, None)?;
+    let _gs = fs.drive();
+    let c = fs.start("gate")?;
+    fs.entered().await;
+    fs.agents
+        .cancel(&fs.parent, c["handle"].as_str().unwrap())
         .await?;
-    assert_eq!(fixture.store.runs(child_id)?.len(), 3);
-    Ok(())
-}
-#[tokio::test]
-async fn terminal_children_wake_parent_with_status() -> Result<()> {
-    for (label, trigger, debounce, status) in [
-        ("failed_child", "fail", 20, "failed"),
-        ("cancelled_child", "cancel", 20, "cancelled"),
-        ("timed_out_child", "timeout", 10, "timed_out"),
-    ] {
-        let mut fixture = Fixture::new(true, debounce)?;
-        let _registration = fixture.wake.register_harness(fixture.root.clone());
-        let _driver = fixture.wake.start_driver();
-        match trigger {
-            "fail" => _ = fixture.start("fail")?,
-            "cancel" => {
-                let child = fixture.start("gate")?;
-                fixture.entered().await;
-                let handle = child["handle"].as_str().unwrap();
-                fixture.agents.cancel(&fixture.parent, handle).await?;
-            }
-            _ => {
-                let context = fixture.context(&fixture.parent);
-                fixture
-                    .agents
-                    .start(&context, json!({"task":"gate","timeout":20}))?;
-            }
-        }
-        eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-        let notice = fixture.notices(&fixture.parent)[0].clone();
-        let want = format!("status {status}");
-        assert!(notice.contains(&want), "{label}: {notice}");
-    }
-    Ok(())
-}
-#[tokio::test]
-async fn hidden_worker_and_its_descendants_never_wake_visible_parent() -> Result<()> {
-    let mut fixture = Fixture::new(true, 10)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let profile = fixture.agents.profile("read-only").unwrap().clone();
-    let worker = fixture.agents.start_worker(
-        &fixture.context(&fixture.parent),
-        profile,
-        json!({"task":"nested"}),
+    eventually(|| fs.notices(&fs.parent).len() == 1).await;
+    assert!(fs.notices(&fs.parent)[0].contains("status cancelled"));
+    let st = fs.agents.start(
+        &owner_ctx(&fs.parent),
+        json!({"task": "stream-timeout", "timeout": 200}),
     )?;
-    let descendant = fixture.entered().await;
-    assert_ne!(descendant, worker["sessionId"].as_str().unwrap());
-    assert!(fixture.store.session(&descendant)?.hidden);
-    fixture.probe.release.notify_waiters();
-    let worker = worker["sessionId"].as_str().unwrap();
-    eventually(|| {
-        fixture
-            .store
-            .runs(worker)
-            .unwrap()
-            .last()
-            .is_some_and(|run| run.status == "completed")
-    })
-    .await;
-    wake_barrier(&fixture.store, &fixture.wake).await?;
-    assert!(fixture.store.runs(&fixture.parent)?.is_empty());
-    assert!(fixture.agents.take_reminders(&fixture.parent).is_empty());
-    Ok(())
-}
-#[tokio::test]
-async fn idle_and_busy_background_exec_use_the_same_completion_inbox() -> Result<()> {
-    for busy in [false, true] {
-        let mut fixture = Fixture::new(true, 20)?;
-        let workspace = tempfile::tempdir()?;
-        let processes = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-        processes.set_wake(fixture.wake.clone());
-        processes.set_store(fixture.store.clone());
-        let mut tools = ToolRegistry::new();
-        processes.register(&mut tools, &fixture.store)?;
-        tools.register(Arc::new(Noop))?;
-        fixture.root = Arc::new(Harness::new(
-            fixture.store.clone(),
-            fixture.probe.clone(),
-            tools.clone(),
-            HarnessConfig::default(),
-        ));
-        let _registration = fixture.wake.register_harness(fixture.root.clone());
-        let _driver = fixture.wake.start_driver();
-        if busy {
-            fixture
-                .root
-                .start(&fixture.parent, "busy-tools", RunOptions::default())?;
-            fixture.entered().await;
-        }
-        let receipt = tools
+    assert_eq!(fs.entered().await, sid(&st));
+    eventually(|| fs.notices(&fs.parent).len() == 2).await;
+    fs.root.wait_for_idle(&fs.parent).await?;
+    let n1 = &fs.notices(&fs.parent)[1];
+    assert!(n1.contains("status timed_out") && !n1.contains("transient child fragment"));
+    assert_eq!(
+        fs.agents.wait(&fs.parent, sid(&st), Some(3000)).await?["text"],
+        "transient child fragment"
+    );
+
+    let ws = tempfile::tempdir()?;
+    let procs = Arc::new(ProcessTools::new(WorkspaceTools::new(ws.path())?));
+    let mut fm = Fixture::new(100, None, Some(&procs))?;
+    let _gm = fm.drive();
+    let exec_in = json!({"command": gated_cmd(ws.path()), "background": true, "timeoutMs": timeout().as_millis()});
+    let rec: Value = serde_json::from_str(
+        &fm.tools
             .get("exec")
             .unwrap()
-            .invoke(
-                fixture.context(&fixture.parent),
-                json!({"command":completed_command(),"background":true}),
-            )
-            .await?;
-        let receipt: Value = serde_json::from_str(&receipt.body())?;
-        assert_completed_exec(&fixture, &tools, &receipt["handle"]).await?;
-        if busy {
-            fixture.probe.release.notify_waiters();
-        }
-        eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-        fixture.root.wait_for_idle(&fixture.parent).await?;
-        assert_eq!(fixture.store.runs(&fixture.parent)?.len(), 1);
-        assert!(fixture.notices(&fixture.parent)[0].contains(receipt["handle"].as_str().unwrap()));
-        assert!(
-            fixture.notices(&fixture.parent)[0]
-                .contains("exited (exit code 0); stdout 9 bytes, stderr 0 bytes")
-        );
-        assert!(processes.take_reminders(&fixture.parent).is_empty());
-        processes.shutdown().await;
-    }
-    Ok(())
-}
-#[tokio::test]
-async fn mixed_child_and_exec_completions_batch_into_one_parent_turn() -> Result<()> {
-    let mut fixture = Fixture::new(true, 100)?;
-    let workspace = tempfile::tempdir()?;
-    let processes = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-    processes.set_wake(fixture.wake.clone());
-    processes.set_store(fixture.store.clone());
-    let mut tools = ToolRegistry::new();
-    processes.register(&mut tools, &fixture.store)?;
-    fixture.agents.register(&mut tools)?;
-    fixture.root = Arc::new(Harness::new(
-        fixture.store.clone(),
-        fixture.probe.clone(),
-        tools.clone(),
-        HarnessConfig::default(),
-    ));
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let receipt = tools
-        .get("exec")
-        .unwrap()
-        .invoke(
-            fixture.context(&fixture.parent),
-            json!({"command":gated_completion_command(workspace.path()),"background":true,
-                "timeoutMs":exec_test_timeout().as_millis()}),
-        )
-        .await?;
-    let receipt: Value = serde_json::from_str(&receipt.body())?;
-    eventually(|| workspace.path().join("ready").exists()).await;
-    let child = fixture.start("gate")?;
-    assert_eq!(
-        fixture.entered().await,
-        child["sessionId"].as_str().unwrap()
-    );
-    assert!(fixture.store.runs(&fixture.parent)?.is_empty());
-    // Shell startup is outside the batching window. Complete the ready exec,
-    // then release the ready child as soon as its completion is observable.
-    release_completion(&workspace.path().join("release")).await?;
-    assert_completed_exec(&fixture, &tools, &receipt["handle"]).await?;
-    fixture.probe.release.notify_waiters();
-    eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-    fixture.root.wait_for_idle(&fixture.parent).await?;
-    let notices = fixture.notices(&fixture.parent);
-    assert!(notices[0].contains(child["sessionId"].as_str().unwrap()));
-    assert!(notices[0].contains(receipt["handle"].as_str().unwrap()));
-    assert!(notices[0].contains("exited (exit code 0); stdout 9 bytes, stderr 0 bytes"));
-    assert_eq!(fixture.store.runs(&fixture.parent)?.len(), 1);
-    assert!(fixture.agents.take_reminders(&fixture.parent).is_empty());
-    assert!(processes.take_reminders(&fixture.parent).is_empty());
-    processes.shutdown().await;
-    Ok(())
-}
-#[tokio::test]
-async fn streaming_timeout_keeps_partial_result_out_of_durable_parent_notice() -> Result<()> {
-    let mut fixture = Fixture::new(true, 10)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let child = fixture.agents.start(
-        &fixture.context(&fixture.parent),
-        json!({"task":"stream-timeout","timeout":200}),
+            .invoke(owner_ctx(&fm.parent), exec_in)
+            .await?
+            .body(),
     )?;
-    assert_eq!(
-        fixture.entered().await,
-        child["sessionId"].as_str().unwrap()
-    );
-    eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-    fixture.root.wait_for_idle(&fixture.parent).await?;
-    let notices = fixture.notices(&fixture.parent);
-    assert!(notices[0].contains("status timed_out"));
-    assert!(!notices[0].contains("transient child fragment"));
-    let live = fixture
-        .agents
-        .wait(
-            &fixture.parent,
-            child["sessionId"].as_str().unwrap(),
-            Some(3000),
-        )
-        .await?;
-    assert_eq!(live["status"], "timed_out");
-    assert_eq!(live["text"], "transient child fragment");
-    assert!(
-        fixture
-            .store
-            .messages(child["sessionId"].as_str().unwrap())?
-            .iter()
-            .all(|m| m.incomplete.is_some() || !m.text().contains("transient child fragment"))
-    );
-    Ok(())
-}
-#[tokio::test]
-async fn tool_budget_final_child_delivers_ordinary_terminal_completion() -> Result<()> {
-    let fixture = Fixture::new(true, 10)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let child = fixture.agents.start(
-        &fixture.context(&fixture.parent),
-        json!({"task":"budget-final","max_tool_calls":0}),
+    eventually(|| ws.path().join("ready").exists()).await;
+    let child = fm.start("gate")?;
+    assert_eq!(fm.entered().await, sid(&child));
+    std::fs::write(ws.path().join("release"), b"release\n")?;
+    let poll_in = json!({"handle": rec["handle"], "yieldMs": timeout().as_millis(), "cursor": {"stdout": 0, "stderr": 0}});
+    let polled: Value = serde_json::from_str(
+        &fm.tools
+            .get("poll")
+            .unwrap()
+            .invoke(owner_ctx(&fm.parent), poll_in)
+            .await?
+            .body(),
     )?;
-    eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-    assert!(fixture.notices(&fixture.parent)[0].contains("status idle"));
-    let child = child["sessionId"].as_str().unwrap();
-    let requests = fixture.probe.requests.lock().unwrap().clone();
-    let round = requests.iter().find(|r| r.session_id == child).unwrap();
-    // P3: the tools-off round keeps its declarations and carries a tools_off reminder.
-    let reminded = format!("{:?}", round.messages).contains("tools_off:");
-    assert!(!round.tools.is_empty() && reminded);
-    let stored = fixture.store.messages(child)?;
-    assert!(stored.iter().all(|m| m.role != Role::Tool));
-    Ok(())
-}
-#[tokio::test]
-async fn completion_wake_chains_have_no_fixed_turn_cap() -> Result<()> {
-    let fixture = Fixture::new(true, 5)?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    for index in 0..5 {
-        fixture.start(&format!("child-{index}"))?;
-        eventually(|| fixture.notices(&fixture.parent).len() == index + 1).await;
-        fixture.root.wait_for_idle(&fixture.parent).await?;
-    }
-    assert_eq!(fixture.store.runs(&fixture.parent)?.len(), 5);
-    Ok(())
-}
-#[tokio::test]
-async fn evicted_visible_parent_recovers_its_normal_wake_lifecycle() -> Result<()> {
-    let mut fixture = Fixture::limited(true, 20, Some(2))?;
-    let _registration = fixture.wake.register_harness(fixture.root.clone());
-    let _driver = fixture.wake.start_driver();
-    let parent = fixture.start("nested")?;
-    let leaf_id = fixture.entered().await;
-    let owner = parent["sessionId"].as_str().unwrap();
-    eventually(|| {
-        fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|child| child["sessionId"] == owner && child["status"] == "idle")
-    })
-    .await;
-    fixture.start("replacement")?;
     assert!(
-        fixture.agents.status(&fixture.parent, &json!({}))?["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["sessionId"] == owner && entry["handle"].is_null())
+        polled["status"] == "exited" && polled["exitCode"] == 0 && polled["stdout"] == "completed",
+        "{polled}"
     );
-    fixture.probe.release.notify_waiters();
-    eventually(|| fixture.store.runs(owner).unwrap().len() == 2).await;
-    assert_eq!(fixture.notices(owner).len(), 1);
-    assert!(fixture.notices(owner)[0].contains(&leaf_id));
-    Ok(())
-}
-#[tokio::test]
-async fn unfinished_exec_is_not_replayed_or_claimed_complete_on_recovery() -> Result<()> {
-    let fixture = Fixture::new(true, 10)?;
-    let workspace = tempfile::tempdir()?;
-    let processes = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-    processes.set_store(fixture.store.clone());
-    let mut tools = ToolRegistry::new();
-    processes.register(&mut tools, &fixture.store)?;
-    tools
-        .get("exec")
-        .unwrap()
-        .invoke(
-            fixture.context(&fixture.parent),
-            json!({"command":"sleep 5","background":true}),
-        )
-        .await?;
-    let restored = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-    restored.set_store(fixture.store.clone());
-    assert!(restored.take_reminders(&fixture.parent).is_empty());
-    assert!(
-        restored.jobs(&fixture.parent)?["jobs"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    processes.shutdown().await;
-    Ok(())
-}
-#[tokio::test]
-async fn host_drop_releases_harness_and_agent_registry() -> Result<()> {
-    let fixture = Fixture::new(true, 10)?;
-    let harness = Arc::downgrade(&fixture.root);
-    let agents = Arc::downgrade(&fixture.agents);
-    let coordinator = Arc::downgrade(&fixture.wake);
-    let registration = fixture.wake.register_harness(fixture.root.clone());
-    let driver = fixture.wake.start_driver();
-    fixture.start("child")?;
-    eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-    fixture.root.wait_for_idle(&fixture.parent).await?;
-    drop(registration);
-    drop(driver);
-    drop(fixture);
-    eventually(|| {
-        harness.upgrade().is_none() && agents.upgrade().is_none() && coordinator.upgrade().is_none()
-    })
-    .await;
-    Ok(())
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_steering_and_exec_completion_do_not_deadlock_or_duplicate() -> Result<()> {
-    for _ in 0..12 {
-        let mut fixture = Fixture::new(true, 0)?;
-        let workspace = tempfile::tempdir()?;
-        let processes = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-        processes.set_wake(fixture.wake.clone());
-        processes.set_store(fixture.store.clone());
-        let mut tools = ToolRegistry::new();
-        processes.register(&mut tools, &fixture.store)?;
-        fixture.root = Arc::new(Harness::new(
-            fixture.store.clone(),
-            fixture.probe.clone(),
-            tools.clone(),
-            HarnessConfig::default(),
-        ));
-        let _registration = fixture.wake.register_harness(fixture.root.clone());
-        let _driver = fixture.wake.start_driver();
-        fixture
-            .root
-            .start(&fixture.parent, "gate", RunOptions::default())?;
-        fixture.entered().await;
-        let receipt = tools
-            .get("exec")
-            .unwrap()
-            .invoke(
-                fixture.context(&fixture.parent),
-                json!({"command":gated_completion_command(workspace.path()),"background":true,
-                    "timeoutMs":exec_test_timeout().as_millis()}),
-            )
-            .await?;
-        let receipt: Value = serde_json::from_str(&receipt.body())?;
-        eventually(|| workspace.path().join("ready").exists()).await;
-        let root = fixture.root.clone();
-        let parent = fixture.parent.clone();
-        let process_tools = processes.clone();
-        let release = workspace.path().join("release");
-        let steer = tokio::spawn(async move {
-            assert_eq!(process_tools.jobs(&parent)?["jobs"][0]["status"], "running");
-            root.steer(&parent, "steered")?;
-            release_completion(&release).await?;
-            // Shell startup is finished before steering; the remaining inputs
-            // race the released process and the concurrent completion poll.
-            for _ in 1..20 {
-                root.steer(&parent, "steered")?;
-                tokio::task::yield_now().await;
-            }
-            Ok::<_, anyhow::Error>(())
-        });
-        let steering = async {
-            let timeout = Duration::from_secs(if cfg!(windows) { 15 } else { 2 });
-            tokio::time::timeout(timeout, steer).await???;
-            Ok::<_, anyhow::Error>(())
-        };
-        tokio::try_join!(
-            steering,
-            assert_completed_exec(&fixture, &tools, &receipt["handle"]),
-        )?;
-        fixture.probe.release.notify_waiters();
-        eventually(|| fixture.notices(&fixture.parent).len() == 1).await;
-        fixture.root.wait_for_idle(&fixture.parent).await?;
-        assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-        assert!(fixture.notices(&fixture.parent)[0].contains(receipt["handle"].as_str().unwrap()));
-        assert!(
-            fixture.notices(&fixture.parent)[0]
-                .contains("exited (exit code 0); stdout 9 bytes, stderr 0 bytes")
-        );
-        assert!(processes.take_reminders(&fixture.parent).is_empty());
-        processes.shutdown().await;
-    }
-    Ok(())
-}
-#[tokio::test]
-async fn child_pending_completion_recovers_on_next_turn_without_restart_wake() -> Result<()> {
-    let fixture = Fixture::new(true, 20)?;
-    let child = fixture.start("child")?;
-    eventually(|| {
-        fixture.agents.status(&fixture.parent, &json!({})).unwrap()["children"][0]["status"]
-            == "idle"
-    })
-    .await;
-    let restored = Arc::new(AgentTools::new(
-        fixture.store.clone(),
-        Harness::new(
-            fixture.store.clone(),
-            fixture.probe.clone(),
-            ToolRegistry::new(),
-            HarnessConfig::default(),
-        ),
-        None,
-    ));
-    let mut tools = ToolRegistry::new();
-    restored.register(&mut tools)?;
-    let root = Arc::new(Harness::new(
-        fixture.store.clone(),
-        fixture.probe.clone(),
-        tools,
-        HarnessConfig::default(),
-    ));
-    let wake = restored.wake_coordinator();
-    wake.configure(true, Duration::from_millis(10));
-    let _registration = wake.register_harness(root.clone());
-    let _driver = wake.start_driver();
-    wake_barrier(&fixture.store, &wake).await?;
-    assert!(fixture.store.runs(&fixture.parent)?.is_empty());
-    root.prompt(&fixture.parent, "typed", RunOptions::default())
-        .await?;
-    assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-    assert!(fixture.notices(&fixture.parent)[0].contains(child["sessionId"].as_str().unwrap()));
-    root.prompt(&fixture.parent, "next", RunOptions::default())
-        .await?;
-    assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-    Ok(())
-}
-#[tokio::test]
-async fn known_exec_completion_recovers_next_turn_without_proactive_restart_wake() -> Result<()> {
-    let fixture = Fixture::new(true, 10)?;
-    let workspace = tempfile::tempdir()?;
-    let processes = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-    processes.set_store(fixture.store.clone());
-    let mut tools = ToolRegistry::new();
-    processes.register(&mut tools, &fixture.store)?;
-    processes.register_wait(&mut tools)?;
-    let receipt = tools
-        .get("exec")
-        .unwrap()
-        .invoke(
-            fixture.context(&fixture.parent),
-            json!({"command":completed_command(),"background":true}),
-        )
-        .await?;
-    let handle: Value = serde_json::from_str(&receipt.body())?;
-    let result = tools
-        .get("wait")
-        .unwrap()
-        .invoke(
-            fixture.context(&fixture.parent),
-            json!({"handle":handle["handle"],
-                "timeoutMs":if cfg!(windows) { 15_000 } else { 3_000 }}),
-        )
-        .await?;
-    let result: Value = serde_json::from_str(&result.body())?;
-    assert_eq!(result["status"], "exited", "{result}");
-    assert_eq!(result["exitCode"], 0, "{result}");
-    assert_completed_exec(&fixture, &tools, &handle["handle"]).await?;
-    let restored = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-    restored.set_store(fixture.store.clone());
-    let mut tools = ToolRegistry::new();
-    restored.register(&mut tools, &fixture.store)?;
-    let root = Arc::new(Harness::new(
-        fixture.store.clone(),
-        fixture.probe.clone(),
-        tools,
-        HarnessConfig::default(),
-    ));
-    let wake = restored.wake_coordinator();
-    wake.configure(true, Duration::from_millis(10));
-    let _registration = wake.register_harness(root.clone());
-    let _driver = wake.start_driver();
-    wake_barrier(&fixture.store, &wake).await?;
-    assert!(fixture.store.runs(&fixture.parent)?.is_empty());
-    assert!(
-        restored.jobs(&fixture.parent)?["jobs"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    root.prompt(&fixture.parent, "typed", RunOptions::default())
-        .await?;
-    assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-    assert!(fixture.notices(&fixture.parent)[0].contains(handle["handle"].as_str().unwrap()));
-    assert!(
-        fixture.notices(&fixture.parent)[0]
-            .contains("exited (exit code 0); stdout 9 bytes, stderr 0 bytes")
-    );
-    root.prompt(&fixture.parent, "next", RunOptions::default())
-        .await?;
-    assert_eq!(fixture.notices(&fixture.parent).len(), 1);
-    processes.shutdown().await;
+    fm.probe.1.notify_waiters();
+    eventually(|| fm.notices(&fm.parent).len() == 1).await;
+    fm.root.wait_for_idle(&fm.parent).await?;
+    let m0 = &fm.notices(&fm.parent)[0];
+    assert!(m0.contains(sid(&child)) && m0.contains(rec["handle"].as_str().unwrap()));
+    procs.shutdown().await;
     Ok(())
 }

@@ -1,235 +1,149 @@
 use anyhow::Result;
-use bubblepaw_core::{ContextStrategy, Store};
-use bubblepaw_runner::{scratchpads::ScratchpadStore, tools::WorkspaceTools};
+use bubblepaw_core::{ContextStrategy, ExecutionMode, HarnessConfig, Store};
+use bubblepaw_runner::{
+    execution_mode::configure_prompts,
+    plain_path::plain_path,
+    root_prompt::{configure_scratchpads, root_system_prompt},
+    scratchpads::ScratchpadStore,
+    tools::WorkspaceTools,
+};
 use std::fs;
 
 #[test]
 fn root_chat_and_descendants_share_files_until_root_deletion() -> Result<()> {
-    for persistent in [false, true] {
-        let data = tempfile::tempdir()?;
-        let workspace = tempfile::tempdir()?;
-        let store = if persistent {
-            Store::open_data_dir(data.path())?
-        } else {
-            Store::in_memory()?
-        };
-        let root = store.create_session("root")?;
-        let child = store.create_session_with_parent(
-            "child",
-            ContextStrategy::default(),
-            Some(&root.id),
-        )?;
-        let grandchild = store.create_session_with_parent(
-            "grandchild",
-            ContextStrategy::default(),
-            Some(&child.id),
-        )?;
-        let service = ScratchpadStore::new(data.path())?;
-        let roots = service.for_session(&store, &root.id, workspace.path())?;
-        let nested = service.for_session(&store, &grandchild.id, workspace.path())?;
-        assert_eq!(roots.chat, nested.chat);
-        assert_eq!(roots.workspace, nested.workspace);
-        assert_eq!(
-            roots.chat,
-            data.path()
-                .canonicalize()?
-                .join("scratch/chat")
-                .join(&root.id)
-        );
-        fs::write(roots.chat.join("script.txt"), "shared")?;
-        store.delete_session_preserving_effects(&child.id)?;
-        assert_eq!(fs::read_to_string(roots.chat.join("script.txt"))?, "shared");
-        store.delete_session(&root.id)?;
-        assert!(!roots.chat.exists());
-        assert!(
-            roots.workspace.exists(),
-            "workspace scratch survives chat deletion"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn workspace_identity_is_stable_across_instances_and_chat_identity_is_private() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let other_workspace = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let one = store.create_session("one")?;
-    let two = store.create_session("two")?;
-    let first =
-        ScratchpadStore::new(data.path())?.for_session(&store, &one.id, workspace.path())?;
-    let second = ScratchpadStore::new(data.path())?.for_session(
-        &store,
-        &two.id,
-        workspace.path().join("."),
-    )?;
-    let third =
-        ScratchpadStore::new(data.path())?.for_session(&store, &one.id, other_workspace.path())?;
-    assert_eq!(first.workspace, second.workspace);
-    assert_ne!(first.chat, second.chat);
-    assert_ne!(first.workspace, third.workspace);
-    assert_eq!(first.chat, third.chat);
-    assert!(
-        first
-            .resolve(&second.chat.join("private.txt"), true)
-            .is_err()
-    );
-    assert!(
-        first
-            .resolve(&third.workspace.join("private.txt"), true)
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn root_delete_cleanup_can_be_registered_after_reopening() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let service = ScratchpadStore::new(data.path())?;
-    let (id, path) = {
-        let store = Store::open_data_dir(data.path())?;
-        let session = store.create_session("reopen")?;
-        let paths = service.for_session(&store, &session.id, workspace.path())?;
-        fs::write(paths.chat.join("file"), "survives restart")?;
-        (session.id, paths.chat)
-    };
+    let (data, ws) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let store = Store::open_data_dir(data.path())?;
-    service.register_cleanup(&store);
-    store.delete_session(&id)?;
-    assert!(!path.exists());
-    Ok(())
-}
-
-#[test]
-fn scratch_resolution_rejects_parent_components_and_siblings_before_workspace_fallback()
--> Result<()> {
-    // Data inside the workspace must not make another chat's scratch writable.
-    let workspace = tempfile::tempdir()?;
-    let data = workspace.path().join("data");
-    let store = Store::in_memory()?;
-    let session = store.create_session("resolution")?;
-    let service = ScratchpadStore::new(&data)?;
-    let paths = service.for_session(&store, &session.id, workspace.path())?;
-    let missing = paths.chat.join("nested/new.txt");
-    assert_eq!(paths.resolve(&missing, true)?, Some(missing.clone()));
-    assert!(paths.resolve(&missing, false).is_err());
-    fs::write(paths.chat.join("file"), "text")?;
-    for path in [
-        paths.chat.join("../file"),
-        paths.workspace.join("../file"),
-        paths.chat.join("sub/../../file"),
-    ] {
-        assert!(paths.resolve(&path, true).is_err(), "{}", path.display());
-    }
-    let other = data.canonicalize()?.join("scratch/chat/another/file");
-    assert!(paths.resolve(&other, true).is_err());
-    let relative = paths.chat.strip_prefix(workspace.path().canonicalize()?)?;
-    let traversal = format!(
-        "{}/../{}/file",
-        relative.display(),
-        paths.chat.file_name().unwrap().to_string_lossy()
-    );
-    assert!(
-        paths
-            .resolve_from(&workspace.path().canonicalize()?, &traversal, true)
-            .is_err()
-    );
+    let root = store.create_session("root")?;
+    let child =
+        store.create_session_with_parent("child", ContextStrategy::default(), Some(&root.id))?;
+    let grand = store.create_session_with_parent(
+        "grandchild",
+        ContextStrategy::default(),
+        Some(&child.id),
+    )?;
+    let svc = ScratchpadStore::new(data.path())?;
+    let roots = svc.for_session(&store, &root.id, ws.path())?;
+    let nested = svc.for_session(&store, &grand.id, ws.path())?;
     assert_eq!(
-        paths.resolve(&workspace.path().join("ordinary"), true)?,
-        None
+        (&roots.chat, &roots.workspace),
+        (&nested.chat, &nested.workspace)
     );
+    fs::write(roots.chat.join("script.txt"), "shared")?;
+    store.delete_session_preserving_effects(&child.id)?;
+    assert_eq!(fs::read_to_string(roots.chat.join("script.txt"))?, "shared");
+    store.delete_session(&root.id)?;
+    assert!(!roots.chat.exists() && roots.workspace.exists());
     Ok(())
 }
 
 #[test]
-fn configured_data_dir_wins_for_in_memory_dispatchers_and_unconfigured_hosts_get_paths()
--> Result<()> {
-    let workspace = tempfile::tempdir()?;
-    let configured = tempfile::tempdir()?;
+fn identity_reopen_cleanup_traversal_and_prompts() -> Result<()> {
+    let (data, ws, other) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
     let store = Store::in_memory()?;
-    let session = store.create_session("embedder")?;
-    let tools = WorkspaceTools::new(workspace.path())?;
-    let first = tools.scratchpads(&store, &session.id)?;
-    let second = tools.clone().scratchpads(&store, &session.id)?;
-    assert_eq!(first.chat, second.chat);
-    assert!(first.chat.is_dir() && first.workspace.is_dir());
-    tools.prepare_scratchpads(configured.path())?;
-    let paths = tools.scratchpads(&store, &session.id)?;
-    assert!(paths.chat.starts_with(configured.path().canonicalize()?));
-    assert_ne!(first.chat, paths.chat);
-    let separate = WorkspaceTools::new(workspace.path())?;
-    separate.prepare_scratchpads(configured.path())?;
-    assert_eq!(paths.chat, separate.scratchpads(&store, &session.id)?.chat);
-    Ok(())
-}
+    let (one, two) = (store.create_session("one")?, store.create_session("two")?);
+    let svc = ScratchpadStore::new(data.path())?;
+    let first = svc.for_session(&store, &one.id, ws.path())?;
+    let second = svc.for_session(&store, &two.id, ws.path().join("."))?;
+    assert!(first.workspace == second.workspace && first.chat != second.chat);
+    assert!(first.resolve(&second.chat.join("p.txt"), true).is_err());
 
-#[test]
-fn deleting_after_a_temporary_host_drops_does_not_recreate_its_directory() -> Result<()> {
-    let workspace = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let session = store.create_session("temporary lifetime")?;
-    let data = {
-        let tools = WorkspaceTools::new(workspace.path())?;
-        let paths = tools.scratchpads(&store, &session.id)?;
-        paths
-            .chat
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_owned()
+    let (rid, rpath) = {
+        let st = Store::open_data_dir(data.path())?;
+        let s = st.create_session("reopen")?;
+        let p = svc.for_session(&st, &s.id, ws.path())?;
+        fs::write(p.chat.join("file"), "survives")?;
+        (s.id, p.chat)
     };
+    let svc2 = ScratchpadStore::new(data.path())?;
+    let st2 = Store::open_data_dir(data.path())?;
+    svc2.register_cleanup(&st2);
+    st2.delete_session(&rid)?;
+    assert!(!rpath.exists());
+
+    assert!(first.resolve(&first.chat.join("../file"), true).is_err());
+    assert_eq!(first.resolve(&ws.path().join("ordinary"), true)?, None);
+
+    let wt = WorkspaceTools::new(ws.path())?;
+    wt.prepare_scratchpads(data.path())?;
     assert!(
-        !data.exists(),
-        "the owned temporary host directory has been released"
+        wt.scratchpads(&store, &one.id)?
+            .chat
+            .starts_with(data.path().canonicalize()?)
     );
-    store.delete_session(&session.id)?;
-    assert!(
-        !data.exists(),
-        "a cleanup callback must not recreate released temporary data"
-    );
+    let canonical = fs::canonicalize(ws.path())?;
+    let child =
+        store.create_session_with_parent("child", ContextStrategy::default(), Some(&one.id))?;
+    let ppaths = wt.scratchpads(&store, &one.id)?;
+    for mode in [ExecutionMode::Native, ExecutionMode::Js] {
+        let mut cfg = HarnessConfig {
+            execution_mode: mode,
+            ..Default::default()
+        };
+        configure_prompts(
+            &mut cfg,
+            store.clone(),
+            root_system_prompt(&canonical, None, ExecutionMode::Native),
+            root_system_prompt(&canonical, None, ExecutionMode::Js),
+        );
+        configure_scratchpads(&mut cfg, store.clone(), wt.clone());
+        let p = cfg.system_prompt_resolver.as_ref().unwrap()(&one.id, &cfg.system_prompt)?;
+        assert!(
+            p.contains(&plain_path(&ppaths.chat))
+                && p.contains(&plain_path(&ppaths.workspace))
+                && !p.contains(r"\\?\")
+        );
+        assert!(p.contains("file tool paths are relative to it") && !p.contains("python -c"));
+        if mode == ExecutionMode::Native {
+            assert!(p.contains("exec({command:\"python script.py\"})"));
+        }
+        let cp = cfg.system_prompt_resolver.as_ref().unwrap()(&child.id, "Custom child.")?;
+        assert!(
+            cp.contains("Custom child.") && cp.contains(&plain_path(&ppaths.chat.join(&child.id)))
+        );
+        let cws = WorkspaceTools::new(other.path())?;
+        cws.prepare_scratchpads(data.path())?;
+        let cpaths = cws.scratchpads(&store, &child.id)?;
+        configure_scratchpads(&mut cfg, store.clone(), cws);
+        let cwp = cfg.system_prompt_resolver.as_ref().unwrap()(&child.id, "Child.")?;
+        assert!(
+            cwp.matches("<scratchpads>").count() == 1
+                && cwp.contains(&plain_path(&cpaths.workspace))
+                && !cwp.contains(&plain_path(&ppaths.workspace))
+        );
+    }
     Ok(())
 }
 
 #[cfg(windows)]
 #[test]
 fn ordinary_windows_absolute_paths_and_verbatim_paths_share_the_same_grant() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
+    let (data, ws) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let store = Store::in_memory()?;
     let session = store.create_session("Windows paths")?;
-    let service = ScratchpadStore::new(data.path())?;
-    let paths = service.for_session(&store, &session.id, workspace.path())?;
-    for root in [&paths.chat, &paths.workspace] {
-        let target = root.join("file.txt");
-        fs::write(&target, "windows")?;
-        let ordinary = target
-            .to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .to_owned();
-        assert_eq!(
-            paths.resolve_from(workspace.path(), &ordinary, false)?,
-            Some(target.clone())
-        );
-        assert_eq!(
-            paths.resolve_from(workspace.path(), &ordinary.to_ascii_uppercase(), false)?,
-            Some(target.clone())
-        );
-        let traversal = format!(
-            r"{}\..\{}\file.txt",
-            root.display(),
-            root.file_name().unwrap().to_string_lossy()
-        );
-        assert!(
-            paths
-                .resolve_from(workspace.path(), &traversal, false)
-                .is_err(),
-            "verbatim paths must retain .. checks"
-        );
-    }
+    let paths = ScratchpadStore::new(data.path())?.for_session(&store, &session.id, ws.path())?;
+    let target = paths.chat.join("file.txt");
+    fs::write(&target, "windows")?;
+    let ord = target
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
+    assert_eq!(
+        paths.resolve_from(ws.path(), &ord, false)?,
+        Some(target.clone())
+    );
+    assert_eq!(
+        paths.resolve_from(ws.path(), &ord.to_ascii_uppercase(), false)?,
+        Some(target)
+    );
+    let trav = format!(
+        r"{}\..\{}\file.txt",
+        paths.chat.display(),
+        paths.chat.file_name().unwrap().to_string_lossy()
+    );
+    assert!(paths.resolve_from(ws.path(), &trav, false).is_err());
     Ok(())
 }

@@ -1,283 +1,181 @@
 //! Real host processes and loopback providers only. Credentials are synthetic.
-use axum::{Json, Router, routing::post};
+use crate::common::{HttpServer, stdio_bin};
+use axum::{Json, Router, http::HeaderMap, routing::post};
 use serde_json::{Value, json};
 use std::{
-    path::Path,
-    process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
-    process::{ChildStdin, ChildStdout, Command},
-    sync::Notify,
-    task::JoinHandle,
-};
+use tokio::sync::Notify;
 
-struct Fixture {
-    base: String,
-    seen: Arc<Mutex<Vec<Value>>>,
-    authorized: Arc<Mutex<Vec<bool>>>,
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-    task: JoinHandle<()>,
-}
-impl Fixture {
-    async fn new(block_tool_round: bool, expected_auth: &'static str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let authorized = Arc::new(Mutex::new(Vec::new()));
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let app = Router::new().route("/chat/completions", post({
-            let seen = seen.clone(); let entered = entered.clone(); let release = release.clone();
-            let authorized = authorized.clone();
-            move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                let seen = seen.clone(); let entered = entered.clone(); let release = release.clone();
-                let authorized = authorized.clone();
-                async move {
-                    authorized.lock().unwrap().push(headers.get("authorization")
-                        .and_then(|header| header.to_str().ok()) == Some(expected_auth));
-                    seen.lock().unwrap().push(body);
-                    entered.notify_one();
-                    let message = if block_tool_round {
-                        release.notified().await;
-                        json!({"role":"assistant","content":null,"reasoning_content":"old-origin-private-reasoning",
-                            "tool_calls":[{"id":"round-tool","type":"function","function":{"name":"js","arguments":"{\"code\":\"return 1;\"}"}}]})
-                    } else { json!({"role":"assistant","content":"fixture finished"}) };
-                    Json(json!({"choices":[{"message":message,"finish_reason":if block_tool_round {"tool_calls"} else {"stop"}}],
-                        "usage":{"prompt_tokens":10,"completion_tokens":2}}))
-                }
-            }
-        }));
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self {
-            base,
-            seen,
-            authorized,
-            entered,
-            release,
-            task,
+async fn mock_chat(
+    block: bool,
+    auth_exp: &'static str,
+) -> (
+    HttpServer,
+    Arc<Mutex<Vec<Value>>>,
+    Arc<Mutex<Vec<bool>>>,
+    Arc<Notify>,
+    Arc<Notify>,
+) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let auth = Arc::new(Mutex::new(Vec::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (s, a, e, r) = (seen.clone(), auth.clone(), entered.clone(), release.clone());
+    let app = Router::new().route("/chat/completions", post(move |h: HeaderMap, Json(body): Json<Value>| {
+        let (s, a, e, r) = (s.clone(), a.clone(), e.clone(), r.clone());
+        async move {
+            a.lock().unwrap().push(h.get("authorization").and_then(|v| v.to_str().ok()) == Some(auth_exp));
+            s.lock().unwrap().push(body);
+            e.notify_one();
+            let msg = if block {
+                r.notified().await;
+                json!({"role":"assistant","content":null,"reasoning_content":"old-origin-private-reasoning","tool_calls":[{"id":"round-tool","type":"function","function":{"name":"js","arguments":"{\"code\":\"return 1;\"}"}}]})
+            } else { json!({"role":"assistant","content":"# Episode\nRetain original decisions."}) };
+            Json(json!({"choices":[{"message":msg,"finish_reason":if block {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":10,"completion_tokens":2}}))
         }
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    }));
+    (HttpServer::spawn(app).await, seen, auth, entered, release)
 }
 
-fn config(main: &str, provider: &str, base: &str, model: &str) -> String {
+fn cfg(main: &str, p: &str, base: &str, m: &str) -> String {
     format!(
-        "[agent]\nexecution_mode='js'\n[model]\nmain='{main}'\n[providers.{provider}]\nkind='chat-completions'\nbase_url='{base}'\nkey_env='BP_RELOAD_FIXTURE_KEY'\nmodels=[{{id='{model}'}}]\n"
+        "[agent]\nexecution_mode='js'\n[agents]\nauto_wake=false\n[model]\nmain='{main}'\n[roles]\nsummary='{main}'\n[providers.{p}]\nkind='chat-completions'\nbase_url='{base}'\nkey_env='BP_RELOAD_FIXTURE_KEY'\nmodels=[{{id='{m}'}}]\n"
     )
-}
-fn host(root: &Path, file: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bubblepaw"));
-    cmd.arg("--config")
-        .arg(file)
-        .arg("--workspace")
-        .arg(root)
-        .arg("--data-dir")
-        .arg(root.join("state"))
-        .args(["--no-auto-summarize", "--read-only"])
-        .env("BP_RELOAD_FIXTURE_KEY", "synthetic-local-fixture")
-        .env("BP_RELOAD_FIXTURE_ALT_TOKEN", "synthetic-alternate-fixture")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    // Prevent the developer's provider overrides from changing these fixtures.
-    for (name, _) in std::env::vars() {
-        if name.starts_with("BUBBLEPAW_") {
-            cmd.env_remove(name);
-        }
-    }
-    cmd
-}
-struct RpcOutput {
-    reader: BufReader<ChildStdout>,
-    settled: std::collections::HashSet<String>,
-}
-
-async fn rpc(
-    input: &mut ChildStdin,
-    output: &mut RpcOutput,
-    id: u64,
-    method: &str,
-    params: Value,
-) -> Value {
-    if method == "run.start"
-        && let Some(session) = params["session_id"].as_str()
-    {
-        output.settled.remove(session);
-    }
-    input
-        .write_all(
-            format!(
-                "{}\n",
-                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    input.flush().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let mut line = String::new();
-            assert!(
-                output.reader.read_line(&mut line).await.unwrap() > 0,
-                "host exited before RPC reply"
-            );
-            let record: Value = serde_json::from_str(&line).unwrap();
-            if record["params"]["type"] == "session_settled"
-                && let Some(session) = record["params"]["session_id"].as_str()
-            {
-                output.settled.insert(session.into());
-            }
-            if record["id"] == id {
-                return record;
-            }
-        }
-    })
-    .await
-    .unwrap()
-}
-fn latest_run(state: &Value) -> &Value {
-    state["runs"].as_array().unwrap().last().unwrap()
-}
-async fn state_finished(input: &mut ChildStdin, output: &mut RpcOutput, id: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let state = rpc(input, output, 99, "session.state", json!({"session_id":id})).await;
-            let latest = state["result"]["runs"]
-                .as_array()
-                .and_then(|runs| runs.last());
-            if latest.is_some_and(|run| run["status"] != "running") && output.settled.contains(id) {
-                return state["result"].clone();
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap()
 }
 
 #[tokio::test]
-async fn stdio_reload_changes_the_next_tool_round_and_rejects_removed_pin() {
-    let old = Fixture::new(true, "Bearer synthetic-local-fixture").await;
-    let new = Fixture::new(false, "Bearer synthetic-alternate-fixture").await;
+async fn stdio_reload_changes_next_round_rejects_removed_pin_and_compacts() {
+    let (old_srv, old_seen, old_auth, old_entered, old_release) =
+        mock_chat(true, "Bearer synthetic-local-fixture").await;
+    let (new_srv, new_seen, new_auth, _, _) =
+        mock_chat(false, "Bearer synthetic-alternate-fixture").await;
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("config.toml");
-    std::fs::write(&file, config("old/first", "old", &old.base, "first")).unwrap();
-    let mut child = host(root.path(), &file).arg("stdio").spawn().unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = RpcOutput {
-        reader: BufReader::new(child.stdout.take().unwrap()),
-        settled: Default::default(),
-    };
-    let opened = rpc(&mut input, &mut output, 1, "session.open", json!({})).await;
-    let session = opened["result"]["id"].as_str().unwrap();
-    let started = rpc(
-        &mut input,
-        &mut output,
-        2,
+    std::fs::write(&file, cfg("old/first", "old", &old_srv.base, "first")).unwrap();
+    let args = [
+        "--config",
+        file.to_str().unwrap(),
+        "--no-auto-summarize",
+        "--read-only",
+    ];
+    let env = [
+        ("BP_RELOAD_FIXTURE_KEY", "synthetic-local-fixture"),
+        ("BP_RELOAD_FIXTURE_ALT_TOKEN", "synthetic-alternate-fixture"),
+    ];
+    let mut host = stdio_bin(root.path(), &root.path().join("state"), &args, &env);
+    let session = host.open(json!({})).await;
+
+    host.ok(
         "run.start",
-        json!({"session_id":session,"text":"two rounds"}),
+        json!({"session_id": session, "text": "two rounds"}),
     )
     .await;
-    assert!(started.get("error").is_none());
-    tokio::time::timeout(Duration::from_secs(10), old.entered.notified())
+    tokio::time::timeout(Duration::from_secs(10), old_entered.notified())
         .await
         .unwrap();
     std::fs::write(
         &file,
-        config("new/second", "new", &new.base, "second")
+        cfg("new/second", "new", &new_srv.base, "second")
             .replace("BP_RELOAD_FIXTURE_KEY", "BP_RELOAD_FIXTURE_ALT_TOKEN"),
     )
     .unwrap();
-    let applied = rpc(&mut input, &mut output, 3, "config.reload", json!({})).await;
-    assert_eq!(applied["result"]["active_main"], "new/second");
-    old.release.notify_one();
-    let finished = state_finished(&mut input, &mut output, session).await;
-    assert_eq!(latest_run(&finished)["status"], "completed");
-    assert_eq!(old.seen.lock().unwrap()[0]["model"], "first");
-    {
-        let requests = new.seen.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0]["model"], "second");
-        assert!(
-            requests[0]["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|message| message.get("reasoning_content").is_none())
-        );
-    }
-    // Failed reload leaves the published generation serving.
-    std::fs::write(&file, "[model]\nmain='new/second'\n[providers.new]\nkind='chat-completions'\nbase_url='http://example.com'\nkey_env='BP_RELOAD_FIXTURE_KEY'\n").unwrap();
-    let rejected = rpc(&mut input, &mut output, 4, "config.reload", json!({})).await;
-    assert_eq!(rejected["result"]["applied"], false);
-    assert!(
-        rejected["result"]["errors"][0]
-            .as_str()
-            .unwrap()
-            .contains("https")
-    );
-    rpc(
-        &mut input,
-        &mut output,
-        5,
-        "run.start",
-        json!({"session_id":session,"text":"still new"}),
-    )
-    .await;
     assert_eq!(
-        latest_run(&state_finished(&mut input, &mut output, session).await)["status"],
+        host.ok("config.reload", json!({})).await["active_main"],
+        "new/second"
+    );
+    old_release.notify_one();
+    assert_eq!(
+        host.wait_run(&session).await["runs"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["status"],
         "completed"
     );
-    assert_eq!(new.seen.lock().unwrap().len(), 2);
-    // An explicit pin never silently follows the new default.
-    rpc(
-        &mut input,
-        &mut output,
-        6,
+    assert_eq!(old_seen.lock().unwrap()[0]["model"], "first");
+    {
+        let reqs = new_seen.lock().unwrap();
+        assert!(
+            reqs.len() == 1
+                && reqs[0]["model"] == "second"
+                && reqs[0]["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|m| m.get("reasoning_content").is_none())
+        );
+    }
+
+    std::fs::write(&file, "[model]\nmain='new/second'\n[providers.new]\nkind='chat-completions'\nbase_url='http://example.com'\nkey_env='BP_RELOAD_FIXTURE_KEY'\n").unwrap();
+    let rej = host.ok("config.reload", json!({})).await;
+    assert!(rej["applied"] == false && rej["errors"][0].as_str().unwrap().contains("https"));
+
+    host.ok(
         "run.start",
-        json!({"session_id":session,"text":"removed pin","options":{"model":"old/first"}}),
+        json!({"session_id": session, "text": "removed pin", "options": {"model": "old/first"}}),
     )
     .await;
-    let failed = state_finished(&mut input, &mut output, session).await;
-    assert_eq!(latest_run(&failed)["status"], "failed");
+    let failed = host.wait_run(&session).await;
+    let last = failed["runs"].as_array().unwrap().last().unwrap();
     assert!(
-        latest_run(&failed)["error"]
+        last["status"] == "failed"
+            && last["error"].as_str().unwrap().contains("old")
+            && new_seen.lock().unwrap().len() == 1
+    );
+
+    let before_msgs = host
+        .ok("session.state", json!({"session_id": session}))
+        .await["messages"]
+        .clone();
+    let res = host
+        .ok(
+            "session.compact",
+            json!({"session_id": session, "focus": "Keep exact identifiers"}),
+        )
+        .await;
+    {
+        let seen = new_seen.lock().unwrap();
+        assert!(
+            res["notice"]
+                .as_str()
+                .unwrap()
+                .contains("Context summarized")
+                && seen.len() == 2
+        );
+        let msgs = seen[1]["messages"].as_array().unwrap();
+        assert!(
+            msgs[0]["role"] == "system"
+                && !msgs[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Keep exact identifiers")
+        );
+        assert!(msgs.iter().skip(1).any(|m| {
+            m["role"] == "user"
+                && m["content"].as_str().is_some_and(|c| {
+                    c.starts_with("<harness>\nEPISODE MEMORY BRANCH")
+                        && c.contains("Keep exact identifiers")
+                })
+        }));
+    }
+    assert_eq!(
+        host.ok("session.state", json!({"session_id": session}))
+            .await["messages"],
+        before_msgs
+    );
+    assert!(
+        host.ok(
+            "run.start",
+            json!({"session_id": session, "text": "/compact preserve"})
+        )
+        .await["notice"]
             .as_str()
             .unwrap()
-            .contains("old")
-    );
-    assert_eq!(new.seen.lock().unwrap().len(), 2);
-    assert!(
-        old.authorized
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|accepted| *accepted)
+            .contains("Nothing to compact")
     );
     assert!(
-        new.authorized
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|accepted| *accepted)
+        old_auth.lock().unwrap().iter().all(|a| *a) && new_auth.lock().unwrap().iter().all(|a| *a)
     );
-    rpc(&mut input, &mut output, 7, "shutdown", json!({})).await;
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
+    host.stop().await;
 }

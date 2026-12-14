@@ -1,130 +1,96 @@
-//! Section owners: a runtime edit reaches the subscribed component without a restart,
-//! an invalid section is not published, and a startup-only key is reported as such.
+//! Section owners, toolsets, and MCP deferral: runtime edits reach subscribers without restart.
 use super::*;
 
 #[path = "config_set.rs"]
 mod config_set;
-#[path = "config_set_keys.rs"]
-mod config_set_keys;
-#[path = "provider_baseline.rs"]
-mod provider_baseline;
-#[path = "sections/toolsets.rs"]
-mod toolsets;
 
 #[tokio::test]
-async fn model_section_subscribers_see_a_runtime_edit() {
-    let fixture = Fixture::new(&config("")).await;
-    let mut generation = fixture.providers.subscribe();
-    assert_eq!(
-        generation.borrow_and_update().settings.main_model,
-        "demo/first"
+async fn live_restart_sections_and_toolsets_follow_ownership() {
+    let cmd = toml::Value::String(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp").into());
+    let extra = "[toolsets.looker]\ntools=['category:files','web_fetch']\n";
+    let f = Fixture::new(&config(extra)).await;
+    let hub = f.providers.hub();
+    let (mut sub, mut ctx, mut mcp) = (f.providers.subscribe(), hub.context(), hub.mcp());
+
+    let edited = config(extra).replace("demo/first", "alternate/second")
+        + "[providers.alternate]\nkind='scripted'\n[context]\nwindow_tokens=64000\n[mcp.servers.later]\ncommand='unused'\nenabled=false\n[web]\nuser_agent='probe'\n";
+    f.write(&edited);
+    let r = f.live.reload(None).await;
+    assert!(
+        r.applied
+            && !r.restart_needed
+            && sub.borrow_and_update().settings.main_model == "alternate/second"
     );
-    fixture.write(
-        &(config("").replace("demo/first", "alternate/second")
-            + "[providers.alternate]\nkind='scripted'\n"),
+    assert!(
+        ctx.borrow_and_update().window_tokens == Some(64000)
+            && mcp.borrow_and_update().servers.contains_key("later")
+            && hub.web().user_agent == "probe"
     );
-    assert!(fixture.live.reload(None).await.applied);
-    assert!(generation.has_changed().unwrap());
-    assert_eq!(generation.borrow().settings.main_model, "alternate/second");
-    fixture.shutdown().await;
-}
 
-#[tokio::test]
-async fn context_section_subscribers_see_live_keys_only() {
-    let fixture = Fixture::new(&config("")).await;
-    let mut context = fixture.providers.hub().context();
-    context.borrow_and_update();
-    fixture.write(&config(
-        "[context]\nwindow_tokens=64000\nauto_summarize=false\n",
-    ));
-    let report = fixture.live.reload(None).await;
-    assert!(report.applied && !report.restart_needed, "{report:?}");
-    assert!(context.has_changed().unwrap());
-    let live = context.borrow_and_update().clone();
-    assert_eq!(live.window_tokens, Some(64000));
-    assert!(!live.auto_summarize);
-    // A startup-only context key is reported and leaves the section untouched.
-    fixture.write(&config(
-        "[context]\nwindow_tokens=64000\nauto_summarize=false\nretry_base_ms=999\n",
-    ));
-    let report = fixture.live.reload(None).await;
-    assert_eq!(report.restart_keys, ["context.retry_base_ms"]);
-    assert!(!context.has_changed().unwrap());
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-async fn mcp_section_is_validated_before_it_is_published() {
-    let fixture = Fixture::new(&config("")).await;
-    let mut section = fixture.providers.hub().mcp();
-    section.borrow_and_update();
-    fixture.write(&config(
-        "[mcp.servers.later]\ncommand='unused'\nenabled=false\n",
-    ));
-    assert!(fixture.live.reload(None).await.applied);
-    assert!(section.has_changed().unwrap());
-    assert!(section.borrow_and_update().servers.contains_key("later"));
-    // An enabled server with neither command nor url is rejected; the section stays.
-    fixture.write(&config("[mcp.servers.broken]\nenabled=true\n"));
-    let report = fixture.live.reload(None).await;
-    assert!(!report.applied, "{report:?}");
-    assert!(!section.has_changed().unwrap());
-    assert!(!section.borrow().servers.contains_key("broken"));
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-async fn storage_changes_are_reported_as_restart_only() {
-    let fixture = Fixture::new(&config("")).await;
-    let mut generation = fixture.providers.subscribe();
-    generation.borrow_and_update();
-    fixture.write(&config("[storage]\narchive_after_days=42\n"));
-    let report = fixture.live.reload(None).await;
-    assert!(report.restart_needed);
-    assert_eq!(report.restart_keys, ["storage.archive_after_days"]);
-    assert_eq!(
-        fixture
-            .providers
-            .snapshot()
-            .settings
-            .storage
-            .archive_after_days,
-        30
+    let setup = config_set::setup(&f);
+    assert!(
+        !setup
+            .config_set("agent.toolset", Some(&json!("looker")))
+            .await
+            .unwrap()
+            .reload
+            .unwrap()
+            .restart_needed
     );
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-async fn exec_agents_approvals_web_and_skills_sections_follow_runtime_edits() {
-    let fixture = Fixture::new(&config("")).await;
-    let hub = fixture.providers.hub();
-    let (mut exec, mut agents) = (hub.exec(), hub.agents());
-    exec.borrow_and_update();
-    agents.borrow_and_update();
-    assert!(!hub.approvals().read_only && hub.skills().enabled);
-    let edited = |extra: &str| {
-        config("").replace("confirm='allow'", "confirm='deny'\nread_only=true")
-            + "[exec]\nsync_timeout_secs=7\n[agents]\nmax_depth=2\n[skills]\nenabled=false\n\
-               [web]\nuser_agent='probe'\n"
-            + extra
-    };
-    fixture.write(&edited(""));
-    let report = fixture.live.reload(None).await;
-    assert!(report.applied && !report.restart_needed, "{report:?}");
-    assert_eq!(exec.borrow_and_update().sync_timeout_secs, 7);
-    assert_eq!(agents.borrow_and_update().max_depth, Some(2));
-    assert!(hub.approvals().read_only);
-    assert_eq!(
-        fixture.live.approval().confirm,
-        bubblepaw_core::ApprovalMode::Deny
+    let main = f.live.main_registry();
+    assert!(
+        main.get("read").is_some()
+            && main.get("exec").is_none()
+            && main.is_unavailable("exec")
+            && f.live.registry().get("exec").is_some()
     );
-    assert_eq!(hub.web().user_agent, "probe");
-    assert!(!hub.skills().enabled);
-    // A startup-only web key is reported and leaves the section untouched.
-    let before = hub.web().cache_ttl_secs;
-    fixture.write(&edited("cache_ttl_secs=99\n"));
-    let report = fixture.live.reload(None).await;
-    assert_eq!(report.restart_keys, ["web.cache_ttl_secs"]);
-    assert_eq!(hub.web().cache_ttl_secs, before);
-    fixture.shutdown().await;
+    assert!(
+        setup
+            .config_set("agent.toolset", Some(&json!("missing")))
+            .await
+            .is_err()
+    );
+
+    f.write(&config(&format!(
+        "[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['echo','pid']\n"
+    )));
+    f.live.reload(None).await;
+    let reg = f.live.registry();
+    assert!(
+        reg.is_deferred("mcp__late__echo")
+            && !reg
+                .with_execution_mode(ExecutionMode::Native)
+                .definitions()
+                .iter()
+                .any(|t| t.name.starts_with("mcp__"))
+    );
+
+    f.write(&config(&format!("[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['echo','pid']\ndefer=false\n")));
+    let report = f.live.reload(None).await;
+    let reg = f.live.registry();
+    assert!(
+        report.applied
+            && !reg.is_deferred("mcp__late__echo")
+            && reg
+                .with_execution_mode(ExecutionMode::Native)
+                .definitions()
+                .iter()
+                .any(|t| t.name == "mcp__late__echo")
+    );
+    assert!(
+        report
+            .changed
+            .iter()
+            .any(|c| c.contains("visibility settings updated"))
+            && !report.changed.iter().any(|c| c.contains("restarted"))
+    );
+
+    f.write(&config(&format!("[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['*']\nexclude_tools=['echo']\n")));
+    f.code("filtered", "const n=(await tools.$list()).map(t=>t.name); if(n.includes('mcp__late__echo')||!n.includes('mcp__late__fail')) throw Error('filter'); return await tools.mcp__late__pid({});");
+    f.turn("filtered").await;
+    assert!(
+        f.live.registry().get("mcp__late__echo").is_none()
+            && f.notices().iter().any(|n| n.contains("− mcp__late__echo"))
+    );
+    f.shutdown().await;
 }

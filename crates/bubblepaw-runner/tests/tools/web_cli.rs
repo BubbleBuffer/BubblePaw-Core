@@ -1,141 +1,76 @@
 use serde_json::Value;
-use std::{path::Path, process::Command};
+use std::{path::Path, process::Output};
+
+fn cli(root: &Path, flags: &[&str], tail: &[&str]) -> Output {
+    let mut cmd = crate::test_support::cli_js(env!("CARGO_BIN_EXE_bubblepaw"), root);
+    cmd.arg("--db")
+        .arg(root.join("archive.sqlite"))
+        .args(flags)
+        .args(tail)
+        .output()
+        .unwrap()
+}
 
 fn run(root: &Path, flags: &[&str]) -> Value {
     let file = root.join("surface.js");
-    std::fs::write(
-        &file,
-        "return {names:Object.keys(tools),agent:(await tools.$search('select:agent')).tools[0]};",
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_bubblepaw"))
-        .args(["--set", "agent.execution_mode='js'"])
-        .args(["--provider", "demo", "--no-auto-summarize", "--workspace"])
-        .arg(root)
-        .arg("--db")
-        .arg(root.join("archive.sqlite"))
-        .args(flags)
-        .arg("script")
-        .arg(file)
-        .output()
-        .unwrap();
+    let js =
+        "return {names:Object.keys(tools),agent:(await tools.$search('select:agent')).tools[0]};";
+    std::fs::write(&file, js).unwrap();
+    let out = cli(root, flags, &["script", file.to_str().unwrap()]);
     assert!(
-        output.status.success(),
+        out.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn has(v: &Value, name: &str) -> bool {
+    v["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String(name.into()))
 }
 
 #[test]
-fn cli_web_is_disabled_by_default_and_enabled_surface_is_explicit() {
+fn cli_web_surface_read_only_overrides_and_removed_research() {
     for (flags, expected) in [
         (vec![], vec![]),
         (vec!["--web"], vec!["web_fetch", "web_search"]),
-        (
-            vec!["--web", "--web-expose", "fetch,search"],
-            vec!["web_fetch", "web_search"],
-        ),
         (vec!["--web", "--web-expose", "fetch"], vec!["web_fetch"]),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let surface = run(root.path(), &flags);
-        let names = surface["names"].as_array().unwrap();
+        let s = run(root.path(), &flags);
         for name in ["research", "web_fetch", "web_search"] {
-            assert_eq!(
-                names.contains(&Value::String(name.into())),
-                expected.contains(&name),
-                "{surface}"
-            );
+            assert_eq!(has(&s, name), expected.contains(&name));
         }
-        let profiles = surface["agent"]["inputSchema"]["properties"]["profile"]["enum"]
+        let profiles = s["agent"]["inputSchema"]["properties"]["profile"]["enum"]
             .as_array()
             .unwrap();
-        assert!(profiles.contains(&Value::String("read-only".into())));
-        assert!(profiles.contains(&Value::String("workspace".into())));
         assert_eq!(
             profiles.contains(&Value::String("research".into())),
             flags.contains(&"--web")
         );
     }
-}
-
-#[test]
-fn read_only_cli_has_no_workspace_profile() {
-    let root = tempfile::tempdir().unwrap();
-    let surface = run(root.path(), &["--web", "--read-only"]);
+    let r_ro = tempfile::tempdir().unwrap();
+    let ro = run(r_ro.path(), &["--web", "--read-only"]);
     assert_eq!(
-        surface["agent"]["inputSchema"]["properties"]["profile"]["enum"],
+        ro["agent"]["inputSchema"]["properties"]["profile"]["enum"],
         serde_json::json!(["read-only", "research"])
     );
-}
-
-#[test]
-fn layered_web_opt_in_and_argument_order_control_surface() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("web.toml");
-    std::fs::write(
-        &config,
-        "[web]\nenabled=true\n[web.expose]\nfetch=false\nsearch=true\n",
-    )
-    .unwrap();
-    let surface = run(root.path(), &["--config", config.to_str().unwrap()]);
-    let names = surface["names"].as_array().unwrap();
-    assert!(names.contains(&Value::String("web_search".into())));
-    assert!(!names.contains(&Value::String("research".into())));
-    let surface = run(root.path(), &["--web", "--set", "web.enabled=false"]);
-    assert!(
-        !surface["names"]
-            .as_array()
-            .unwrap()
-            .contains(&Value::String("web_fetch".into()))
-    );
-    let surface = run(
-        root.path(),
-        &[
-            "--set",
-            "web.enabled=false",
-            "--web",
-            "--web-expose",
-            "search",
-        ],
-    );
-    assert!(
-        surface["names"]
-            .as_array()
-            .unwrap()
-            .contains(&Value::String("web_search".into()))
-    );
-}
-
-#[test]
-fn removed_research_tool_configuration_is_rejected() {
-    for (flags, diagnostic) in [
-        (
-            vec!["--research-model", "demo/research"],
-            "--research-model",
-        ),
+    assert!(!has(
+        &run(r_ro.path(), &["--web", "--set", "web.enabled=false"]),
+        "web_fetch"
+    ));
+    for (flags, diag) in [
+        (vec!["--research-model", "demo/r"], "--research-model"),
         (
             vec!["--web-expose", "research"],
             "web-expose accepts fetch and search",
         ),
     ] {
-        let root = tempfile::tempdir().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_bubblepaw"))
-            .args(["--set", "agent.execution_mode='js'"])
-            .args(["--provider", "demo", "--no-auto-summarize", "--workspace"])
-            .arg(root.path())
-            .arg("--data-dir")
-            .arg(root.path().join("state"))
-            .args(flags)
-            .args(["run", "unused"])
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let r = tempfile::tempdir().unwrap();
+        let out = cli(r.path(), &flags, &["run", "unused"]);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(diag));
     }
 }

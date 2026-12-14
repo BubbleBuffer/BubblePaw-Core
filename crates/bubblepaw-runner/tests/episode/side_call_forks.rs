@@ -24,7 +24,6 @@ use std::{
     time::Duration,
 };
 
-/// Records every request; answers the first `tool_calls` requests with a tool call.
 #[derive(Default)]
 struct Capture {
     requests: Mutex<Vec<ModelRequest>>,
@@ -37,9 +36,13 @@ impl bubblepaw_core::Branch for Capture {
         request: &ModelRequest,
         _: &dyn Fn(&Value) -> usize,
     ) -> bubblepaw_core::BranchView {
+        let srcs: Vec<_> = request
+            .messages
+            .iter()
+            .map(|m| json!({"source_id":m.id}))
+            .collect();
         bubblepaw_core::BranchView {
-            mapping: Ok(Some(serde_json::json!({"sources":request.messages.iter()
-                .map(|message| serde_json::json!({"source_id":message.id})).collect::<Vec<_>>()}))),
+            mapping: Ok(Some(json!({"sources":srcs}))),
             estimate: Ok(Some(10)),
         }
     }
@@ -72,12 +75,13 @@ impl Provider for Capture {
         let mut left = self.tool_calls.lock().unwrap();
         if *left > 0 {
             *left -= 1;
+            let tc = ToolCall {
+                id: format!("call-{left}"),
+                name: "read".into(),
+                arguments: json!({"path":"x"}),
+            };
             return Ok(ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: format!("call-{left}"),
-                    name: "read".into(),
-                    arguments: json!({"path":"x"}),
-                }],
+                tool_calls: vec![tc],
                 usage,
                 ..Default::default()
             });
@@ -116,15 +120,11 @@ fn fixture() -> Result<Fixture> {
     let session = store.create_session("Side calls")?.id;
     let registry = Arc::new(ProviderRegistry::new("script", provider.clone()));
     registry.set_usage_store(store.clone());
-    let roles = ModelRoles::for_models("script/model".into());
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles,
-            retry_base_delay: Duration::ZERO,
-        },
-        registry,
-        Some(trace.clone()),
-    )?;
+    let cfg = EpisodeModelConfig {
+        roles: ModelRoles::for_models("script/model".into()),
+        retry_base_delay: Duration::ZERO,
+    };
+    let models = HttpEpisodeModels::from_registry(cfg, registry, Some(trace.clone()))?;
     Ok(Fixture {
         provider,
         models,
@@ -136,14 +136,14 @@ fn fixture() -> Result<Fixture> {
     })
 }
 impl Fixture {
-    /// Send `parent` as the main lineage's last request, as the main loop does.
     fn parent(&self, parent: &ModelRequest) {
         let mut earlier = parent.clone();
         earlier.messages.pop();
         let ledger = self.store.cache_accounting();
-        let context = &ledger.context;
-        context.build(earlier, &self.session, "root", &[0]);
-        context.build(parent.clone(), &self.session, "root", &[0]);
+        ledger.context.build(earlier, &self.session, "root", &[0]);
+        ledger
+            .context
+            .build(parent.clone(), &self.session, "root", &[0]);
     }
     fn fork(&self, request: &ModelRequest, last: &str) -> EpisodeFork {
         self.models
@@ -163,10 +163,10 @@ impl Fixture {
         self.trace.flush(Duration::from_secs(3))?;
         Ok(std::fs::read_to_string(&self.path)?
             .lines()
-            .map(|line| serde_json::from_str::<Value>(line).map(|row| row["record"].clone()))
+            .map(|l| serde_json::from_str::<Value>(l).map(|r| r["record"].clone()))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .into_iter()
-            .filter(|row| row["kind"] == "context_built")
+            .filter(|r| r["kind"] == "context_built")
             .collect())
     }
     fn requests(&self) -> Vec<ModelRequest> {
@@ -174,18 +174,18 @@ impl Fixture {
     }
 }
 
-/// The main loop's last request: cold notes, then two source rows.
 fn parent() -> ModelRequest {
+    let tool = ToolDefinition {
+        name: "read".into(),
+        description: "Read a file".into(),
+        input_schema: json!({"type":"object"}),
+        read_only: true,
+        approval: Default::default(),
+    };
     ModelRequest {
         model: "script/model".into(),
         system_prompt: "main system".into(),
-        tools: vec![ToolDefinition {
-            name: "read".into(),
-            description: "Read a file".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: true,
-            approval: Default::default(),
-        }],
+        tools: vec![tool],
         reasoning_effort: Some(ReasoningEffort::Low),
         messages: vec![
             root_message("cold", "applied memory"),
@@ -205,14 +205,10 @@ fn summary(session: &str) -> SummaryInput {
         cap: 2000,
     }
 }
-
-/// The parent's bytes: system prompt, tools and the first `len` messages.
 fn prefix(request: &ModelRequest, len: usize) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&json!({
-        "system": request.system_prompt,
-        "tools": request.tools,
-        "messages": &request.messages[..len],
-    }))?)
+    Ok(serde_json::to_vec(
+        &json!({ "system": request.system_prompt, "tools": request.tools, "messages": &request.messages[..len] }),
+    )?)
 }
 const PARENT_TIERS: CacheTiers = CacheTiers {
     cold_end: Some(1),
@@ -232,25 +228,29 @@ async fn summary_fork_sends_the_parent_prefix_with_its_cache_tiers() -> Result<(
         .summarize_fork(summary(&f.session), f.fork(&parent, "m3"))
         .await?;
     let sent = f.requests();
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].output_schema.is_none());
-    assert_eq!(prefix(&sent[0], 3)?, prefix(&parent, 3)?);
-    // The measured summary control follows the prefix unchanged.
-    assert_eq!(sent[0].messages.len(), 5);
-    assert_eq!(sent[0].messages[3].role, Role::User);
-    assert!(sent[0].messages[3].text().starts_with("<harness>\n"));
+    assert!(
+        sent.len() == 1
+            && sent[0].output_schema.is_none()
+            && prefix(&sent[0], 3)? == prefix(&parent, 3)?
+    );
+    assert!(
+        sent[0].messages.len() == 5
+            && sent[0].messages[3].role == Role::User
+            && sent[0].messages[3].text().starts_with("<harness>\n")
+    );
     assert!(
         sent[0].messages[4]
             .text()
             .contains("SUMMARY RETURN CONTROL")
+            && sent[0].cache_tiers == Some(PARENT_TIERS)
     );
-    // The fork reads the block the parent's last request wrote.
-    assert_eq!(sent[0].cache_tiers, Some(PARENT_TIERS));
     let built = f.built()?;
     let fork = built.last().unwrap();
-    assert_eq!(fork["metrics"]["request_kind"], "summary_fork");
-    assert_eq!(fork["metrics"]["classification"]["kind"], "append");
-    assert_eq!(fork["metrics"]["declared"], false);
+    assert!(
+        fork["metrics"]["request_kind"] == "summary_fork"
+            && fork["metrics"]["classification"]["kind"] == "append"
+            && fork["metrics"]["declared"] == false
+    );
     Ok(())
 }
 
@@ -263,21 +263,14 @@ async fn fresh_side_calls_declare_why_they_are_not_forks() -> Result<()> {
     f.parent(&other);
     f.models.summarize(summary(&f.session)).await?;
     let sent = f.requests();
-    assert_eq!(sent.len(), 2);
-    assert!(sent.iter().all(|request| request.cache_tiers.is_none()));
-    let built = f.built()?;
-    let reasons: Vec<_> = built
-        .iter()
-        .map(|row| {
-            assert_eq!(row["metrics"]["declared"], true, "{row}");
-            (
-                row["metrics"]["request_kind"].as_str().unwrap(),
-                row["metrics"]["declaration_reason"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(reasons[0], ("summary", "side_call_episode_input"));
-    assert_eq!(reasons[1], ("summary", "side_call_episode_input"));
+    assert!(sent.len() == 2 && sent.iter().all(|r| r.cache_tiers.is_none()));
+    for row in f.built()? {
+        assert!(
+            row["metrics"]["declared"] == true
+                && row["metrics"]["request_kind"] == "summary"
+                && row["metrics"]["declaration_reason"] == "side_call_episode_input"
+        );
+    }
     Ok(())
 }
 
@@ -291,35 +284,37 @@ async fn a_tool_call_is_refused_once_then_the_fork_is_retried() -> Result<()> {
         .models
         .summarize_fork(summary(&f.session), f.fork(&parent, "m3"))
         .await?;
-    assert_eq!(result.usage.input_tokens, 24, "both attempts are billed");
+    assert_eq!(result.usage.input_tokens, 24);
     let sent = f.requests();
-    assert_eq!(sent.len(), 2);
-    let (first, retry) = (&sent[0], &sent[1]);
-    assert_eq!(retry.messages[..5], first.messages[..5]);
-    assert_eq!(retry.tools.len(), parent.tools.len());
-    let refusal = &retry.messages[5..];
-    assert_eq!(refusal.len(), 2);
-    assert_eq!(refusal[0].role, Role::Assistant);
-    assert_eq!(refusal[0].tool_calls[0].id, "call-0");
-    assert_eq!(refusal[1].role, Role::Tool);
-    assert_eq!(refusal[1].tool_call_id.as_deref(), Some("call-0"));
-    assert!(refusal[1].is_error);
-    assert_eq!(refusal[1].text(), "No tools in this task; answer in text.");
-    assert_eq!(retry.cache_tiers, Some(PARENT_TIERS));
+    assert!(
+        sent.len() == 2
+            && sent[1].messages[..5] == sent[0].messages[..5]
+            && sent[1].tools.len() == parent.tools.len()
+    );
+    let ref_msg = &sent[1].messages[5..];
+    assert!(
+        ref_msg.len() == 2
+            && ref_msg[0].role == Role::Assistant
+            && ref_msg[0].tool_calls[0].id == "call-0"
+    );
+    assert!(
+        ref_msg[1].role == Role::Tool
+            && ref_msg[1].tool_call_id.as_deref() == Some("call-0")
+            && ref_msg[1].is_error
+    );
+    assert!(
+        ref_msg[1].text() == "No tools in this task; answer in text."
+            && sent[1].cache_tiers == Some(PARENT_TIERS)
+    );
 
-    // A second tool call fails as before, after one retry.
-    let f = fixture()?;
-    f.parent(&parent);
-    *f.provider.tool_calls.lock().unwrap() = 2;
-    let error = f
+    let f2 = fixture()?;
+    f2.parent(&parent);
+    *f2.provider.tool_calls.lock().unwrap() = 2;
+    let error = f2
         .models
-        .summarize_fork(summary(&f.session), f.fork(&parent, "m3"))
+        .summarize_fork(summary(&f2.session), f2.fork(&parent, "m3"))
         .await
         .unwrap_err();
-    assert!(
-        error.to_string().contains("tool_call_returned"),
-        "{error:#}"
-    );
-    assert_eq!(f.requests().len(), 2);
+    assert!(error.to_string().contains("tool_call_returned") && f2.requests().len() == 2);
     Ok(())
 }

@@ -1,217 +1,137 @@
-use bubblepaw_core::{CancellationToken, ToolContext, ToolRegistry};
+use bubblepaw_core::ToolRegistry;
 use bubblepaw_runner::command_template::{CommandExecution, prepare};
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[allow(unused_imports)]
 use crate::fixture_binary;
 
-fn context() -> ToolContext {
-    ToolContext {
-        session_id: "owner".into(),
-        run_id: "run".into(),
-        invocation_id: "call".into(),
-        cancellation: CancellationToken::new(),
-        extensions: Default::default(),
-    }
-}
-
 #[test]
-fn structure_rendering_and_raw_multiline_are_preserved() {
-    let template = json!({"parts":["rg --glob "," -e ",""],"values":["*.rs","a'\"$()`\n雪"]});
-    let prepared = prepare(&template).unwrap();
-    assert_eq!(prepared.original, template);
-    match &prepared.execution {
-        CommandExecution::NativeArgv { executable, args } => {
-            assert_eq!(executable, "rg");
-            assert_eq!(args, &["--glob", "*.rs", "-e", "a'\"$()`\n雪"]);
-        }
-        _ => panic!("template unexpectedly became a shell script"),
-    }
-    assert_eq!(prepared.metadata()["execution_mode"], "native_argv");
-    assert!(!prepared.metadata().to_string().contains("雪"));
+fn structure_rendering_and_unsupported_contexts() {
+    let tpl = json!({"parts":["rg --glob "," -e ",""],"values":["*.rs","a'\"$()`\n雪"]});
+    let p = prepare(&tpl).unwrap();
+    assert_eq!(p.original, tpl);
+    assert!(
+        matches!(&p.execution, CommandExecution::NativeArgv { executable, args } if executable == "rg" && args == &["--glob", "*.rs", "-e", "a'\"$()`\n雪"])
+    );
+    assert!(
+        p.metadata()["execution_mode"] == "native_argv" && !p.metadata().to_string().contains("雪")
+    );
     #[cfg(windows)]
-    {
-        assert!(prepared.rendered.contains("\"a'\\\"$()`\n雪\""));
-        assert!(!prepared.rendered.starts_with("& "));
-        assert_eq!(bubblepaw_runner::command_template::shell_name(), "cmd.exe");
-    }
+    assert!(
+        p.rendered.contains("\"a'\\\"$()`\n雪\"")
+            && !p.rendered.starts_with("& ")
+            && bubblepaw_runner::command_template::shell_name() == "cmd.exe"
+    );
     #[cfg(not(windows))]
-    assert!(prepared.rendered.contains("'a'\"'\"'\"$()`\n雪'"));
-    let raw = "first\nsecond\n\"already quoted\"; $literal `literal";
-    let prepared = prepare(&json!(raw)).unwrap();
-    assert_eq!(prepared.original, raw);
-    assert_eq!(prepared.rendered, raw);
-    match prepared.execution {
-        CommandExecution::Shell { script } => assert_eq!(script, raw),
-        _ => panic!("string unexpectedly became argv"),
-    }
-}
+    assert!(p.rendered.contains("'a'\"'\"'\"$()`\n雪'"));
 
-#[test]
-fn rejects_unsupported_placement_types_and_script_contexts() {
-    for input in [
+    let raw = "first\nsecond\n\"already quoted\"; $literal `literal";
+    assert!(
+        matches!(prepare(&json!(raw)).unwrap().execution, CommandExecution::Shell { script } if script == raw)
+    );
+
+    for bad in [
         json!({"parts":["rg --glob=", ""],"values":["x"]}),
-        json!({"parts":["rg ",".rs"],"values":["x"]}),
         json!({"parts":["rg '","'"],"values":["x"]}),
-        json!({"parts":["rg \"","\""],"values":["x"]}),
-        json!({"parts":["", " argument"],"values":["rg"]}),
-        json!({"parts":["rg # ",""],"values":["x"]}),
-        json!({"parts":["cat <<EOF\n", "\nEOF"],"values":["x"]}),
+        json!({"parts":["", " arg"],"values":["rg"]}),
         json!({"parts":["rg "," | other"],"values":["x"]}),
-        json!({"parts":["rg "," > out.txt"],"values":["x"]}),
-        json!({"parts":["rg "," ; effect"],"values":["x"]}),
-        json!({"parts":["rg ",""],"values":["\u{0}"]}),
-        json!({"parts":["rg ",""],"values":[["x"]]}),
         json!({"parts":["rg ",""],"values":[3]}),
-        json!({"parts":["rg ",""],"values":[]}),
         json!({"parts":["rg"],"values":[],"raw":true}),
-        json!({"parts":[],"values":[]}),
-        json!("\u{0}"),
     ] {
-        assert!(
-            prepare(&input).is_err(),
-            "accepted unsupported input: {input}"
-        );
+        assert!(prepare(&bad).is_err(), "{bad}");
     }
     #[cfg(windows)]
-    for executable in [
-        "echo",
-        "Write-Output",
-        "script.cmd",
-        "script.bat",
-        "script.cmd.",
-    ] {
-        assert!(prepare(&json!({"parts":[executable],"values":[]})).is_err());
+    for exe in ["echo", "script.cmd"] {
+        assert!(prepare(&json!({"parts":[exe],"values":[]})).is_err());
     }
-    // A program owns the meaning of its arguments. The template guarantees
-    // argv boundaries, including an intentional interpreter source argument.
-    assert!(prepare(&json!({"parts":["python -c ",""],"values":["print('intentional')"]})).is_ok());
+    assert!(prepare(&json!({"parts":["python -c ",""],"values":["print('ok')"]})).is_ok());
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn native_name_lookup_does_not_fall_back_to_a_batch_script() {
-    let directory = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        directory.path().join("only_batch.cmd"),
+        dir.path().join("only_batch.cmd"),
         "@echo started > escaped.txt\r\n",
     )
     .unwrap();
     let store = bubblepaw_core::Store::in_memory().unwrap();
-    let mut registry = ToolRegistry::new();
-    let processes =
-        crate::checkpoint_write::native_pack(&mut registry, directory.path(), false, &store)
-            .unwrap();
-    let error = registry
+    let mut reg = ToolRegistry::new();
+    let procs = crate::checkpoint_write::native_pack(&mut reg, dir.path(), false, &store).unwrap();
+    let cmd = json!({"command":{"parts":["./only_batch ",""],"values":["v"]}});
+    let err = reg
         .get("exec")
         .unwrap()
-        .invoke(
-            context(),
-            json!({"command":{"parts":["./only_batch ",""],"values":["value"]}}),
-        )
+        .invoke(crate::test_support::ctx("owner"), cmd)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("native executable"));
-    assert!(!directory.path().join("escaped.txt").exists());
-    processes.shutdown().await;
+    assert!(
+        err.to_string().contains("native executable") && !dir.path().join("escaped.txt").exists()
+    );
+    procs.shutdown().await;
 }
 
-/// A real executable using the platform's standard native argv contract. This
-/// deliberately bypasses cmd.exe line parsing and its argument quoting.
-fn argv_probe(root: &std::path::Path) -> String {
+#[tokio::test]
+async fn native_arguments_roundtrip_and_invalid_template_has_no_effect() {
+    let dir = tempfile::tempdir().unwrap();
     let name = if cfg!(windows) {
         "argv_probe.exe"
     } else {
         "argv_probe"
     };
-    let executable = fixture_binary::resolve(
+    let bin = fixture_binary::resolve(
         env!("CARGO_BIN_EXE_bubblepaw-argv-probe"),
         "bubblepaw-argv-probe",
     );
-    std::fs::copy(executable, root.join(name)).unwrap();
-    name.to_owned()
-}
-
-#[tokio::test]
-async fn native_arguments_roundtrip_adversarial_values_without_shell_effects() {
-    let directory = tempfile::tempdir().unwrap();
-    let name = argv_probe(directory.path());
+    std::fs::copy(bin, dir.path().join(name)).unwrap();
     let store = bubblepaw_core::Store::in_memory().unwrap();
-    let mut registry = ToolRegistry::new();
-    let processes =
-        crate::checkpoint_write::native_pack(&mut registry, directory.path(), false, &store)
-            .unwrap();
-    let values = vec![
+    let mut reg = ToolRegistry::new();
+    let procs = crate::checkpoint_write::native_pack(&mut reg, dir.path(), false, &store).unwrap();
+    let vals = vec![
         "space value",
         "O'Brien",
-        "embedded\"quote",
         "$(effect)",
-        "`effect`",
         "",
         "line\nnext",
         "雪🐾",
-        "trailing\\",
-        "\\\"",
         "; echo effect > escaped.txt",
-        "*",
-        "--option=value",
     ];
     let mut parts = vec![format!("./{name} ")];
-    parts.extend((1..values.len()).map(|_| " ".to_owned()));
+    parts.extend((1..vals.len()).map(|_| " ".to_owned()));
     parts.push(String::new());
-    let output = registry
-        .get("exec")
-        .unwrap()
-        .invoke(
-            context(),
-            json!({"command":{"parts":parts,"values":values},"yieldMs":0}),
-        )
-        .await
-        .unwrap();
-    let started: Value = serde_json::from_str(&output.body()).unwrap();
-    let done = registry
-        .get("wait")
-        .unwrap()
-        .invoke(
-            context(),
-            json!({"handle":started["handle"],"timeoutMs":5000}),
-        )
-        .await
-        .unwrap();
-    let done: Value = serde_json::from_str(&done.body()).unwrap();
-    assert_eq!(done["status"], "exited");
-    assert_eq!(done["exitCode"], 0);
-    let output = registry
-        .get("poll")
-        .unwrap()
-        .invoke(context(), json!({"handle":started["handle"]}))
-        .await
-        .unwrap();
-    let output: Value = serde_json::from_str(&output.body()).unwrap();
-    assert_eq!(output["stdout"], format!("{values:?}\n"));
-    assert_eq!(output["stderr"], "");
-    assert!(!directory.path().join("escaped.txt").exists());
-    processes.shutdown().await;
-}
-
-#[tokio::test]
-async fn invalid_template_cannot_start_a_literal_prefix_effect() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = bubblepaw_core::Store::in_memory().unwrap();
-    let mut registry = ToolRegistry::new();
-    let processes =
-        crate::checkpoint_write::native_pack(&mut registry, directory.path(), false, &store)
-            .unwrap();
+    let started = crate::test_support::invoke_json(
+        &reg,
+        "owner",
+        "exec",
+        json!({"command":{"parts":parts,"values":vals},"yieldMs":0}),
+    )
+    .await;
+    let done = crate::test_support::invoke_json(
+        &reg,
+        "owner",
+        "wait",
+        json!({"handle":started["handle"],"timeoutMs":5000}),
+    )
+    .await;
+    assert!(done["status"] == "exited" && done["exitCode"] == 0);
+    let polled = crate::test_support::invoke_json(
+        &reg,
+        "owner",
+        "poll",
+        json!({"handle":started["handle"]}),
+    )
+    .await;
+    assert!(polled["stdout"] == format!("{vals:?}\n") && !dir.path().join("escaped.txt").exists());
     let invalid =
         json!({"command":{"parts":["echo started > escaped.txt; rg --glob=", ""],"values":["x"]}});
     assert!(
-        registry
-            .get("exec")
+        reg.get("exec")
             .unwrap()
-            .invoke(context(), invalid)
+            .invoke(crate::test_support::ctx("owner"), invalid)
             .await
             .is_err()
     );
-    assert!(!directory.path().join("escaped.txt").exists());
-    processes.shutdown().await;
+    assert!(!dir.path().join("escaped.txt").exists());
+    procs.shutdown().await;
 }

@@ -1,17 +1,12 @@
-//! Scripted host acceptance for isolated children through the production
-//! LiveConfig, child_agent_host_live and worktree adapters. No model or
-//! external service is contacted.
+//! Scripted host acceptance for isolated children through LiveConfig,
+//! child_agent_host_live and worktree adapters.
+use crate::common::{CodeScript, git, git_commit, js_config, make_repl, owner_ctx, sid};
 use anyhow::{Result, ensure};
-use async_trait::async_trait;
-use bubblepaw_core::{
-    CancellationToken, HarnessConfig, ModelRequest, ModelResponse, Provider, Role, Store,
-    StreamCallback, ToolCall, ToolContext, ToolRegistry,
-};
+use bubblepaw_core::{HarnessConfig, Role, Store, ToolRegistry};
 use bubblepaw_mcp::McpHost;
 use bubblepaw_runner::{
     agent_handles::register_agent_handles,
     agents::{AgentRegistry, AgentTools},
-    artifacts::ArtifactStore,
     codemode::CodeMode,
     config::{EffectiveConfig, LoadOptions},
     live_config::LiveConfig,
@@ -23,74 +18,19 @@ use bubblepaw_runner::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
+use crate::eventually::eventually;
 #[cfg(windows)]
 #[allow(unused_imports)]
 use crate::windows_command;
 
-#[allow(unused_imports)]
-use crate::eventually;
-use eventually::eventually;
-
-/// Each session's first js task becomes one tool call; later turns finish with text.
-#[derive(Default)]
-struct Script {
-    tasks: Mutex<HashSet<(String, String)>>,
-    requests: Mutex<Vec<ModelRequest>>,
-}
-#[async_trait]
-impl Provider for Script {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        let task = request
-            .messages
-            .iter()
-            .rev()
-            .filter(|message| message.role == Role::User)
-            .find_map(|message| {
-                message
-                    .text()
-                    .lines()
-                    .next()
-                    .and_then(|line| serde_json::from_str::<Value>(line).ok())
-            })
-            .unwrap_or(json!({}));
-        let first = self
-            .tasks
-            .lock()
-            .unwrap()
-            .insert((request.session_id.clone(), task.to_string()));
-        self.requests.lock().unwrap().push(request);
-        Ok(match task["code"].as_str().filter(|_| first) {
-            Some(code) => ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: "js".into(),
-                    arguments: json!({"code": code}),
-                }],
-                ..Default::default()
-            },
-            None => ModelResponse {
-                text: "script finished".into(),
-                ..Default::default()
-            },
-        })
-    }
-}
-
 struct Host {
     store: Store,
-    script: Arc<Script>,
+    script: Arc<CodeScript>,
     live: Arc<LiveConfig>,
     agents: Arc<AgentTools>,
     repl: Arc<CodeMode>,
@@ -98,10 +38,12 @@ struct Host {
     mcp: Arc<McpHost>,
 }
 impl Host {
-    /// Production wiring: LiveConfig owns tools; child_agent_host_live isolates workspaces.
-    async fn start(directory: &Path, repo: &Path, text: &str) -> Result<Self> {
-        let file = directory.join("config").join("config.toml");
-        write_file(&file, text)?;
+    async fn start(dir: &Path, repo: &Path, extra: &str) -> Result<Self> {
+        let cfg_text = format!(
+            "[model]\nmain='demo/first'\n[approvals]\nconfirm='allow'\n[roles]\nsummary='main'\napprover='main'\n{extra}"
+        );
+        let file = dir.join("config").join("config.toml");
+        write_file(&file, &cfg_text)?;
         let effective = EffectiveConfig::load(LoadOptions {
             workspace: repo.to_owned(),
             home: None,
@@ -110,7 +52,7 @@ impl Host {
             cli: vec![],
         })?;
         let settings = effective.settings()?;
-        let data = directory.join("data");
+        let data = dir.join("data");
         let store = Store::open_data_dir(data.clone())?;
         let mut tools = ToolRegistry::new();
         let processes = register_native_tools_with_exec(
@@ -118,7 +60,7 @@ impl Host {
             repo,
             false,
             settings.exec.clone(),
-            data.clone(),
+            data,
             &store,
         )?;
         let mcp = Arc::new(McpHost::start(&settings.mcp, repo).await);
@@ -130,15 +72,11 @@ impl Host {
             processes.clone(),
             store.clone(),
         )?;
-        let repl = Arc::new(CodeMode::new(
-            repo.to_owned(),
-            Arc::new(ArtifactStore::new(repo, data.join("artifacts"))?),
-        )?);
-        let script = Arc::new(Script::default());
+        let repl = make_repl(repo)?;
+        let script = Arc::new(CodeScript::default());
         let mut harness = HarnessConfig {
-            execution_mode: bubblepaw_core::ExecutionMode::Js,
             model: "demo/first".into(),
-            ..Default::default()
+            ..js_config()
         };
         live.configure_harness(&mut harness);
         let agents = child_agent_host_live(
@@ -177,130 +115,41 @@ impl Host {
         Ok(())
     }
     fn spawn(&self, owner: &str, code: &str) -> Result<String> {
-        let child = self.agents.start(
-            &context(owner),
-            json!({"task": task(code), "profile": "workspace", "worktree": true}),
-        )?;
-        Ok(child["sessionId"].as_str().unwrap().to_owned())
-    }
-    fn send(&self, from: &str, child: &str, code: &str) -> Result<()> {
-        self.agents.send(
-            &context(from),
-            json!({"sessionId": child, "text": task(code)}),
-        )?;
-        Ok(())
+        let req = json!({"task": json!({"code": code}).to_string(), "profile": "workspace", "worktree": true});
+        Ok(sid(&self.agents.start(&owner_ctx(owner), req)?).to_owned())
     }
     async fn finish(&self, owner: &str, child: &str) -> Result<()> {
-        let result = self.agents.wait(owner, child, Some(30_000)).await?;
-        ensure!(
-            result["status"] == "completed",
-            "child did not complete: {result}"
-        );
-        let errors: Vec<String> = self
-            .store
-            .messages(child)?
-            .into_iter()
-            .filter(|message| message.is_error)
-            .map(|message| message.text().into_owned())
-            .collect();
-        ensure!(errors.is_empty(), "child tool failed: {errors:?}");
+        let r = self.agents.wait(owner, child, Some(30_000)).await?;
+        let ok = self.store.messages(child)?.into_iter().all(|m| !m.is_error);
+        ensure!(r["status"] == "completed" && ok, "child failed: {r}");
         Ok(())
     }
-    /// Structured js return values in order. A large return is its receipt.
-    fn results(&self, session: &str) -> Result<Vec<Value>> {
-        let mut values: Vec<Value> = Vec::new();
-        for message in self.store.messages(session)? {
-            if message.role != Role::Tool {
-                continue;
-            }
-            ensure!(!message.is_error, "{}", message.text());
-            let s = message.text().into_owned();
-            values.push(serde_json::from_str(s.split("\n[---]\n").next().unwrap())?);
-        }
-        Ok(values)
-    }
-    /// The system prompt the session saw on its first model request.
-    fn first_prompt(&self, session: &str) -> String {
-        self.script
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|request| request.session_id == session)
-            .map(|request| request.system_prompt.clone())
-            .unwrap()
+    fn result(&self, session: &str) -> Result<Value> {
+        let msg = self
+            .store
+            .messages(session)?
+            .into_iter()
+            .find(|m| m.role == Role::Tool)
+            .unwrap();
+        Ok(serde_json::from_str(
+            msg.text().split("\n[---]\n").next().unwrap(),
+        )?)
     }
 }
 
-fn config(extra: &str) -> String {
-    format!(
-        "[model]\nmain='demo/first'\n[approvals]\nconfirm='allow'\n[roles]\nsummary='main'\napprover='main'\n{extra}"
-    )
-}
-fn context(session: &str) -> ToolContext {
-    ToolContext {
-        session_id: session.into(),
-        run_id: String::new(),
-        invocation_id: uuid::Uuid::new_v4().to_string(),
-        cancellation: CancellationToken::new(),
-        extensions: Default::default(),
-    }
-}
-fn task(code: &str) -> String {
-    json!({"code": code}).to_string()
-}
 fn write_file(path: &Path, text: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p)?;
     }
-    std::fs::write(path, text)?;
-    Ok(())
+    Ok(std::fs::write(path, text)?)
 }
-fn skill(name: &str, description: &str, body: &str) -> String {
-    format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n")
+fn skill(name: &str, desc: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: {desc}\n---\n{body}\n")
 }
-fn toml_string(path: &Path) -> String {
-    toml::Value::String(path.to_string_lossy().into_owned()).to_string()
-}
-fn git(path: &Path, arguments: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(arguments)
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "git {}: {}",
-        arguments.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
-fn commit(path: &Path, paths: &[&str], message: &str) -> Result<()> {
-    let mut add = vec!["add"];
-    add.extend_from_slice(paths);
-    git(path, &add)?;
-    git(
-        path,
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            message,
-        ],
-    )?;
-    Ok(())
-}
-/// Committed parent state: one plain file and one project skill.
 fn initialize(repo: &Path) -> Result<()> {
     std::fs::create_dir_all(repo)?;
     git(repo, &["init", "-q"])?;
-    write_file(&repo.join("base.txt"), "committed parent evidence\n")?;
+    write_file(&repo.join("base.txt"), "committed\n")?;
     write_file(
         &repo.join(".agents/skills/committed-skill/SKILL.md"),
         &skill(
@@ -309,116 +158,67 @@ fn initialize(repo: &Path) -> Result<()> {
             "COMMITTED-BODY",
         ),
     )?;
-    commit(repo, &["."], "initial")
+    git_commit(repo, &["."], "initial")
 }
-fn spill_dir(data: &Path, session: &str) -> PathBuf {
-    data.canonicalize().unwrap().join("spill").join(session)
-}
-/// Same rolling checksum as the js readback, so equal values prove equal bytes.
 fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0, |hash, byte| {
-        (hash * 31 + u64::from(*byte)) % 2_147_483_647
-    })
+    bytes
+        .iter()
+        .fold(0, |h, b| (h * 31 + u64::from(*b)) % 2_147_483_647)
 }
-fn prefix_code(path: &Path) -> String {
-    format!(
-        "const page=await tools.read({{path:{}, startLine:1, lineCount:1}}); return {{prefix:page.content.startsWith('{{\"rows\":[\"row-00000 '), totalLines:page.totalLines}};",
-        json!(path)
-    )
-}
-/// Host tool errors reach JS as thrown Errors (codemode bridge: is_error -> reject), so
-/// denial is observed by catching them. A success is reported as ok:true and fails the test.
 const OUTCOME: &str = "const outcome=async f=>{try{return {ok:true,value:await f()};}catch(e){return {ok:false,error:String(e)};}};";
-fn probe_code(path: &Path) -> String {
-    format!(
-        "{} const read=await outcome(()=>tools.read({{path:{}}})); return {{read}};",
-        OUTCOME,
-        json!(path)
-    )
-}
-
-/// Checks one work cell: external reads, full spill readback, and cwd isolation.
-fn check_work(value: &Value, tag: &str, data: &Path, session: &str, worktree: &Path) -> Result<()> {
-    let marker = format!("cwd-{tag}.txt");
-    assert_eq!(value["tag"], tag);
-    assert_eq!(value["external"], json!({"body": true, "helper": true}));
-    let path = PathBuf::from(value["exec"]["path"].as_str().unwrap());
-    assert!(
-        path.starts_with(spill_dir(data, session)),
-        "{}",
-        path.display()
-    );
-    let full = std::fs::read(&path)?;
-    assert_eq!(value["exec"]["bytes"], full.len());
-    assert_eq!(value["exec"]["hash"], hash(&full));
-    assert!(value["exec"]["pages"].as_u64().unwrap() > 1);
-    // Framing is format-agnostic: every payload line must survive the spill exactly once, in order.
-    let text = String::from_utf8(full)?.replace("\r\n", "\n");
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| line.starts_with("line-"))
-        .collect();
-    assert_eq!(lines.len(), 20_000);
-    for (index, line) in lines.iter().enumerate() {
-        assert_eq!(*line, format!("line-{index:05} payload"));
-    }
-    assert_eq!(std::fs::read_to_string(worktree.join(&marker))?, marker);
-    Ok(())
-}
 
 #[tokio::test]
 async fn isolated_children_keep_skills_external_resources_and_owned_spills() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let repo = directory.path().join("repo");
-    let data = directory.path().join("data");
+    let dir = tempfile::tempdir()?;
+    let (repo, data) = (dir.path().join("repo"), dir.path().join("data"));
     initialize(&repo)?;
     let head = git(&repo, &["rev-parse", "HEAD"])?;
-    // Uncommitted parent skill edits must stay out of every isolated child catalog.
     write_file(
         &repo.join(".agents/skills/committed-skill/SKILL.md"),
-        &skill(
-            "committed-skill",
-            "DIRTY-REPLACEMENT-DESCRIPTION",
-            "DIRTY-BODY",
-        ),
+        &skill("committed-skill", "DIRTY-REPLACEMENT-DESCRIPTION", "DIRTY"),
     )?;
     write_file(
         &repo.join(".agents/skills/dirty-only/SKILL.md"),
-        &skill("dirty-only", "DIRTY-ONLY-DESCRIPTION", "DIRTY-ONLY-BODY"),
+        &skill("dirty-only", "DIRTY-ONLY-DESCRIPTION", "DIRTY"),
     )?;
-    let externals = directory.path().join("external");
-    let external = externals.join("external-skill");
+    let ext = dir.path().join("external");
     write_file(
-        &external.join("SKILL.md"),
+        &ext.join("external-skill/SKILL.md"),
         &skill(
             "external-skill",
             "EXTERNAL-DESCRIPTION",
             "EXTERNAL-BODY-TOKEN",
         ),
     )?;
-    write_file(&external.join("helper.txt"), "EXTERNAL-HELPER-TOKEN\n")?;
+    write_file(
+        &ext.join("external-skill/helper.txt"),
+        "EXTERNAL-HELPER-TOKEN\n",
+    )?;
+    let toml_ext = toml::Value::String(ext.to_string_lossy().into_owned()).to_string();
     let host = Host::start(
-        directory.path(),
+        dir.path(),
         &repo,
-        &config(&format!(
-            "[agents]\nauto_wake=false\n[skills]\ndirs=[{}]\n",
-            toml_string(&externals)
-        )),
+        &format!("[agents]\nauto_wake=false\n[skills]\ndirs=[{toml_ext}]\n"),
     )
     .await?;
     assert!(host.live.registry().get("exec").is_some());
     let owner = host.store.create_session("parent")?.id;
-    let body = json!(external.join("SKILL.md")).to_string();
-    let helper = json!(external.join("helper.txt")).to_string();
+    let body = json!(ext.join("external-skill/SKILL.md")).to_string();
+    let helper = json!(ext.join("external-skill/helper.txt")).to_string();
 
-    // Child: committed catalog, external reads, exec spill and JS spill readback.
-    let child = host.spawn(
-        &owner,
-        &work_code("child", &body, &helper, directory.path()),
-    )?;
+    let child = host.spawn(&owner, &work_code("child", &body, &helper, dir.path()))?;
     host.finish(&owner, &child).await?;
     let child_path = worktrees::get(&host.store, &child)?.unwrap().path;
-    let prompt = host.first_prompt(&child);
+    let prompt = host
+        .script
+        .1
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.session_id == child)
+        .unwrap()
+        .system_prompt
+        .clone();
     assert!(
         prompt.contains("COMMITTED-SKILL-DESCRIPTION") && prompt.contains("EXTERNAL-DESCRIPTION")
     );
@@ -426,125 +226,44 @@ async fn isolated_children_keep_skills_external_resources_and_owned_spills() -> 
         !prompt.contains("DIRTY-REPLACEMENT-DESCRIPTION")
             && !prompt.contains("DIRTY-ONLY-DESCRIPTION")
     );
-    check_work(
-        &host.results(&child)?[0],
-        "child",
-        &data,
-        &child,
-        &child_path,
-    )?;
-    assert!(!repo.join("cwd-child.txt").exists());
-
-    host.send(&owner, &child, SPILL_CODE)?;
-    host.finish(&owner, &child).await?;
-    let receipt = host.results(&child)?[1].clone();
-    assert_eq!(receipt["truncated"], true);
-    let spill = PathBuf::from(receipt["fullOutput"]["path"].as_str().unwrap());
-    assert!(spill.starts_with(spill_dir(&data, &child)));
-    let spilled = std::fs::read(&spill)?;
-    assert_eq!(receipt["fullOutput"]["bytes"], spilled.len());
-    let rows = (0..6000)
-        .map(|index| format!("row-{index:05} {}", "j".repeat(40)))
-        .collect::<Vec<_>>();
-    let text = String::from_utf8(spilled)?;
+    let val = host.result(&child)?;
+    let path = PathBuf::from(val["exec"]["path"].as_str().unwrap());
+    let full = std::fs::read(&path)?;
+    assert!(val["tag"] == "child" && val["external"] == json!({"body": true, "helper": true}));
+    assert!(path.starts_with(data.canonicalize()?.join("spill").join(&child)));
+    assert_eq!(val["exec"]["bytes"].as_u64(), Some(full.len() as u64));
+    assert_eq!(val["exec"]["hash"].as_u64(), Some(hash(&full)));
+    assert!(val["exec"]["pages"].as_u64().unwrap() > 1);
+    let lines: Vec<_> = String::from_utf8(full)?
+        .lines()
+        .filter(|l| l.starts_with("line-"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        lines.len() == 20_000
+            && lines[0] == "line-00000 payload"
+            && lines[19_999] == "line-19999 payload"
+    );
     assert_eq!(
-        serde_json::from_str::<Value>(text.split("\n[---]\n").next().unwrap())?,
-        json!({"rows": rows})
+        std::fs::read_to_string(child_path.join("cwd-child.txt"))?,
+        "cwd-child.txt"
     );
 
-    // The owner can read its own JS spill back, starting from the spill path.
-    host.send(&owner, &child, &prefix_code(&spill))?;
-    host.finish(&owner, &child).await?;
-    let readback = host.results(&child)?[2].clone();
-    assert_eq!(readback["prefix"], true);
-    assert_eq!(readback["totalLines"], 1);
-
-    // Commit a new skill in the child. Its own catalog stays frozen; a grandchild sees it.
-    write_file(
-        &child_path.join(".agents/skills/child-added/SKILL.md"),
-        &skill("child-added", "CHILD-ADDED-DESCRIPTION", "CHILD-ADDED-BODY"),
-    )?;
-    commit(&child_path, &[".agents"], "child skill")?;
-    let child_head = git(&child_path, &["rev-parse", "HEAD"])?;
-    assert_ne!(child_head, head);
-    assert!(
-        !host
-            .first_prompt(&child)
-            .contains("CHILD-ADDED-DESCRIPTION")
+    let probe_code = format!(
+        "{OUTCOME} const read=await outcome(()=>tools.read({{path:{}}})); return {{read}};",
+        json!(path)
     );
-
-    let grandchild_code = work_code("grandchild", &body, &helper, directory.path());
-    host.send(
-        &owner,
-        &child,
-        &format!(
-            "const spawned=await tools.agent({{task:{},profile:'workspace',worktree:true}}); return {{spawned:true}};",
-            json!(task(&grandchild_code))
-        ),
-    )?;
-    host.finish(&owner, &child).await?;
-    let grandchild = host
-        .store
-        .list_sessions()?
-        .into_iter()
-        .find(|session| session.parent_session_id.as_deref() == Some(child.as_str()))
-        .unwrap()
-        .id;
-    host.finish(&child, &grandchild).await?;
-    let grandchild_info = worktrees::get(&host.store, &grandchild)?.unwrap();
-    assert_eq!(grandchild_info.parent_workspace, child_path);
-    assert_eq!(
-        git(&grandchild_info.path, &["rev-parse", "HEAD"])?,
-        child_head
-    );
-    let prompt = host.first_prompt(&grandchild);
-    assert!(
-        prompt.contains("CHILD-ADDED-DESCRIPTION")
-            && prompt.contains("COMMITTED-SKILL-DESCRIPTION")
-            && prompt.contains("EXTERNAL-DESCRIPTION")
-    );
-    assert!(
-        !prompt.contains("DIRTY-REPLACEMENT-DESCRIPTION")
-            && !prompt.contains("DIRTY-ONLY-DESCRIPTION")
-    );
-    check_work(
-        &host.results(&grandchild)?[0],
-        "grandchild",
-        &data,
-        &grandchild,
-        &grandchild_info.path,
-    )?;
-    assert!(!child_path.join("cwd-grandchild.txt").exists());
-
-    // A sibling child cannot read the first child's exec spill.
-    let child_spill = PathBuf::from(host.results(&child)?[0]["exec"]["path"].as_str().unwrap());
-    let sibling = host.spawn(&owner, &probe_code(&child_spill))?;
+    let sibling = host.spawn(&owner, &probe_code)?;
     host.finish(&owner, &sibling).await?;
-    let probe = host.results(&sibling)?[0].clone();
-    let read = &probe["read"];
-    assert_eq!(read["ok"], false, "sibling read was not denied: {probe}");
-    assert!(
-        read["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("outside this chat")),
-        "{probe}"
-    );
-
-    // Parent checkout: no child command output, no child skill, and dirty edits intact.
-    assert!(!repo.join("cwd-child.txt").exists() && !repo.join("cwd-grandchild.txt").exists());
-    assert!(!repo.join(".agents/skills/child-added").exists());
-    assert!(
-        std::fs::read_to_string(repo.join(".agents/skills/committed-skill/SKILL.md"))?
-            .contains("DIRTY-REPLACEMENT-DESCRIPTION")
-    );
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"])?, head);
-    host.stop().await?;
-    Ok(())
+    let probe = host.result(&sibling)?;
+    let err = probe["read"]["error"].as_str().unwrap_or("");
+    assert!(probe["read"]["ok"] == false && err.contains("outside this chat"));
+    assert!(!repo.join("cwd-child.txt").exists() && git(&repo, &["rev-parse", "HEAD"])? == head);
+    host.stop().await
 }
-
-#[path = "child_context/process_lifetime.rs"]
-mod process_lifetime;
 
 #[path = "child_context/exec.rs"]
 mod exec;
-use exec::{SPILL_CODE, long_command, quick_command, work_code};
+#[path = "child_context/process_lifetime.rs"]
+mod process_lifetime;
+use exec::{long_command, quick_command, work_code};

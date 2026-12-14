@@ -1,39 +1,36 @@
 //! Keep transport adapters from acquiring their own host implementation again.
 use std::{fs, path::Path};
 
-fn transport(name: &str) -> bool {
-    name == "main.rs"
-        || name == "question_stdio.rs"
-        || name.starts_with("stdio")
-        || name.starts_with("cli")
-}
-
 fn scan(dir: &Path, failures: &mut Vec<String>) {
     let tests = regex::Regex::new(r"(?m)^#\[cfg\(test\)\]\s*\nmod ").unwrap();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
+    for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
         if path.is_dir() {
             scan(&path, failures);
             continue;
         }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name == "tests.rs" || name.ends_with("_tests.rs") {
-            continue;
-        }
-        if path.extension().is_none_or(|extension| extension != "rs") || !transport(name) {
+        let transport = matches!(name, "main.rs" | "question_stdio.rs")
+            || name.starts_with("stdio")
+            || name.starts_with("cli");
+        if name == "tests.rs"
+            || name.ends_with("_tests.rs")
+            || path.extension().is_none_or(|e| e != "rs")
+            || !transport
+        {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();
-        // Comments describe the architecture and are not references to host APIs.
-        let production = tests.split(&source).next().unwrap_or(&source);
-        let code = production
+        let code: String = tests
+            .split(&source)
+            .next()
+            .unwrap_or(&source)
             .lines()
-            .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+            .map(|l| l.split_once("//").map_or(l, |(c, _)| c))
             .collect::<Vec<_>>()
             .join("\n");
-        for identifier in [
+        for id in [
             "SessionControl",
             "Harness::start",
             "decide_from",
@@ -48,17 +45,16 @@ fn scan(dir: &Path, failures: &mut Vec<String>) {
             ".background(",
             ".jobs(",
         ] {
-            if code.contains(identifier) {
-                failures.push(format!("{}: {identifier}", path.display()));
+            if code.contains(id) {
+                failures.push(format!("{}: {id}", path.display()));
             }
         }
-        for pattern in [
+        for pat in [
             r"\bharness\s*\.\s*(start|start_resume|steer_from|followup_from|cancel|cancel_from|decide|decide_from|wait_for_idle|pending_approvals|snapshot_with|events_after|subscribe)\s*\(",
             r"\bquestions\s*\.\s*(answer|pending|cancel|answer_child_as_user)\s*\(",
         ] {
-            let expression = regex::Regex::new(pattern).unwrap();
-            for found in expression.find_iter(&code) {
-                failures.push(format!("{}: {}", path.display(), found.as_str()));
+            for m in regex::Regex::new(pat).unwrap().find_iter(&code) {
+                failures.push(format!("{}: {}", path.display(), m.as_str()));
             }
         }
     }

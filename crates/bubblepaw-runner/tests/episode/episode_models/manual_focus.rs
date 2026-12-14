@@ -5,9 +5,8 @@ async fn manual_focus_is_an_extra_summary_instruction_for_one_request() -> Resul
     let provider = serve(vec![
         chat("# Episode\nExact decisions."),
         chat("# Episode\nExact decisions."),
-    ])
-    .await;
-    let adapter = models(&provider, false);
+    ]);
+    let adapter = models(&provider);
     let mut focused = summary();
     focused.focus = Some("Preserve exact file paths and failed attempts".into());
     adapter.summarize(focused).await?;

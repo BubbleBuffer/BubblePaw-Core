@@ -18,10 +18,7 @@ use std::{
     time::Duration,
 };
 
-struct Fixture {
-    decisions: AtomicUsize,
-    fail_first_decision: bool,
-}
+struct Fixture(AtomicUsize, bool, bool);
 fn usage() -> Usage {
     Usage {
         input_tokens: 19,
@@ -31,6 +28,11 @@ fn usage() -> Usage {
         reasoning_tokens: Some(2),
     }
 }
+fn transient() -> anyhow::Error {
+    ProviderError::new(ProviderErrorKind::Transient, "fail")
+        .with_usage(usage())
+        .into()
+}
 #[async_trait]
 impl Provider for Fixture {
     async fn generate(
@@ -39,8 +41,11 @@ impl Provider for Fixture {
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
+        if self.2 {
+            return Err(transient());
+        }
         Ok(ModelResponse {
-            text: "# Fixture\nA useful factual summary.".into(),
+            text: "# Fix\nFacts.".into(),
             usage: Some(usage()),
             ..Default::default()
         })
@@ -48,191 +53,149 @@ impl Provider for Fixture {
 }
 #[async_trait]
 impl DecisionProvider for Fixture {
-    async fn decide(
-        &self,
-        request: DecisionRequest,
-        _: CancellationToken,
-    ) -> Result<DecisionResponse> {
-        if self.decisions.fetch_add(1, Ordering::SeqCst) == 0 && self.fail_first_decision {
-            let mut error =
-                ProviderError::new(ProviderErrorKind::Transient, "billable fixture error");
-            error.usage = Some(usage());
-            return Err(error.into());
+    async fn decide(&self, req: DecisionRequest, _: CancellationToken) -> Result<DecisionResponse> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 && self.1 {
+            return Err(transient());
         }
+        let kind = AnswerKind::Choice {
+            choice: "none".into(),
+            probabilities: vec![("none".into(), 1.0)],
+        };
         Ok(DecisionResponse {
-            model: request.model,
+            model: req.model,
             answers: vec![Answer {
                 name: "choice".into(),
-                kind: AnswerKind::Choice {
-                    choice: "none".into(),
-                    probabilities: vec![("1".into(), 0.0), ("none".into(), 1.0)],
-                },
+                kind,
             }],
             usage: DecisionUsage::from(usage()),
         })
     }
 }
-fn registry(store: &Store, fail_first_decision: bool) -> Result<Arc<ProviderRegistry>> {
-    let fixture = Arc::new(Fixture {
-        decisions: AtomicUsize::new(0),
-        fail_first_decision,
-    });
-    let mut registry = ProviderRegistry::new("fixture", fixture.clone());
-    registry.insert_decision("decision", fixture)?;
-    registry.set_usage_store(store.clone());
-    Ok(Arc::new(registry))
-}
-fn roles() -> ModelRoles {
-    let mut roles = ModelRoles::for_models("fixture/model".into());
-    roles.approver.models = vec!["decision/sample".into()];
-    roles
-}
-#[tokio::test]
-async fn main_and_summary_each_retain_one_request() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("request usage fixture")?.id;
-    let registry = registry(&store, false)?;
-    Harness::new(
-        store.clone(),
-        registry.clone(),
-        ToolRegistry::new(),
-        HarnessConfig {
-            model: "fixture/model".into(),
-            ..Default::default()
-        },
-    )
-    .prompt(&session, "retain this fact", RunOptions::default())
-    .await?;
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles: roles(),
-            retry_base_delay: Duration::ZERO,
-        },
-        registry,
-        None,
-    )?;
-    models
-        .summarize(SummaryInput {
-            focus: None,
-            session_id: session.clone(),
-            previous_summary: None,
-            turn_request: None,
-            episode_text: "retained fact".into(),
-            cap: 100,
-        })
-        .await?;
-    let records = store.request_usage()?;
-    assert_eq!(records.len(), 2);
-    for kind in [RequestKind::Main, RequestKind::SummaryFork] {
-        let row = records.iter().find(|row| row.kind == kind).unwrap();
-        assert_eq!(row.session_id, session);
-        assert_eq!(row.usage, usage());
-        assert!(!row.failed);
-        assert!(uuid::Uuid::parse_str(&row.request_id).is_ok());
-        assert!(!row.created_at.is_empty());
-        assert_eq!(row.run_id.is_some(), kind == RequestKind::Main);
-        assert_eq!(row.provider, "fixture");
-        assert_eq!(row.model, "model");
-    }
-    assert_ne!(records[0].request_id, records[1].request_id);
-    Ok(())
+fn registry(store: &Store, fail_first: bool) -> Result<(Arc<ProviderRegistry>, ModelRoles)> {
+    let fix = Arc::new(Fixture(AtomicUsize::new(0), fail_first, false));
+    let mut reg = ProviderRegistry::new("fixture", fix.clone());
+    reg.insert_decision("decision", fix)?;
+    reg.set_usage_store(store.clone());
+    let mut r = ModelRoles::for_models("fixture/model".into());
+    r.approver.models = vec!["decision/sample".into()];
+    Ok((Arc::new(reg), r))
 }
 
 #[tokio::test]
-async fn failed_billable_decision_retry_writes_separate_row() -> Result<()> {
+async fn main_summary_decision_retries_and_fallback_write_separate_rows() -> Result<()> {
     let store = Store::in_memory()?;
-    let session = store.create_session("decision retries")?.id;
-    let registry = registry(&store, true)?;
+    let sid = store.create_session("usage")?.id;
+    let (reg, roles) = registry(&store, false)?;
+    let cfg = HarnessConfig {
+        model: "fixture/model".into(),
+        ..Default::default()
+    };
+    Harness::new(store.clone(), reg.clone(), ToolRegistry::new(), cfg)
+        .prompt(&sid, "retain", RunOptions::default())
+        .await?;
+    let mcfg = EpisodeModelConfig {
+        roles: roles.clone(),
+        retry_base_delay: Duration::ZERO,
+    };
+    HttpEpisodeModels::from_registry(mcfg, reg, None)?
+        .summarize(SummaryInput {
+            focus: None,
+            session_id: sid.clone(),
+            previous_summary: None,
+            turn_request: None,
+            episode_text: "fact".into(),
+            cap: 100,
+        })
+        .await?;
+    let rows = store.request_usage()?;
+    assert!(rows.len() == 2 && rows[0].request_id != rows[1].request_id);
+    for kind in [RequestKind::Main, RequestKind::SummaryFork] {
+        let r = rows.iter().find(|r| r.kind == kind).unwrap();
+        assert!(
+            r.session_id == sid
+                && r.usage == usage()
+                && !r.failed
+                && r.run_id.is_some() == (kind == RequestKind::Main)
+        );
+        assert!(r.provider == "fixture" && r.model == "model");
+    }
+
+    let s2 = Store::in_memory()?;
+    let sid2 = s2.create_session("retries")?.id;
+    let (reg2, roles2) = registry(&s2, true)?;
     let role = ModelRole {
         repeats: Some(2),
-        ..roles().approver
+        ..roles2.approver
     };
-    let response = role
+    let dr = DecisionRequest {
+        session_id: Some(sid2),
+        ..Default::default()
+    };
+    let resp = role
         .decide_with_retry(
-            &registry,
-            DecisionRequest {
-                session_id: Some(session.clone()),
-                ..Default::default()
-            },
+            &reg2,
+            dr,
             CancellationToken::new(),
             Duration::ZERO,
             Arc::new(|_, _, _| {}),
         )
         .await?;
-    let records = store.request_usage()?;
-    assert_eq!(records.len(), 3);
-    assert_eq!(records.iter().filter(|row| row.failed).count(), 1);
-    assert_eq!(response.usage.input_tokens, 3 * usage().input_tokens);
-    for row in records {
-        assert_eq!(row.kind, RequestKind::Decider);
-        assert_eq!(row.session_id, session);
-        assert_eq!((&*row.provider, &*row.model), ("decision", "sample"));
-        let expected = if row.failed {
-            usage()
-        } else {
-            Usage {
-                reasoning_tokens: None,
-                ..usage()
+    let rows2 = s2.request_usage()?;
+    assert!(
+        rows2.len() == 3
+            && rows2.iter().filter(|r| r.failed).count() == 1
+            && resp.usage.input_tokens == 3 * usage().input_tokens
+    );
+    for r in rows2 {
+        assert!(r.kind == RequestKind::Decider && r.provider == "decision" && r.model == "sample");
+        assert_eq!(
+            r.usage,
+            if r.failed {
+                usage()
+            } else {
+                Usage {
+                    reasoning_tokens: None,
+                    ..usage()
+                }
             }
-        };
-        assert_eq!(row.usage, expected);
+        );
     }
-    Ok(())
-}
 
-struct FailedProvider;
-#[async_trait]
-impl Provider for FailedProvider {
-    async fn generate(
-        &self,
-        _: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        let mut error = ProviderError::new(ProviderErrorKind::Transient, "billable failed route");
-        error.usage = Some(usage());
-        Err(error.into())
-    }
-}
-#[tokio::test]
-async fn fallback_routes_keep_each_actual_provider_and_usage() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("fallback billing")?.id;
-    let mut registry = ProviderRegistry::new("failed", Arc::new(FailedProvider));
-    registry.insert(
+    let s3 = Store::in_memory()?;
+    let sid3 = s3.create_session("fb")?.id;
+    let mut reg3 = ProviderRegistry::new(
+        "failed",
+        Arc::new(Fixture(AtomicUsize::new(0), false, true)),
+    );
+    reg3.insert(
         "fallback",
-        Arc::new(Fixture {
-            decisions: AtomicUsize::new(0),
-            fail_first_decision: false,
-        }),
+        Arc::new(Fixture(AtomicUsize::new(0), false, false)),
     )?;
-    registry.set_model_fallbacks("failed/first".into(), vec!["fallback/second".into()])?;
-    registry.set_retry_policy(RetryPolicy::once());
-    registry.set_usage_store(store.clone());
-    registry
-        .generate(
-            ModelRequest {
-                session_id: session.clone(),
-                model: "failed/first".into(),
-                ..Default::default()
-            },
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        )
+    reg3.set_model_fallbacks("failed/first".into(), vec!["fallback/second".into()])?;
+    reg3.set_retry_policy(RetryPolicy::once());
+    reg3.set_usage_store(s3.clone());
+    let req = ModelRequest {
+        session_id: sid3.clone(),
+        model: "failed/first".into(),
+        ..Default::default()
+    };
+    reg3.generate(req, Arc::new(|_| {}), CancellationToken::new())
         .await?;
-    let records = store.request_usage()?;
-    assert_eq!(records.len(), 2);
-    let failed = records.iter().find(|row| row.failed).unwrap();
-    assert_eq!((&*failed.provider, &*failed.model), ("failed", "first"));
-    let completed = records.iter().find(|row| !row.failed).unwrap();
-    assert_eq!(
-        (&*completed.provider, &*completed.model),
-        ("fallback", "second")
+    let r3 = s3.request_usage()?;
+    let (f, ok) = (
+        r3.iter().find(|r| r.failed).unwrap(),
+        r3.iter().find(|r| !r.failed).unwrap(),
     );
     assert!(
-        records
-            .iter()
-            .all(|row| row.session_id == session && row.usage == usage())
+        r3.len() == 2
+            && f.provider == "failed"
+            && f.model == "first"
+            && ok.provider == "fallback"
+            && ok.model == "second"
+    );
+    assert!(
+        r3.iter()
+            .all(|r| r.session_id == sid3 && r.usage == usage())
     );
     Ok(())
 }

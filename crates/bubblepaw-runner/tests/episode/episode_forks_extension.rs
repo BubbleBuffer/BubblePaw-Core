@@ -17,48 +17,42 @@ use std::{sync::Arc, time::Duration};
 
 const SUMMARY: &str = "# Recorded fix\nFailure remains [source-t2] [call-2].\nOpen: repair";
 
-fn message(session: &str, id: &str, role: Role, content: &str) -> Message {
+fn msg(session: &str, id: &str, role: Role, content: &str) -> Message {
     Message {
         id: id.into(),
         session_id: session.into(),
         role,
-        origin: None,
         content: bubblepaw_core::text_blocks(content),
-        tool_calls: vec![],
-        tool_call_id: None,
-        provider_state: None,
-        is_error: false,
-        created_at: String::new(),
         ..Default::default()
     }
 }
 
-/// A main request captured mid tool loop, with one more message after the cut.
 fn request(session: &str) -> ModelRequest {
-    let mut messages = vec![message(session, "source-u", Role::User, "Fix the failure")];
+    let mut messages = vec![msg(session, "source-u", Role::User, "Fix the failure")];
     for index in 1..=2 {
-        let mut assistant = message(session, &format!("source-a{index}"), Role::Assistant, "");
+        let mut assistant = msg(session, &format!("source-a{index}"), Role::Assistant, "");
         assistant.tool_calls.push(ToolCall {
             id: format!("call-{index}"),
             name: "js".into(),
             arguments: json!({}),
         });
-        let mut tool = message(session, &format!("source-t{index}"), Role::Tool, "result");
+        let mut tool = msg(session, &format!("source-t{index}"), Role::Tool, "result");
         tool.tool_call_id = Some(format!("call-{index}"));
         messages.extend([assistant, tool]);
     }
-    messages.push(message(session, "source-later", Role::User, "FUTURE"));
+    messages.push(msg(session, "source-later", Role::User, "FUTURE"));
+    let js = ToolDefinition {
+        name: "js".into(),
+        description: "Frozen js declaration".into(),
+        input_schema: json!({"type":"object"}),
+        read_only: false,
+        approval: Default::default(),
+    };
     ModelRequest {
         model: "p/code-model".into(),
         system_prompt: "Frozen original opening instructions".into(),
         messages,
-        tools: vec![ToolDefinition {
-            name: "js".into(),
-            description: "Frozen js declaration".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: false,
-            approval: Default::default(),
-        }],
+        tools: vec![js],
         max_output_tokens: Some(8000),
         session_id: session.into(),
         ..Default::default()
@@ -70,19 +64,17 @@ fn extension(capabilities: Option<Value>, log: &std::path::Path) -> ExtensionPro
         id: "fake".into(),
         command: env!("CARGO_BIN_EXE_bubblepaw-fake-extension").into(),
         args: capabilities
-            .map(|value| vec![format!("--capabilities={value}")])
+            .map(|v| vec![format!("--capabilities={v}")])
             .unwrap_or_default(),
         env: [
-            ("BP_FAKE_REPLY".to_owned(), SUMMARY.to_owned()),
-            ("BP_FAKE_STEP_LOG".to_owned(), log.display().to_string()),
+            ("BP_FAKE_REPLY".into(), SUMMARY.into()),
+            ("BP_FAKE_STEP_LOG".into(), log.display().to_string()),
         ]
         .into(),
         ..Default::default()
     })
 }
 
-/// Sends the request as the main call, then summarizes it up to `source-t2` as
-/// a fork. Returns the fork's outcome and the requests the extension logged.
 async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
     let directory = tempfile::tempdir()?;
     let log = directory.path().join("steps.jsonl");
@@ -101,14 +93,11 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
     registry
         .generate(request.clone(), Arc::new(|_| {}), CancellationToken::new())
         .await?;
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles: ModelRoles::for_models(request.model.clone()),
-            retry_base_delay: Duration::ZERO,
-        },
-        registry.clone(),
-        None,
-    )?;
+    let cfg = EpisodeModelConfig {
+        roles: ModelRoles::for_models(request.model.clone()),
+        retry_base_delay: Duration::ZERO,
+    };
+    let models = HttpEpisodeModels::from_registry(cfg, registry.clone(), None)?;
     models.record_fork_context(&session, &request, &[]);
     let outcome = models
         .summarize_fork(
@@ -135,54 +124,49 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
         .map(|_| ());
     let logged = std::fs::read_to_string(log)?
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     Ok((outcome, logged))
 }
 
 #[tokio::test]
-async fn an_extension_declaring_summary_fork_is_forked_with_one_control_message() -> Result<()> {
+async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_forked() -> Result<()> {
     let (outcome, logged) = fork(Some(
         json!({"summary_fork":true,"input_overhead_tokens":4000}),
     ))
     .await?;
     outcome?;
-    assert_eq!(logged[0]["method"], "step");
-    assert_eq!(logged[1]["method"], "summary_fork");
+    assert!(logged[0]["method"] == "step" && logged[1]["method"] == "summary_fork");
     let (main, branch) = (&logged[0]["params"], &logged[1]["params"]);
     let ids = |params: &Value| -> Vec<String> {
         params["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|message| message["id"].as_str().unwrap_or("").to_owned())
+            .map(|m| m["id"].as_str().unwrap_or("").to_owned())
             .collect()
     };
-    // The prefix up to the cut, nothing after it, then one message without an id.
     let mut expected = ids(main);
     expected.truncate(5);
     expected.push(String::new());
-    assert_eq!(ids(branch), expected);
-    assert_eq!(branch["session_id"], main["session_id"]);
+    assert!(ids(branch) == expected && branch["session_id"] == main["session_id"]);
     let last = branch["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["role"], "user");
     let control = last["content"].as_str().unwrap();
-    let first = control.find("EPISODE MEMORY BRANCH").unwrap();
-    let second = control
-        .find("HOST-GENERATED SUMMARY RETURN CONTROL")
-        .unwrap();
-    assert!(first < second);
-    assert!(control.contains(r#""protocol":"claude-code""#));
-    assert!(control.contains(r#""wire_positions":[3]"#));
-    assert!(!control.contains("FUTURE"));
-    Ok(())
-}
+    let (first, second) = (
+        control.find("EPISODE MEMORY BRANCH").unwrap(),
+        control
+            .find("HOST-GENERATED SUMMARY RETURN CONTROL")
+            .unwrap(),
+    );
+    assert!(
+        last["role"] == "user"
+            && first < second
+            && control.contains(r#""protocol":"claude-code""#)
+            && control.contains(r#""wire_positions":[3]"#)
+            && !control.contains("FUTURE")
+    );
 
-#[tokio::test]
-async fn an_extension_without_summary_fork_is_never_forked() -> Result<()> {
-    let (outcome, logged) = fork(None).await?;
-    // Whatever the host does instead, it never sends a summary_fork request.
-    let _ = outcome;
-    assert!(logged.iter().all(|line| line["method"] == "step"));
+    let (_outcome, logged_no_fork) = fork(None).await?;
+    assert!(logged_no_fork.iter().all(|line| line["method"] == "step"));
     Ok(())
 }

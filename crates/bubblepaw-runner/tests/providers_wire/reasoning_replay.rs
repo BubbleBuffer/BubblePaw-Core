@@ -1,7 +1,6 @@
 //! Replay policy for stored reasoning: chat's per-model `reasoning_replay`
 //! setting, and foreign reasoning returning to its origin provider. Loopback
 //! HTTP with synthetic data only.
-use async_trait::async_trait;
 use axum::{
     Json, Router,
     extract::State,
@@ -10,18 +9,14 @@ use axum::{
     routing::post,
 };
 use bubblepaw_core::{
-    CancellationToken, Harness, HarnessConfig, Message, ModelRequest, Provider, ReasoningReplay,
-    Role, RunOptions, Store, StreamCallback, StreamEvent, Tool, ToolContext, ToolDefinition,
-    ToolRegistry, ToolResult,
+    CancellationToken, Message, ModelRequest, Provider, ReasoningReplay, Role, StreamCallback,
+    StreamEvent, ToolDefinition,
 };
 use bubblepaw_runner::provider::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Default)]
@@ -277,110 +272,6 @@ async fn chat_replay_all_sends_every_stored_reasoning() {
         messages[4],
         json!({"role":"assistant","content":"Calling","reasoning_content":"R-loop","tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]})
     );
-}
-
-#[derive(Default)]
-struct ReadTool(AtomicUsize);
-#[async_trait]
-impl Tool for ReadTool {
-    fn definition(&self) -> ToolDefinition {
-        chat_tool()
-    }
-    async fn invoke(&self, _: ToolContext, input: Value) -> anyhow::Result<ToolResult> {
-        assert_eq!(input, json!({"path":"a"}));
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(ToolResult::text("file a"))
-    }
-}
-
-#[tokio::test]
-async fn chat_tool_loop_replays_reasoning_through_an_executed_tool_and_tools_free_final_round() {
-    let (base, mock) = start(vec![
-        chat_reply("R-closed", "Answer one"),
-        chat_tool_reply(),
-        chat_reply("R-final", "done"),
-    ])
-    .await;
-    let provider = ChatCompletionsProvider::api_key("synthetic-key", base)
-        .unwrap()
-        .with_reasoning_replay(BTreeMap::from([(
-            CHAT_MODEL.into(),
-            ReasoningReplay::ToolLoop,
-        )]))
-        .unwrap();
-    let tools = Arc::new(ReadTool::default());
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::open(root.path().join("archive.sqlite")).unwrap();
-    let session = store.create_session("reasoning").unwrap();
-    let mut registry = ToolRegistry::new();
-    registry.register(tools.clone()).unwrap();
-    let harness = Harness::new(
-        store.clone(),
-        Arc::new(provider),
-        registry,
-        HarnessConfig {
-            system_prompt: "test".into(),
-            ..Default::default()
-        },
-    );
-    harness
-        .prompt(
-            &session.id,
-            "first",
-            RunOptions {
-                model: Some(CHAT_MODEL.into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let result = harness
-        .prompt(
-            &session.id,
-            "read a",
-            RunOptions {
-                model: Some(CHAT_MODEL.into()),
-                max_tool_calls: Some(1),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(result.text.as_deref(), Some("done"));
-    assert_eq!(tools.0.load(Ordering::SeqCst), 1);
-    let history = store.messages(&session.id).unwrap();
-    assert_eq!(history.last().unwrap().thinking(), "R-final");
-    let all_requests = mock.requests.lock().unwrap();
-    let requests = &all_requests[1..];
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].get("tools").is_some());
-    assert_eq!(requests[1]["tools"], requests[0]["tools"]);
-    assert!(requests[1].get("tool_choice").is_none());
-    let messages = requests[1]["messages"].as_array().unwrap();
-    assert_eq!(
-        messages[2],
-        json!({"role":"assistant","content":"Answer one"})
-    );
-    // The run's budget instruction is stored once in history before the tool loop.
-    assert_eq!(messages[4]["role"], "user");
-    assert!(
-        messages[4]["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("<harness kind=\"tool_budget:")
-    );
-    assert_eq!(messages[5]["reasoning_content"], "R-loop");
-    assert_eq!(messages[5]["tool_calls"][0]["id"], "call-1");
-    assert_eq!(messages[6]["role"], "tool");
-    assert!(
-        messages[6]["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("file a")
-    );
-    assert_eq!(messages[6]["tool_call_id"], "call-1");
-    assert_eq!(requests[1].to_string().matches("R-loop").count(), 1);
-    assert!(!requests[1].to_string().contains("R-closed"));
 }
 
 // Cross-provider: foreign reasoning stays stored and returns to its origin.

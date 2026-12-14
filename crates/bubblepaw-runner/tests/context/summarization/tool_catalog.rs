@@ -47,6 +47,26 @@ fn frozen(request: &ModelRequest) -> Result<Vec<u8>> {
     )?)
 }
 
+#[derive(Default)]
+struct RecordingProvider {
+    requests: std::sync::Mutex<Vec<ModelRequest>>,
+}
+#[async_trait]
+impl Provider for RecordingProvider {
+    async fn generate(
+        &self,
+        request: ModelRequest,
+        _: StreamCallback,
+        _: CancellationToken,
+    ) -> Result<ModelResponse> {
+        self.requests.lock().unwrap().push(request);
+        Ok(ModelResponse {
+            text: " datum".repeat(1000),
+            ..Default::default()
+        })
+    }
+}
+
 #[tokio::test]
 async fn real_lcm_apply_preserves_frozen_chat_prefix_and_refreshes_cold_tool_catalog() -> Result<()>
 {

@@ -1,7 +1,5 @@
 use super::*;
 
-/// Writes a marker into the working directory, then prints 20,000 lines. The
-/// full result crosses the inline limit and must spill.
 #[cfg(windows)]
 fn spill_command(marker: &str, scripts: &Path) -> Value {
     windows_command::powershell_file(
@@ -35,10 +33,6 @@ pub(super) fn quick_command() -> &'static str {
     "true"
 }
 
-pub(super) const SPILL_CODE: &str = "const rows=Array.from({length:6000},(_,i)=>'row-'+String(i).padStart(5,'0')+' '+'j'.repeat(40)); return {rows};";
-
-/// Reads the external skill body and helper, runs a large exec, then pages its full
-/// spill back through tools.read and returns a checksum of exactly what was read.
 pub(super) fn work_code(
     tag: &str,
     body_literal: &str,

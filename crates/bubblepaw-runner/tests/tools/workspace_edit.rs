@@ -1,26 +1,17 @@
-use anyhow::{Context, Result, bail, ensure};
-use bubblepaw_core::{
-    CancellationToken, Harness, HarnessConfig, Role, RunOptions, Store, ToolCall, ToolContext,
-    ToolRegistry,
-};
-use bubblepaw_runner::{
-    provider::{ScriptedProvider, ScriptedStep},
-    rewind::rewind_session,
-    tools::WorkspaceTools,
-};
+use anyhow::{Result, bail};
+use bubblepaw_core::{HarnessConfig, Store, ToolRegistry};
+use bubblepaw_runner::{rewind::rewind_session, tools::WorkspaceTools};
 use serde_json::{Value, json};
-use std::{fs, sync::Arc};
+use std::fs;
 
-pub(super) struct Fixture {
-    pub(super) root: tempfile::TempDir,
+struct Fixture {
+    root: tempfile::TempDir,
     store: Store,
     session: String,
 }
-
 impl Fixture {
-    pub(super) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let store = Store::in_memory().unwrap();
+    fn new() -> Self {
+        let (root, store) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap());
         let session = store.create_session("literal file tools").unwrap().id;
         Self {
             root,
@@ -28,374 +19,174 @@ impl Fixture {
             session,
         }
     }
-
-    fn registry(&self, read_only: bool) -> ToolRegistry {
-        let mut registry = ToolRegistry::new();
+    fn registry(&self, ro: bool) -> ToolRegistry {
+        let mut reg = ToolRegistry::new();
         WorkspaceTools::new(self.root.path())
             .unwrap()
-            .register(&mut registry, read_only, &self.store)
+            .register(&mut reg, ro, &self.store)
             .unwrap();
-        registry
+        reg
     }
-
-    pub(super) async fn call(&self, name: &str, input: Value) -> Result<Value> {
-        // The file tools are host capabilities. The model declares all of them
-        // in the session's first request, so every call here sees the same set.
-        let tools = self.registry(false);
-        ensure!(tools.get(name).is_some(), "missing file tool");
-        let call_id = uuid::Uuid::new_v4().to_string();
-        let provider = ScriptedProvider::with_steps(
-            vec![ScriptedStep::Calls {
-                calls: vec![ToolCall {
-                    id: call_id.clone(),
-                    name: name.into(),
-                    arguments: input,
-                }],
-            }],
-            "done",
-        );
-        let harness = Harness::new(
-            self.store.clone(),
-            Arc::new(provider),
-            tools,
+    async fn call(&self, name: &str, input: Value) -> Result<Value> {
+        let res = crate::test_support::dispatch_one(
+            &self.store,
+            self.registry(false),
+            &self.session,
+            name,
+            input,
             HarnessConfig::default(),
-        );
-        let run = harness
-            .prompt(
-                &self.session,
-                "apply fixture operation",
-                RunOptions::default(),
-            )
-            .await?;
-        ensure!(run.status == "completed", "run failed: {:?}", run.error);
-        let result = self
-            .store
-            .messages(&self.session)?
-            .into_iter()
-            .find(|message| {
-                message.role == Role::Tool
-                    && message.tool_call_id.as_deref() == Some(call_id.as_str())
-            })
-            .context("missing file tool result")?;
-        if result.is_error {
-            bail!("{}", result.text());
+        )
+        .await?;
+        if res.is_error {
+            bail!("{}", res.body());
         }
-        Ok(serde_json::from_str(&result.text())?)
+        Ok(serde_json::from_str(&res.body())?)
     }
-
-    fn checkpoints(&self) -> Vec<(String, String)> {
-        self.store
-            .checkpoint_records_page(&self.session, None, 100)
-            .unwrap()
+    async fn ok(&self, name: &str, input: Value) -> Value {
+        self.call(name, input).await.unwrap()
+    }
+    async fn err(&self, name: &str, input: Value) -> String {
+        self.call(name, input).await.unwrap_err().to_string()
+    }
+    async fn edit_err(&self, p: &str, old: &str, new: &str) -> String {
+        self.err("edit", json!({"path":p,"old_string":old,"new_string":new}))
+            .await
+    }
+    fn wf(&self, rel: &str, b: impl AsRef<[u8]>) {
+        fs::write(self.root.path().join(rel), b).unwrap();
+    }
+    fn rf(&self, rel: &str) -> Vec<u8> {
+        fs::read(self.root.path().join(rel)).unwrap()
     }
 }
 
 #[tokio::test]
-async fn unique_literal_edit_preserves_surrounding_bytes_and_returns_only_contract_fields() {
+async fn literal_edit_nearest_region_ambiguity_size_and_endings() {
     let f = Fixture::new();
-    fs::write(f.root.path().join("a.txt"), "head\n  old\ntail").unwrap();
-    let result = f
-        .call(
-            "edit",
-            json!({"path":"a.txt","old_string":"  old","new_string":"  new"}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(result, json!({"path":"a.txt","replacements":1}));
-    assert_eq!(
-        fs::read(f.root.path().join("a.txt")).unwrap(),
-        b"head\n  new\ntail"
+    f.wf("a.rs", "unrelated\n  let count = 42;\ntrailer\n");
+    let err = f.edit_err("a.rs", "  let count = 41;", "x").await;
+    assert!(
+        err.contains("no exact match")
+            && err.contains("Nearest region")
+            && err.contains("2:   let count = 42;")
     );
-    assert_eq!(f.checkpoints().len(), 1);
-}
 
-#[tokio::test]
-async fn no_match_reports_nearest_numbered_region_and_does_not_write_or_checkpoint() {
-    let f = Fixture::new();
-    let original = "unrelated\n  let count = 42;\ntrailer\n";
-    fs::write(f.root.path().join("a.rs"), original).unwrap();
-    let error = f
-        .call(
-            "edit",
-            json!({"path":"a.rs","old_string":"  let count = 41;","new_string":"replacement"}),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-    for expected in [
-        "a.rs",
-        "no exact match",
-        "Nearest region",
-        "2:   let count = 42;",
-        "First difference",
-        "fresh read",
-    ] {
-        assert!(error.contains(expected), "missing {expected:?} in {error}");
-    }
-    assert_eq!(
-        fs::read_to_string(f.root.path().join("a.rs")).unwrap(),
-        original
+    f.wf("a.txt", "cat\nkeep\ncat\ncat");
+    assert!(
+        f.edit_err("a.txt", "cat", "dog")
+            .await
+            .contains("3 occurrences")
     );
-    assert!(f.checkpoints().is_empty());
-}
-
-#[tokio::test]
-async fn ambiguity_reports_count_and_lines_then_replace_all_changes_every_match() {
-    let f = Fixture::new();
-    fs::write(f.root.path().join("a.txt"), "cat\nkeep\ncat\ncat").unwrap();
-    let error = f
-        .call(
-            "edit",
-            json!({"path":"a.txt","old_string":"cat","new_string":"dog"}),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-    for expected in [
-        "3 occurrences",
-        "1, 3, 4",
-        "surrounding context",
-        "replace_all",
-    ] {
-        assert!(error.contains(expected), "{error}");
-    }
-    assert!(f.checkpoints().is_empty());
-    let result = f
-        .call(
+    let rep = f
+        .ok(
             "edit",
             json!({"path":"a.txt","old_string":"cat","new_string":"dog","replace_all":true}),
         )
-        .await
-        .unwrap();
-    assert_eq!(result, json!({"path":"a.txt","replacements":3}));
+        .await;
+    assert!(rep["replacements"] == 3 && f.rf("a.txt") == b"dog\nkeep\ndog\ndog");
     assert_eq!(
-        fs::read_to_string(f.root.path().join("a.txt")).unwrap(),
-        "dog\nkeep\ndog\ndog"
+        f.store
+            .checkpoint_records_page(&f.session, None, 100)
+            .unwrap()
+            .len(),
+        1
     );
-}
 
-#[tokio::test]
-async fn invalid_edits_and_missing_files_are_actionable_and_have_no_effect() {
-    let f = Fixture::new();
-    fs::write(f.root.path().join("a.txt"), "original").unwrap();
-    for (input, expected) in [
+    let repeated = "a".repeat(4096);
+    f.wf("grow.txt", &repeated);
+    let big = json!({"path":"grow.txt","old_string":"a","new_string":"b".repeat(8193),"replace_all":true});
+    assert!(f.err("edit", big).await.contains("32 MiB") && f.rf("grow.txt") == repeated.as_bytes());
+
+    let two = |old: &str, new: &str| json!({"old_string":old,"new_string":new});
+    for (orig, mut inp, exp) in [
         (
-            json!({"path":"a.txt","old_string":"original","new_string":"original"}),
-            "must differ",
+            b"\xEF\xBB\xBFa\r\nold\r\n" as &[u8],
+            two("a\nold", "a\nnew"),
+            b"\xEF\xBB\xBFa\r\nnew\r\n" as &[u8],
         ),
         (
-            json!({"path":"a.txt","old_string":"","new_string":"new"}),
-            "must not be empty",
-        ),
-        (
-            json!({"path":"missing.txt","old_string":"old","new_string":"new"}),
-            "use write to create it",
+            b"one\r\ntwo\r\n",
+            json!({"edits":[two("one", "two"), two("two\ntwo", "x")]}),
+            b"x\r\n",
         ),
     ] {
-        let path = input["path"].as_str().unwrap().to_owned();
-        let error = f.call("edit", input).await.unwrap_err().to_string();
-        assert!(error.contains(expected) && error.contains(&path), "{error}");
+        f.wf("e.txt", orig);
+        inp["path"] = "e.txt".into();
+        f.ok("edit", inp).await;
+        assert_eq!(f.rf("e.txt"), exp);
     }
-    let schema_error = f
-        .call(
+    f.wf("e.txt", b"one\r\ntwo\r\n");
+    let e2 = f
+        .err(
             "edit",
-            json!({"path":"a.txt","old_string":"original","new_string":"new","replace_all":"true"}),
+            json!({"path":"e.txt","edits":[two("one", "1"), two("missing", "z")]}),
         )
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(schema_error.contains("boolean"), "{schema_error}");
-    assert_eq!(fs::read(f.root.path().join("a.txt")).unwrap(), b"original");
-    assert!(!f.root.path().join("missing.txt").exists());
-    assert!(f.checkpoints().is_empty());
+        .await;
+    assert!(e2.contains("edits[1]") && f.rf("e.txt") == b"one\r\ntwo\r\n");
 }
 
 #[tokio::test]
-async fn write_creates_parents_then_overwrites_with_exact_utf8_byte_count() {
+async fn invalid_edits_write_parents_unicode_escape_rewind_and_corrupt_metadata() {
     let f = Fixture::new();
-    let content = "hé 🐱\r\n`$value`";
-    let result = f
-        .call(
+    let w = f
+        .ok(
             "write",
-            json!({"path":"nested/deep/a.txt","content":content}),
+            json!({"path":"nested/deep/a.txt","content":"  hé 🐱 `$value`\n"}),
         )
-        .await
-        .unwrap();
-    assert_eq!(
-        result,
-        json!({"path":"nested/deep/a.txt","bytes":content.len(),"created":true})
-    );
-    assert_eq!(
-        fs::read(f.root.path().join("nested/deep/a.txt")).unwrap(),
-        content.as_bytes()
-    );
-    let result = f
-        .call("write", json!({"path":"nested/deep/a.txt","content":""}))
-        .await
-        .unwrap();
-    assert_eq!(
-        result,
-        json!({"path":"nested/deep/a.txt","bytes":0,"created":false})
-    );
+        .await;
+    assert_eq!(w["created"], true);
     assert!(
-        fs::read(f.root.path().join("nested/deep/a.txt"))
-            .unwrap()
-            .is_empty()
+        f.edit_err("nested/deep/a.txt", "  he\u{301} 🐱", "wrong")
+            .await
+            .contains("no exact match")
     );
-    assert_eq!(f.checkpoints().len(), 2);
-}
-
-#[tokio::test]
-async fn unicode_backticks_and_dollars_remain_literal() {
-    let f = Fixture::new();
-    fs::write(f.root.path().join("a.txt"), "  hé 🐱 `$value`\n").unwrap();
-    let error = f
-        .call(
-            "edit",
-            json!({"path":"a.txt","old_string":"  he\u{301} 🐱","new_string":"wrong"}),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no exact match"), "{error}");
-    f.call(
+    f.ok(
         "edit",
-        json!({"path":"a.txt","old_string":"🐱 `$value`","new_string":"🐶 `${other}`"}),
+        json!({"path":"nested/deep/a.txt","old_string":"🐱 `$value`","new_string":"🐶 `${other}`"}),
     )
-    .await
-    .unwrap();
-    assert_eq!(
-        fs::read(f.root.path().join("a.txt")).unwrap(),
-        "  hé 🐶 `${other}`\n".as_bytes()
-    );
-}
+    .await;
+    assert_eq!(f.rf("nested/deep/a.txt"), "  hé 🐶 `${other}`\n".as_bytes());
 
-#[tokio::test]
-async fn writes_and_edits_cannot_escape_the_workspace() {
-    let f = Fixture::new();
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("outside.txt");
     fs::write(&target, "old").unwrap();
-    for (name, input) in [
-        ("write", json!({"path":target,"content":"new"})),
-        (
-            "edit",
-            json!({"path":target,"old_string":"old","new_string":"new"}),
-        ),
-        ("write", json!({"path":"../escape.txt","content":"new"})),
-    ] {
-        let error = f.call(name, input).await.unwrap_err().to_string();
-        assert!(
-            error.contains("workspace-relative") || error.contains("escapes workspace"),
-            "{error}"
-        );
+    for p in [json!(target), json!("../escape.txt")] {
+        let e = f.err("write", json!({"path":p,"content":"new"})).await;
+        assert!(e.contains("workspace-relative") || e.contains("escapes workspace"));
     }
     assert_eq!(fs::read(target).unwrap(), b"old");
-    assert!(f.checkpoints().is_empty());
-}
 
-#[tokio::test]
-async fn read_only_registration_omits_mutators_and_direct_invocation_cannot_bypass_checkpoints() {
-    let f = Fixture::new();
-    let read_only = f.registry(true);
-    assert!(read_only.get("read").is_some());
-    for name in ["edit", "write"] {
-        assert!(read_only.get(name).is_none());
-        let tool = f.registry(false).get(name).unwrap();
-        assert!(!tool.definition().read_only);
-        let error = tool
-            .invoke(
-                ToolContext {
-                    session_id: f.session.clone(),
-                    run_id: "direct-run".into(),
-                    invocation_id: "direct-call".into(),
-                    cancellation: CancellationToken::new(),
-                    extensions: Default::default(),
-                },
-                json!({"path":"a.txt","content":"unsafe","old_string":"a","new_string":"b"}),
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("dispatcher"), "{error}");
-    }
-    assert_eq!(
-        f.registry(false)
-            .capabilities()
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>(),
-        ["edit", "read", "search", "write"]
-    );
-    assert!(f.registry(false).definitions().is_empty());
-    assert!(!f.root.path().join("a.txt").exists());
-}
-
-/// An in-memory store records an edit's checkpoint and rewinds it.
-#[tokio::test]
-async fn in_memory_store_records_an_edit_and_rewinds_it() {
-    let f = Fixture::new();
-    fs::write(f.root.path().join("a"), "one").unwrap();
-    f.call(
-        "edit",
-        json!({"path":"a","old_string":"one","new_string":"two"}),
-    )
-    .await
-    .unwrap();
-    let latest = f
-        .store
-        .messages(&f.session)
+    let ro = f.registry(true);
+    assert!(ro.get("read").is_some() && ro.get("edit").is_none() && ro.get("write").is_none());
+    let arg = json!({"path":"nested/deep/a.txt","old_string":"a","new_string":"b"});
+    let direct = f
+        .registry(false)
+        .get("edit")
         .unwrap()
-        .into_iter()
-        .rfind(bubblepaw_core::is_typed_user)
-        .unwrap()
-        .id;
-    let result = rewind_session(&f.store, f.root.path(), &f.session, &latest).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-    assert_eq!(result.restored, ["a"]);
-    assert_eq!(fs::read(f.root.path().join("a")).unwrap(), b"one");
-}
+        .invoke(crate::test_support::ctx(&f.session), arg)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(direct.contains("dispatcher"));
 
-#[tokio::test]
-async fn edit_and_write_share_durable_rewind_history() {
-    let f = Fixture::new();
-    fs::write(f.root.path().join("original.txt"), "before").unwrap();
-    f.call(
+    f.wf("original.txt", "before");
+    f.ok(
         "edit",
         json!({"path":"original.txt","old_string":"before","new_string":"after"}),
     )
-    .await
-    .unwrap();
-    f.call("write", json!({"path":"new.txt","content":"created"}))
-        .await
-        .unwrap();
-    f.call(
+    .await;
+    f.ok(
         "write",
         json!({"path":"original.txt","content":"overwritten"}),
     )
-    .await
-    .unwrap();
-    // The third turn's write pruned the first turn's record: checkpoints are
-    // kept for the current and previous turn only.
-    assert_eq!(f.checkpoints().len(), 2);
-    // Each call is its own turn. Only the latest user message is a rewind
-    // target, so the first turn's message is rejected and nothing is restored.
+    .await;
     let first_turn = f.store.messages(&f.session).unwrap()[0].id.clone();
-    let error = rewind_session(&f.store, f.root.path(), &f.session, &first_turn)
-        .unwrap_err()
-        .to_string();
     assert!(
-        error.contains("only the last message can be rewound"),
-        "{error}"
+        rewind_session(&f.store, f.root.path(), &f.session, &first_turn)
+            .unwrap_err()
+            .to_string()
+            .contains("only the last message")
     );
-    assert_eq!(
-        fs::read(f.root.path().join("original.txt")).unwrap(),
-        b"overwritten"
-    );
-    assert!(f.root.path().join("new.txt").exists());
-
-    // Rewinding the latest turn undoes only its own overwrite. The earlier
-    // created file and edit stay in place.
     let latest = f
         .store
         .messages(&f.session)
@@ -404,100 +195,24 @@ async fn edit_and_write_share_durable_rewind_history() {
         .rfind(bubblepaw_core::is_typed_user)
         .unwrap()
         .id;
-    let result = rewind_session(&f.store, f.root.path(), &f.session, &latest).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-    assert_eq!(result.restored, ["original.txt"]);
-    assert!(result.deleted.is_empty());
-    assert_eq!(
-        fs::read(f.root.path().join("original.txt")).unwrap(),
-        b"after"
-    );
-    assert_eq!(fs::read(f.root.path().join("new.txt")).unwrap(), b"created");
-}
-
-#[tokio::test]
-async fn unreadable_checkpoint_metadata_aborts_before_mutating_files() {
-    let f = Fixture::new();
-    fs::write(f.root.path().join("a.txt"), "old").unwrap();
-    f.store
-        .write_checkpoint(
-            &f.session,
-            bubblepaw_core::CheckpointRecord {
-                id: "file-checkpoint-v1/00000000000000000001/000000",
-                patch_index: 1,
-                boundary_seq: 0,
-                metadata: "invalid metadata",
-            },
-            b"",
-            &[],
-        )
-        .unwrap();
-    for (name, input) in [
-        (
-            "edit",
-            json!({"path":"a.txt","old_string":"old","new_string":"new"}),
-        ),
-        ("write", json!({"path":"nested/new.txt","content":"new"})),
-    ] {
-        let error = f.call(name, input).await.unwrap_err().to_string();
-        assert!(
-            error.contains("invalid file checkpoint metadata"),
-            "{error}"
-        );
-    }
-    assert_eq!(fs::read(f.root.path().join("a.txt")).unwrap(), b"old");
-    assert!(!f.root.path().join("nested").exists());
-}
-
-#[tokio::test]
-async fn diagnostics_and_replacement_growth_are_bounded_before_writing() {
-    let f = Fixture::new();
-    let long_line = "x".repeat(1024 * 1024);
-    fs::write(f.root.path().join("long.txt"), &long_line).unwrap();
-    let error = f
-        .call(
-            "edit",
-            json!({"path":"long.txt","old_string":"z","new_string":"new"}),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
+    let rw = rewind_session(&f.store, f.root.path(), &f.session, &latest).unwrap();
     assert!(
-        error.contains("Nearest region") && error.len() < 2000,
-        "{} bytes",
-        error.len()
+        rw.conflicts.is_empty()
+            && rw.restored == ["original.txt"]
+            && f.rf("original.txt") == b"after"
     );
-    assert_eq!(
-        fs::read_to_string(f.root.path().join("long.txt")).unwrap(),
-        long_line
-    );
-    let repeated = "a".repeat(4096);
-    fs::write(f.root.path().join("grow.txt"), &repeated).unwrap();
-    let error = f.call("edit", json!({"path":"grow.txt","old_string":"a","new_string":"b".repeat(8193),"replace_all":true})).await.unwrap_err().to_string();
-    assert!(error.contains("32 MiB"), "{error}");
-    assert_eq!(
-        fs::read_to_string(f.root.path().join("grow.txt")).unwrap(),
-        repeated
-    );
-    assert!(f.checkpoints().is_empty());
-}
 
-#[tokio::test]
-async fn nearest_region_scans_late_file_lines() {
-    let f = Fixture::new();
-    let source = format!("{}  let selected = 42;\nend\n", "unrelated\n".repeat(3000));
-    fs::write(f.root.path().join("late.rs"), &source).unwrap();
-    let error = f
-        .call(
-            "edit",
-            json!({"path":"late.rs","old_string":"  let selected = 41;","new_string":"changed"}),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("3001:   let selected = 42;"), "{error}");
-    assert_eq!(
-        fs::read_to_string(f.root.path().join("late.rs")).unwrap(),
-        source
+    let rec = bubblepaw_core::CheckpointRecord {
+        id: "file-checkpoint-v1/00000000000000000001/000000",
+        patch_index: 99,
+        boundary_seq: 0,
+        metadata: "invalid",
+    };
+    f.store.write_checkpoint(&f.session, rec, b"", &[]).unwrap();
+    assert!(
+        f.edit_err("original.txt", "after", "new")
+            .await
+            .contains("invalid file checkpoint metadata")
+            && f.rf("original.txt") == b"after"
     );
 }

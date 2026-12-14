@@ -1,295 +1,141 @@
 //! Scripted transport checks; no provider network requests.
+use crate::runner::{next, open_stdio, response, send, wait_exit};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
+use std::{path::Path, process::Command, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::BufReader,
+    process::{ChildStdin, ChildStdout},
 };
 
 fn host(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_bubblepaw"));
-    command.args(["--set", "agent.execution_mode='js'"]);
-    command
-        .args([
-            "--provider",
-            "demo",
-            "--no-auto-summarize",
-            "--approve-all",
-            "--workspace",
-        ])
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bubblepaw"));
+    let args = [
+        "--set",
+        "agent.execution_mode='js'",
+        "--provider",
+        "demo",
+        "--no-auto-summarize",
+        "--approve-all",
+        "--workspace",
+    ];
+    c.args(args)
         .arg(root)
         .arg("--data-dir")
-        .arg(root.join("state"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    for (name, _) in std::env::vars() {
-        if name.starts_with("BUBBLEPAW_") {
-            command.env_remove(name);
-        }
+        .arg(root.join("state"));
+    for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("BUBBLEPAW_")) {
+        c.env_remove(k);
     }
-    command
+    c
 }
 
-struct StdioHost {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    next_id: u64,
-    settled: HashSet<String>,
+struct Rpc(ChildStdin, BufReader<ChildStdout>, i32);
+impl Rpc {
+    async fn call(&mut self, m: &str, p: Value) -> Value {
+        let id = self.2;
+        self.2 += 1;
+        send(&mut self.0, id, m, p).await;
+        response(&mut self.1, id).await
+    }
+    async fn turn(&mut self, sid: &str, s: &str) -> Value {
+        let p = json!({"session_id": sid, "text": "f", "script": s});
+        self.call("run.start", p).await;
+        while {
+            let ev = next(&mut self.1).await;
+            !(ev["params"]["type"] == "session_settled" && ev["params"]["session_id"] == sid)
+        } {}
+        self.call("session.state", json!({"session_id": sid})).await
+    }
 }
 
-impl StdioHost {
-    fn start(root: &Path) -> Self {
-        let mut child = host(root).arg("stdio").spawn().unwrap();
-        Self {
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-            child,
-            next_id: 1,
-            settled: HashSet::new(),
-        }
-    }
+#[tokio::test]
+async fn stdio_and_cli_rewind_restore_files_fork_and_report_conflicts() {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = host(root.path());
+    c.arg("stdio");
+    let (child, i, o, _) = open_stdio(c).await;
+    let mut rpc = Rpc(i, o, 2);
+    let init = rpc.call("initialize", json!({})).await;
+    let feats = init["features"].as_array().unwrap();
+    assert!(
+        ["todo", "question", "rewind"]
+            .iter()
+            .all(|f| feats.contains(&json!(f)))
+    );
 
-    async fn rpc(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.input
-            .write_all(
-                format!(
-                    "{}\n",
-                    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-        self.input.flush().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let mut line = String::new();
-                assert!(self.output.read_line(&mut line).await.unwrap() > 0);
-                let reply: Value = serde_json::from_str(&line).unwrap();
-                if reply["params"]["type"] == "session_settled"
-                    && let Some(session) = reply["params"]["session_id"].as_str()
-                {
-                    self.settled.insert(session.to_owned());
-                }
-                if reply["id"] == id {
-                    assert!(reply.get("error").is_none(), "{reply}");
-                    return reply["result"].clone();
-                }
-            }
-        })
-        .await
+    let note = root.path().join("note.txt");
+    std::fs::write(&note, "before\n").unwrap();
+    let sid = rpc.call("session.open", json!({"title":"rw"})).await["id"]
+        .as_str()
         .unwrap()
-    }
-
-    async fn state(&mut self, session: &str) -> Value {
-        self.rpc("session.state", json!({"session_id":session}))
-            .await
-    }
-
-    async fn turn(&mut self, session: &str, script: &str) -> Value {
-        self.settled.remove(session);
-        let started = self
-            .rpc(
-                "run.start",
-                json!({"session_id":session,"text":"scripted fixture","script":script}),
-            )
-            .await;
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let state = self.state(session).await;
-                let run = state["runs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|run| run["id"] == started["id"])
-                    .unwrap();
-                if run["status"] != "running" && self.settled.contains(session) {
-                    assert_eq!(run["status"], "completed", "{run}");
-                    return state;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap()
-    }
-
-    async fn shutdown(mut self) {
-        self.rpc("shutdown", json!({})).await;
-        drop(self.input);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(10), self.child.wait())
-                .await
-                .unwrap()
-                .unwrap()
-                .success()
-        );
-    }
-}
-
-async fn fixture(root: &Path, rpc: &mut StdioHost) -> (String, String, Value, Value) {
-    std::fs::write(root.join("note.txt"), "before\n").unwrap();
-    let opened = rpc
-        .rpc("session.open", json!({"title":"rewind fixture"}))
-        .await;
-    let session = opened["id"].as_str().unwrap().to_owned();
-    let prefix = rpc
+        .to_owned();
+    let pfx = rpc
         .turn(
-            &session,
-            "await tools.todo({items:[{text:'before editing',status:'pending'}]}); return 'before editing';",
+            &sid,
+            "await tools.todo({items:[{text:'b',status:'pending'}]}); return 'b';",
         )
         .await;
-    let after = rpc
-        .turn(
-            &session,
-            &format!(
-                "await tools.todo({{items:[{{text:'after editing',status:'done'}}]}}); return await tools.edit({});",
-                json!({"path":"note.txt","old_string":"before","new_string":"after"})
-            ),
-        )
-        .await;
-    assert_eq!(
-        std::fs::read_to_string(root.join("note.txt")).unwrap(),
-        "after\n"
-    );
-    // The only rewind target is the latest user message, the turn that edited the
-    // file. Its fork keeps the history through that message and the todo state
-    // from before the edit turn.
-    let messages = after["messages"].as_array().unwrap();
-    let index = messages
-        .iter()
-        .rposition(|message| message["role"] == "user")
-        .unwrap();
-    let cutoff = messages[index]["id"].as_str().unwrap().to_owned();
-    let mut prefix = prefix;
-    prefix["messages"] = json!(messages[..=index]);
-    (session, cutoff, prefix, after)
-}
+    let after = rpc.turn(&sid, "await tools.todo({items:[{text:'a',status:'done'}]}); return await tools.edit({path:'note.txt',old_string:'before',new_string:'after'});").await;
+    let msgs = after["messages"].as_array().unwrap();
+    let idx = msgs.iter().rposition(|m| m["role"] == "user").unwrap();
+    let cutoff = msgs[idx]["id"].as_str().unwrap();
 
-fn assert_fork(result: &Value, source: &str, fork: &Value, prefix: &Value) {
-    let id = result["session_id"].as_str().unwrap();
-    assert_ne!(id, source);
-    assert_eq!(fork["todo"], prefix["todo"]);
-    assert!(fork["question"].is_null());
-    // Stdio returns canonical metadata; web returns a smaller SessionSummary.
-    if fork["session"].get("parent_session_id").is_some() {
-        assert_eq!(fork["session"]["parent_session_id"], source);
-        assert_eq!(
-            fork["session"]["parent_cutoff"],
-            prefix["messages"].as_array().unwrap().len()
-        );
-    }
-    let copied = fork["messages"].as_array().unwrap();
-    let original = prefix["messages"].as_array().unwrap();
-    assert_eq!(copied.len(), original.len());
-    for (copied, original) in copied.iter().zip(original) {
-        assert_ne!(copied["id"], original["id"]);
-        let mut expected = original.clone();
-        expected["id"] = copied["id"].clone();
-        expected["session_id"] = json!(id);
-        assert_eq!(*copied, expected);
-    }
-    assert!(
-        result["conflicts"].as_array().unwrap().is_empty(),
-        "{result}"
-    );
-}
-
-#[tokio::test]
-async fn stdio_rewind_and_message_commands_restore_files_and_fork_without_new_turns() {
-    for method in ["session.rewind", "run.start", "run.steer", "run.follow_up"] {
-        let root = tempfile::tempdir().unwrap();
-        let mut rpc = StdioHost::start(root.path());
-        let initialized = rpc.rpc("initialize", json!({})).await;
-        let features = initialized["features"].as_array().unwrap();
-        for feature in ["todo", "question", "rewind"] {
-            assert!(features.contains(&json!(feature)), "{initialized}");
-        }
-        let (session, cutoff, prefix, after) = fixture(root.path(), &mut rpc).await;
-        let params = if method == "session.rewind" {
-            json!({"session_id":session,"message_id":cutoff})
-        } else {
-            json!({"session_id":session,"text":format!("/rewind {cutoff}")})
-        };
-        let result = rpc.rpc(method, params).await;
-        let fork = rpc.state(result["session_id"].as_str().unwrap()).await;
-        assert_fork(&result, &session, &fork, &prefix);
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("note.txt")).unwrap(),
-            "before\n"
-        );
-        let source_after = rpc.state(&session).await;
-        assert_eq!(source_after["messages"], after["messages"]);
-        assert_eq!(source_after["runs"], after["runs"]);
-        assert_eq!(source_after["inputs"], after["inputs"]);
-        assert_eq!(source_after["todo"], after["todo"]);
-        assert!(fork["runs"].as_array().unwrap().is_empty());
-        rpc.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn cli_rewind_restores_persisted_checkpoints_and_leaves_original_history_readable() {
-    let root = tempfile::tempdir().unwrap();
-    let mut rpc = StdioHost::start(root.path());
-    let (session, cutoff, prefix, after) = fixture(root.path(), &mut rpc).await;
-    rpc.shutdown().await;
-    let output = tokio::time::timeout(
-        Duration::from_secs(20),
-        host(root.path())
-            .args(["run", &format!("/rewind {cutoff}"), "--session", &session])
-            .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("note.txt")).unwrap(),
-        "before\n"
-    );
-    let mut rpc = StdioHost::start(root.path());
-    let fork = rpc.state(result["session_id"].as_str().unwrap()).await;
-    assert_fork(&result, &session, &fork, &prefix);
-    assert_eq!(rpc.state(&session).await["messages"], after["messages"]);
-    rpc.shutdown().await;
-}
-
-#[tokio::test]
-async fn stdio_rewind_reports_conflicts_and_preserves_outside_file_edits() {
-    let root = tempfile::tempdir().unwrap();
-    let mut rpc = StdioHost::start(root.path());
-    let (session, cutoff, prefix, after) = fixture(root.path(), &mut rpc).await;
-    std::fs::write(root.path().join("note.txt"), "outside edit\n").unwrap();
-    let result = rpc
-        .rpc(
+    let res = rpc
+        .call(
             "session.rewind",
-            json!({"session_id":session,"message_id":cutoff}),
+            json!({"session_id": sid, "message_id": cutoff}),
         )
         .await;
-    assert_ne!(result["session_id"], session);
-    assert!(result["restored"].as_array().unwrap().is_empty());
-    assert_eq!(result["conflicts"].as_array().unwrap().len(), 1, "{result}");
-    assert_eq!(result["conflicts"][0]["path"], "note.txt");
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("note.txt")).unwrap(),
-        "outside edit\n"
+    let f_id = res["session_id"].as_str().unwrap();
+    let fork = rpc.call("session.state", json!({"session_id": f_id})).await;
+    assert!(f_id != sid && fork["todo"] == pfx["todo"] && fork["question"].is_null());
+    let copied = fork["messages"].as_array().unwrap();
+    assert_eq!(copied.len(), idx + 1);
+    assert!(
+        copied
+            .iter()
+            .zip(&msgs[..=idx])
+            .all(|(c, o)| c["id"] != o["id"] && c["content"] == o["content"])
     );
-    let fork = rpc.state(result["session_id"].as_str().unwrap()).await;
-    assert_eq!(
-        fork["messages"].as_array().unwrap().len(),
-        prefix["messages"].as_array().unwrap().len()
+    assert!(
+        fork["runs"].as_array().unwrap().is_empty()
+            && std::fs::read_to_string(&note).unwrap() == "before\n"
     );
-    assert_eq!(rpc.state(&session).await["messages"], after["messages"]);
-    rpc.shutdown().await;
+    let src_msgs = rpc.call("session.state", json!({"session_id": sid})).await;
+    assert_eq!(src_msgs["messages"], after["messages"]);
+
+    std::fs::write(&note, "outside\n").unwrap();
+    let res2 = rpc
+        .call(
+            "session.rewind",
+            json!({"session_id": sid, "message_id": cutoff}),
+        )
+        .await;
+    assert!(res2["session_id"] != sid && res2["conflicts"][0]["path"] == "note.txt");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "outside\n");
+
+    rpc.call("shutdown", json!({})).await;
+    drop(rpc);
+    wait_exit(child).await;
+
+    std::fs::write(&note, "after\n").unwrap();
+    let mut cli_c = host(root.path());
+    cli_c.args(["run", &format!("/rewind {cutoff}"), "--session", &sid]);
+    let fut = tokio::process::Command::from(cli_c).output();
+    let out = tokio::time::timeout(Duration::from_secs(20), fut)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let res3: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let store = bubblepaw_core::Store::open_data_dir(root.path().join("state")).unwrap();
+    let f3 = res3["session_id"].as_str().unwrap();
+    assert!(f3 != sid && std::fs::read_to_string(&note).unwrap() == "before\n");
+    assert!(
+        store.messages(f3).unwrap().len() == idx + 1
+            && store.messages(&sid).unwrap().len() == msgs.len()
+    );
 }

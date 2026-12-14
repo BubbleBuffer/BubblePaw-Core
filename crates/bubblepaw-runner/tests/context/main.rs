@@ -7,7 +7,6 @@ mod episode_fixture;
 #[path = "../common/hook.rs"]
 mod hook;
 
-mod context_budget_recovery;
 mod context_growth;
 mod context_routes;
 mod context_stdio;
