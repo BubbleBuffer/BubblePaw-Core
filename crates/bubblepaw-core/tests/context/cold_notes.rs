@@ -44,11 +44,15 @@ fn notes_render_by_kind_and_change_only_at_a_declared_change() {
     assert_eq!(req.messages[1].origin, Some(MessageOrigin::Generated));
 
     // Undeclared note change is held back until `declare(..., "lcm_apply")`.
+    let state = ContextState::default();
+    state.cold_note("s", "history_lookup", "lookup v1");
+    let (first, _, _) = build(&state, &["view", "a"], &[0]);
     state.clear_cold_notes("s");
     state.cold_note("s", "history_lookup", "lookup v2");
     let (held, class, _) = build(&state, &["view", "a", "b"], &[0]);
     assert_eq!(class, Class::Append);
-    assert!(held.messages[1].text().contains("first b"));
+    assert_eq!(held.messages[..3], first.messages[..3]);
+    assert!(held.messages[1].text().contains("lookup v1"));
 
     state.declare(Some("s"), "lcm_apply");
     let (applied, class, _) = build(&state, &["new view", "b"], &[0]);

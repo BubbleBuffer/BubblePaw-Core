@@ -228,6 +228,8 @@ async fn approval_modes_overrides_and_session_rules() -> Result<()> {
             direct("c1", "write"),
             answer("one"),
             direct("c2", "write"),
+            answer("two"),
+            direct("c3", "write"),
         ]),
         direct_tools(&tool),
         ApprovalPolicy::default(),
@@ -278,7 +280,7 @@ async fn approval_modes_overrides_and_session_rules() -> Result<()> {
     )?;
     assert_eq!(agent.wait_for_idle(&other.id).await?.status, "completed");
     assert_eq!(tool.count(), 2);
-    let denied_msg = tool_message(&store, &other.id, "c2");
+    let denied_msg = tool_message(&store, &other.id, "c3");
     assert!(denied_msg.is_error && denied_msg.text().contains("not now"));
 
     // 2. Nested Bridge wait/approve/deny

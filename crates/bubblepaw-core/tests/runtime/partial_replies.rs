@@ -184,9 +184,11 @@ async fn incomplete_reply_resume_vs_next_turn_and_oversized_drop() -> Result<()>
                 "Hello".into(),
                 Some(IncompleteReason::Error)
             ),
+            (Role::Assistant, "again".into(), None),
             (Role::User, "two".into(), None),
         ]
     );
+    drop(requests);
 
     // Oversized partial reply exceeding max_request_bytes is dropped whole.
     let small = Store::in_memory()?;

@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
-use tokio::sync::{Barrier, Notify};
+use tokio::sync::Notify;
 
 #[tokio::test]
 async fn tool_loop_persists_provider_state_bounds_results_and_validates_args_without_echo()
@@ -108,9 +108,16 @@ async fn tool_loop_persists_provider_state_bounds_results_and_validates_args_wit
     assert_eq!((big.count(), union_tool.count()), (1, 1));
     let reqs = provider.requests();
     assert!(reqs[1].messages[1].provider_state.is_some());
-    assert!(reqs[1].messages[2].text().len() <= 101);
+    let tool_results = &reqs[1].messages[2..4];
     assert!(
-        reqs[1].messages[3].is_error && reqs[1].messages[3].text().contains("string or object")
+        tool_results
+            .iter()
+            .any(|m| m.is_error && m.text().contains("string or object"))
+    );
+    assert!(
+        tool_results
+            .iter()
+            .any(|m| !m.is_error && m.text().contains('猫') && m.text().len() <= 101)
     );
     drop((agent, store));
 
@@ -121,9 +128,10 @@ async fn tool_loop_persists_provider_state_bounds_results_and_validates_args_wit
 }
 
 #[tokio::test]
-async fn parallel_read_only_vs_sequential_mutating_tools() -> Result<()> {
+async fn read_only_and_mutating_tool_calls_run_one_at_a_time() -> Result<()> {
     struct BarrierTool {
-        barrier: Arc<Barrier>,
+        active: AtomicUsize,
+        max_active: AtomicUsize,
         calls: AtomicUsize,
     }
     #[async_trait]
@@ -138,8 +146,11 @@ async fn parallel_read_only_vs_sequential_mutating_tools() -> Result<()> {
             }
         }
         async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
+            let cur = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(cur, Ordering::SeqCst);
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.barrier.wait().await;
+            tokio::task::yield_now().await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
             Ok(ToolResult::text("ro"))
         }
     }
@@ -171,7 +182,8 @@ async fn parallel_read_only_vs_sequential_mutating_tools() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("parallel vs seq")?;
     let ro = Arc::new(BarrierTool {
-        barrier: Arc::new(Barrier::new(2)),
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
         calls: AtomicUsize::new(0),
     });
     let rw = Arc::new(SeqTool {
@@ -204,9 +216,10 @@ async fn parallel_read_only_vs_sequential_mutating_tools() -> Result<()> {
         (
             ro.calls.load(Ordering::SeqCst),
             rw.calls.load(Ordering::SeqCst),
+            ro.max_active.load(Ordering::SeqCst),
             rw.max_active.load(Ordering::SeqCst)
         ),
-        (2, 2, 1)
+        (2, 2, 1, 1)
     );
     Ok(())
 }

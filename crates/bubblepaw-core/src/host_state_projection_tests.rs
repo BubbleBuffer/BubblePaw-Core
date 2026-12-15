@@ -97,6 +97,10 @@ fn companion_state_and_events_share_transactions_and_roll_back() -> Result<()> {
         Some(json!({"status":"pending"}))
     );
 
+    chat.read(|tx| {
+        tx.execute_batch("DROP TRIGGER reject_projection")?;
+        Ok(())
+    })?;
     let other_root = store.create_session("different root")?.id;
     assert_ne!(store.chat_path(&other_root)?, store.chat_path(&parent)?);
     let cursor = h.last_sequence();

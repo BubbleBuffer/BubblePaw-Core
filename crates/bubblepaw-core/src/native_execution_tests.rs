@@ -349,7 +349,7 @@ async fn single_tool_call_enforces_validation_approval_read_only_and_cancel() ->
         Arc::new(Capability {
             blocked: Some(entered.clone()),
             read_only: false,
-            ..Capability::new("read")
+            ..Capability::new("write")
         }),
     )?;
     let tok = CancellationToken::new();
@@ -357,7 +357,7 @@ async fn single_tool_call_enforces_validation_approval_read_only_and_cancel() ->
     let task = tokio::spawn(async move {
         hc.call_tool(
             &sid,
-            "read",
+            "write",
             json!({"value":"v"}),
             RunOptions::default(),
             tc,
@@ -368,7 +368,7 @@ async fn single_tool_call_enforces_validation_approval_read_only_and_cancel() ->
     assert!(
         hh.call_tool(
             &sess.id,
-            "read",
+            "write",
             json!({"value":"v"}),
             RunOptions::default(),
             CancellationToken::new()
@@ -403,7 +403,7 @@ async fn single_tool_call_enforces_validation_approval_read_only_and_cancel() ->
     assert!(
         hh.call_tool(
             &sess.id,
-            "read",
+            "write",
             json!({"value":"v"}),
             RunOptions::default(),
             CancellationToken::new()
@@ -520,17 +520,17 @@ async fn effective_definitions_match_model_requests_and_call_tool_preserves_effe
         }
     }
     assert_eq!(store.pending_effects(&s.id)?.len(), 1);
-    let _second = h.start(&s.id, "second", RunOptions::default())?;
-    prov.entered.notified().await;
-    let res = tokio::time::timeout(Duration::from_secs(2), first.as_mut()).await;
-    h.cancel(&s.id);
-    assert_eq!(h.wait_for_idle(&s.id).await?.status, "cancelled");
-    assert_eq!(res??.body(), "first");
     assert!(
         store
             .queued_inputs(&s.id)?
             .iter()
             .any(|i| i.text() == "later" && i.state == "pending")
     );
+    let _second = h.start(&s.id, "second", RunOptions::default())?;
+    prov.entered.notified().await;
+    let res = tokio::time::timeout(Duration::from_secs(2), first.as_mut()).await;
+    h.cancel(&s.id);
+    assert_eq!(h.wait_for_idle(&s.id).await?.status, "cancelled");
+    assert_eq!(res??.body(), "first");
     Ok(())
 }

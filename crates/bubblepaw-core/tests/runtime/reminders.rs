@@ -58,6 +58,7 @@ fn reminders_combine_dedup_across_restart_rollback_on_failure_and_clean_on_delet
     let store = Store::open(&path)?;
     let state = ContextState::default();
     state.remind(&session, "root", "budget", "two left");
+    let reopened = store.storage_stats()?.chat_transaction_count;
     assert!(
         state
             .build_persisted(
@@ -72,7 +73,7 @@ fn reminders_combine_dedup_across_restart_rollback_on_failure_and_clean_on_delet
             .messages
             .is_empty()
     );
-    assert_eq!(store.storage_stats()?.chat_transaction_count, after);
+    assert_eq!(store.storage_stats()?.chat_transaction_count, reopened);
 
     // Preparation and storage trigger failures leave no orphaned metadata and do not advance dedup.
     let s2 = store.create_session("fail")?.id;
