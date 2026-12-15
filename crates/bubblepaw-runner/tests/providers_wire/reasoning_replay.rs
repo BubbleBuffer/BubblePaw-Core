@@ -208,6 +208,7 @@ async fn chat_policies_openrouter_details_and_host_notice() {
     assert_eq!(reqs[3]["messages"][4]["reasoning_content"], "R-loop");
     assert_eq!(reqs[4]["messages"][2]["reasoning_content"], "R-closed");
     assert_eq!(reqs[4]["messages"][4]["reasoning_content"], "R-loop");
+    drop(reqs);
     srv.abort();
 
     let details = vec![
@@ -257,6 +258,7 @@ async fn chat_policies_openrouter_details_and_host_notice() {
     let reqs = mock.requests.lock().unwrap();
     assert_eq!(reqs[1]["messages"][2]["reasoning_details"], json!(details));
     assert!(reqs[2]["messages"][2].get("reasoning_details").is_none());
+    drop(reqs);
     srv.abort();
 }
 
@@ -344,6 +346,7 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
     assert!(
         !reqs[5].to_string().contains("enc-origin") && !reqs[5].to_string().contains("sig-origin")
     );
+    drop(reqs);
     srv.abort();
 
     // Incomplete assistant reply re-sent as plain assistant text across all 3 adapters.
@@ -380,6 +383,7 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
     assert_eq!(reqs[1]["messages"][1]["content"][0]["text"], "Hel");
     assert_eq!(reqs[2]["input"][1]["content"][0]["text"], "Hel");
     assert!(reqs.iter().all(|b| !b.to_string().contains("incomplete")));
+    drop(reqs);
     srv.abort();
 
     // ThinkingDelta ordering before TextDelta + ThinkingDiscarded on abandoned retry.
