@@ -12,7 +12,8 @@
 use crate::artifacts::ArtifactStore;
 use anyhow::{Context as _, Result, ensure};
 use bubblepaw_core::{
-    CODE_TOOL, CancellationToken, Store, ToolContext, ToolDispatcher, ToolRegistry,
+    CODE_TOOL, CancellationToken, Store, ToolContext, ToolDefinition, ToolDispatcher, ToolRegistry,
+    tool_definition_summary,
 };
 use serde_json::{Value, json};
 use std::{
