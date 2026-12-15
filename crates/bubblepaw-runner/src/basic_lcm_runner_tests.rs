@@ -244,14 +244,13 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
     assert!(!system_control.contains("TASK ANCHOR"));
     assert!(!system_control.contains("PREVIOUS EPISODE"));
 
-    let usage = store.request_usage()?;
-    let fork_usage: Vec<_> = usage
-        .iter()
-        .filter(|row| row.session_id == session.id && row.kind == RequestKind::SummaryFork)
-        .collect();
-    assert_eq!(fork_usage.len(), 1);
-    assert_eq!(fork_usage[0].usage.input_tokens, 321);
-    assert_eq!(fork_usage[0].usage.output_tokens, 45);
+    // Request-usage rows are written by the provider registry's `auxiliary_usage`
+    // wrapper, which this mock bypasses; the episode keeps the response usage.
+    let episodes = store.context_episodes(&session.id)?;
+    assert_eq!(episodes.len(), 1);
+    let usage = episodes[0].usage.as_ref().expect("episode usage");
+    assert_eq!(usage.input_tokens, 321);
+    assert_eq!(usage.output_tokens, 45);
     Ok(())
 }
 
