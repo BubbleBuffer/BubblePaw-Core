@@ -47,7 +47,7 @@ fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
     let counts = [400, 400, 100, 100, 150, 100];
     let cut_cases = [
         (0, 200, 1_000, false, Some(4)),
-        (0, 200, 240, false, Some(6)),
+        (0, 200, 240, false, Some(5)),
         (4, 200, 1_000, false, None),
     ];
     for (prev_end, raw_tail, threshold, manual, expected) in cut_cases {
@@ -174,10 +174,12 @@ fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
         generated_user_msg(s, "g-ignore", "harness scaffolding should stay out"),
         assistant_msg(s, "a-ignore", "assistant prose should stay out"),
         user_msg(s, "u-huge", &huge_user),
+        user_msg(s, "u-huge2", &huge_user),
         user_msg(s, "u-over-span-cap", "dropped when span cap reached"),
     ];
     let extracted = extract_verbatim_users(&msgs, MAX_USER_MESSAGE_TOKENS, MAX_SPAN_USER_TOKENS);
-    assert_eq!(extracted.entries.len(), 3);
+    assert_eq!(extracted.entries.len(), 4);
+    assert_eq!(extracted.omitted, 1);
     assert_eq!(extracted.entries[0].0, "u-small");
     assert_eq!(extracted.entries[0].1, "exact user instruction");
     assert_eq!(extracted.entries[1].0, "c-task");

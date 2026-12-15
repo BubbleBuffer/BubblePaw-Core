@@ -191,7 +191,7 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
     let config = SummaryConfig {
         lcm,
         context_window: Some(100_000),
-        threshold_cap: 500,
+        threshold_cap: 1_500,
         ..Default::default()
     };
     let ctx = BasicLcmContext::new(store.clone(), provider.clone(), models, config, None)?;
@@ -282,7 +282,7 @@ async fn history_read_reads_original_messages_for_basic_lcm_episode() -> Result<
     let config = SummaryConfig {
         lcm,
         context_window: Some(100_000),
-        threshold_cap: 500,
+        threshold_cap: 1_500,
         ..Default::default()
     };
     let ctx = BasicLcmContext::new(store.clone(), provider.clone(), models, config, None)?;

@@ -295,7 +295,7 @@ pub fn config_with(
     SummaryConfig {
         lcm,
         context_window: window,
-        threshold_cap,
+        threshold_cap: threshold_cap + 1_000,
         ..Default::default()
     }
 }
