@@ -1,0 +1,271 @@
+mod common;
+
+use anyhow::Result;
+use bubblepaw_ai::ModelResponse;
+use bubblepaw_context::basic_context::BasicLcmContext;
+use bubblepaw_context::episodes::EpisodeSummaryInput;
+use bubblepaw_context::summarization::prepare_main;
+use bubblepaw_core::{
+    ContextEventKind, ContextPreparation, ContextTrigger, Harness, HarnessConfig, Store,
+    ToolRegistry,
+};
+use common::{
+    MockProvider, RecordingModels, ScriptOutcome, assistant_msg, config_with, main_request,
+    user_msg,
+};
+use std::sync::Arc;
+
+#[tokio::test]
+async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retries() -> Result<()>
+{
+    let store = Store::in_memory()?;
+    let session = store.create_session("failure continuation")?;
+    let provider = MockProvider::new(Some(20_000), false);
+    let models = RecordingModels::with_outcomes([
+        ScriptOutcome::FatalError("upstream timeout"),
+        ScriptOutcome::FatalError("second timeout on new turn"),
+    ]);
+    let ctx = BasicLcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models.clone(),
+        config_with(300, Some(20_000), EpisodeSummaryInput::Episode),
+        None,
+    )?;
+
+    let big = "detail ".repeat(220);
+    let turn1 = vec![
+        user_msg(&session.id, "u1", "first request"),
+        assistant_msg(&session.id, "a1", &big),
+        assistant_msg(&session.id, "a2", &big),
+    ];
+    store.append_batch(&turn1)?;
+
+    let first = prepare_main(
+        &ctx,
+        &session.id,
+        main_request(&session.id, turn1.clone()),
+        provider.clone(),
+    )
+    .await?;
+    assert!(
+        first
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("upstream timeout"))
+    );
+    assert_eq!(first.request.messages.len(), 3);
+    assert_eq!(models.span_calls(), 1);
+    ctx.validate_prepared_request(&session.id, &first.request, provider.clone())?;
+
+    // Same user turn + short growth still fitting window: suppressed without another summary call.
+    let a3 = assistant_msg(&session.id, "a3", "short follow-up");
+    store.append_batch(std::slice::from_ref(&a3))?;
+    let mut turn1_more = turn1;
+    turn1_more.push(a3);
+    let second = prepare_main(
+        &ctx,
+        &session.id,
+        main_request(&session.id, turn1_more),
+        provider.clone(),
+    )
+    .await?;
+    assert!(second.notice.is_none());
+    assert_eq!(models.span_calls(), 1);
+
+    // New typed user turn clears suppression and retries once.
+    let u2 = user_msg(&session.id, "u2", "brand new user turn");
+    store.append_batch(std::slice::from_ref(&u2))?;
+    let third = prepare_main(
+        &ctx,
+        &session.id,
+        main_request(&session.id, store.messages(&session.id)?),
+        provider,
+    )
+    .await?;
+    assert!(third.notice.is_some());
+    assert_eq!(models.span_calls(), 2);
+
+    // Exceeding `context_window - output_reserve_tokens` propagates failure.
+    let overflow_session = store.create_session("hard overflow")?;
+    let small_window_ctx = BasicLcmContext::new(
+        store.clone(),
+        MockProvider::new(Some(1_300), false),
+        RecordingModels::with_outcomes([ScriptOutcome::FatalError("cannot summarize")]),
+        config_with(200, Some(1_300), EpisodeSummaryInput::Episode),
+        None,
+    )?;
+    let huge = vec![
+        user_msg(&overflow_session.id, "ou1", "over window"),
+        assistant_msg(&overflow_session.id, "oa1", &"huge ".repeat(500)),
+    ];
+    store.append_batch(&huge)?;
+    let err = prepare_main(
+        &small_window_ctx,
+        &overflow_session.id,
+        main_request(&overflow_session.id, huge),
+        MockProvider::new(Some(1_300), false),
+    )
+    .await;
+    assert!(err.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_fork() -> Result<()>
+{
+    // Case A: first fork overflows -> shrinks cut once (>=25% retained) -> fork succeeds.
+    let store = Store::in_memory()?;
+    let provider = MockProvider::new(Some(100_000), true);
+    let s1 = store.create_session("shrink succeeds")?;
+    let models1 = RecordingModels::with_outcomes([
+        ScriptOutcome::ForkImpossible,
+        ScriptOutcome::Ok("Shrunk Fork"),
+    ]);
+    let ctx1 = BasicLcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models1.clone(),
+        config_with(400, Some(100_000), EpisodeSummaryInput::Auto),
+        None,
+    )?;
+    let chunk = "payload ".repeat(110);
+    let msgs1 = vec![
+        user_msg(&s1.id, "m0", "task"),
+        assistant_msg(&s1.id, "m1", &chunk),
+        assistant_msg(&s1.id, "m2", &chunk),
+        assistant_msg(&s1.id, "m3", &chunk),
+        assistant_msg(&s1.id, "m4", &chunk),
+        user_msg(&s1.id, "m5", "recent tail"),
+    ];
+    store.append_batch(&msgs1)?;
+    let captured_req = main_request(&s1.id, msgs1);
+    ctx1.observe_request(&s1.id, &captured_req, provider.clone());
+    ctx1.observe_response(&s1.id, &ModelResponse::default());
+    let prepared1 = prepare_main(&ctx1, &s1.id, captured_req, provider.clone()).await?;
+    assert_eq!(models1.fork_calls(), 2);
+    assert_eq!(models1.span_calls(), 0);
+    assert!(prepared1.request.messages[0].text().contains("Shrunk Fork"));
+    let eps1 = store.context_episodes(&s1.id)?;
+    assert_eq!(eps1.len(), 1);
+    assert_eq!(eps1[0].last_message_id, "m1");
+
+    // Case B: both fork attempts overflow under Auto -> falls back to span-only summary.
+    let s2 = store.create_session("auto fallback")?;
+    let models2 = RecordingModels::with_outcomes([
+        ScriptOutcome::ForkImpossible,
+        ScriptOutcome::ForkImpossible,
+        ScriptOutcome::Ok("Span Fallback"),
+    ]);
+    let ctx2 = BasicLcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models2.clone(),
+        config_with(400, Some(100_000), EpisodeSummaryInput::Auto),
+        None,
+    )?;
+    let msgs2 = vec![
+        user_msg(&s2.id, "b0", "task 2"),
+        assistant_msg(&s2.id, "b1", &chunk),
+        assistant_msg(&s2.id, "b2", &chunk),
+        assistant_msg(&s2.id, "b3", &chunk),
+        assistant_msg(&s2.id, "b4", &chunk),
+        user_msg(&s2.id, "b5", "tail 2"),
+    ];
+    store.append_batch(&msgs2)?;
+    let req2 = main_request(&s2.id, msgs2);
+    ctx2.observe_request(&s2.id, &req2, provider.clone());
+    ctx2.observe_response(&s2.id, &ModelResponse::default());
+    let prepared2 = prepare_main(&ctx2, &s2.id, req2, provider.clone()).await?;
+    assert_eq!(models2.fork_calls(), 2);
+    assert_eq!(models2.span_calls(), 1);
+    assert!(
+        prepared2.request.messages[0]
+            .text()
+            .contains("Span Fallback")
+    );
+
+    // Case C: explicit Fork does NOT fall back to span-only when both fork attempts overflow.
+    let s3 = store.create_session("explicit fork error")?;
+    let models3 = RecordingModels::with_outcomes([
+        ScriptOutcome::ForkImpossible,
+        ScriptOutcome::ForkImpossible,
+        ScriptOutcome::Ok("Must Not Run"),
+    ]);
+    let ctx3 = BasicLcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models3.clone(),
+        config_with(400, Some(100_000), EpisodeSummaryInput::Fork),
+        None,
+    )?;
+    let msgs3 = vec![
+        user_msg(&s3.id, "f0", "task 3"),
+        assistant_msg(&s3.id, "f1", &chunk),
+        assistant_msg(&s3.id, "f2", &chunk),
+        assistant_msg(&s3.id, "f3", &chunk),
+        assistant_msg(&s3.id, "f4", &chunk),
+        user_msg(&s3.id, "f5", "tail 3"),
+    ];
+    store.append_batch(&msgs3)?;
+    let req3 = main_request(&s3.id, msgs3);
+    ctx3.observe_request(&s3.id, &req3, provider.clone());
+    ctx3.observe_response(&s3.id, &ModelResponse::default());
+    let err = prepare_main(&ctx3, &s3.id, req3, provider).await;
+    assert!(err.is_err());
+    assert_eq!(models3.span_calls(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_compact_works_via_harness_compact_session() -> Result<()> {
+    let store = Store::in_memory()?;
+    let session = store.create_session("manual compact")?;
+    let provider = MockProvider::new(Some(100_000), false);
+    let models = RecordingModels::with_outcomes([ScriptOutcome::Ok("Manual Snapshot")]);
+    let basic = BasicLcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models.clone(),
+        config_with(50_000, Some(100_000), EpisodeSummaryInput::Episode),
+        None,
+    )?;
+    let harness = Harness::new(
+        store.clone(),
+        provider,
+        ToolRegistry::new(),
+        HarnessConfig {
+            context: Arc::new(basic),
+            ..Default::default()
+        },
+    );
+    store.append_batch(&[
+        user_msg(&session.id, "u1", "first task"),
+        assistant_msg(&session.id, "a1", "first result"),
+        user_msg(&session.id, "u2", "current request stays raw"),
+    ])?;
+
+    let notice = harness
+        .compact_session(&session.id, Some("keep API contract"))
+        .await?;
+    assert!(notice.is_some());
+    assert_eq!(models.span_calls(), 1);
+    assert_eq!(
+        models.span_inputs.lock().unwrap()[0].focus.as_deref(),
+        Some("keep API contract")
+    );
+    assert!(store.context_view(&session.id)?.is_some());
+    let events = store.context_events(&session.id)?;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == ContextEventKind::EpisodeWritten
+                && e.trigger == ContextTrigger::Manual)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == ContextEventKind::Applied && e.trigger == ContextTrigger::Manual)
+    );
+    Ok(())
+}

@@ -44,16 +44,16 @@ pub fn canonical_message_tokens(message: &Message) -> usize {
 }
 
 #[derive(Default)]
-pub(super) struct TokenCache {
-    pub(super) counts: HashMap<[u8; 32], usize>,
+pub(crate) struct TokenCache {
+    pub(crate) counts: HashMap<[u8; 32], usize>,
     order: VecDeque<[u8; 32]>,
-    pub(super) computations: usize,
+    pub(crate) computations: usize,
 }
 
 // Count by message contents, including rendered context messages whose generated
 // IDs can change on every preparation. Bound disposable entries in a long-lived host.
 impl TokenCache {
-    pub(super) fn insert(&mut self, key: [u8; 32], count: usize) {
+    pub(crate) fn insert(&mut self, key: [u8; 32], count: usize) {
         const CAPACITY: usize = 65_536;
         if self.counts.insert(key, count).is_none() {
             self.order.push_back(key);
@@ -101,7 +101,7 @@ fn hash_value(hasher: &mut Sha256, value: &Value) {
     }
 }
 
-pub(super) fn message_fingerprint(message: &Message) -> [u8; 32] {
+pub(crate) fn message_fingerprint(message: &Message) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update([match message.role {
         Role::System => 0,
@@ -143,77 +143,12 @@ impl SummarizingContext {
     pub(super) fn uncached_message_tokens(&self, message: &Message) -> usize {
         canonical_message_tokens(message)
     }
-    /// Source cadence includes readable reasoning produced by native models,
-    /// even when a later serving policy no longer replays that older state.
     pub(crate) fn source_message_tokens(&self, message: &Message) -> usize {
-        let mut count = self.message_tokens(message);
-        let Some(state) = &message.provider_state else {
-            return count;
-        };
-        // The count is the `provider_state` arithmetic; the thinking block stands in
-        // only when that finds no reasoning (a reply whose state carries none).
-        let thinking = message.thinking();
-        if state["adapter"] == "anthropic-messages" {
-            let blob = self.readable_thinking_tokens(&state["content"], true);
-            return count.saturating_add(self.or_thinking(blob, &thinking));
-        }
-        if state["adapter"] != "chat-completions"
-            && !(state.get("adapter").is_none()
-                && state.as_object().is_some_and(|fields| {
-                    fields.len() == 1 && fields.contains_key("reasoning_content")
-                }))
-        {
-            return count;
-        }
-        let before = count;
-        let add_fields = |fields: &Value| {
-            let plain = ["reasoning_content", "reasoning"]
-                .iter()
-                .filter_map(|key| fields[*key].as_str())
-                .map(|text| self.tokens(text))
-                .sum::<usize>();
-            let details = fields["reasoning_details"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|detail| [detail["text"].as_str(), detail["summary"].as_str()])
-                .flatten()
-                .map(|text| self.tokens(text))
-                .sum::<usize>();
-            plain.saturating_add(details)
-        };
-        if let Some(rounds) = state["rounds"]
-            .as_array()
-            .filter(|rounds| !rounds.is_empty())
-        {
-            for round in rounds {
-                count = count.saturating_add(add_fields(&round["message_fields"]));
-            }
-        } else {
-            count = count.saturating_add(add_fields(state.get("message_fields").unwrap_or(state)));
-        }
-        let blob = count - before;
-        count = before.saturating_add(self.or_thinking(blob, &thinking));
-        count
-    }
-    /// The blob's reasoning tokens, or the thinking block's when the blob has none.
-    fn or_thinking(&self, blob: usize, thinking: &str) -> usize {
-        if blob == 0 && !thinking.is_empty() {
-            self.tokens(thinking)
-        } else {
-            blob
-        }
+        self.message_tokens(message)
+            .saturating_add(source_reasoning_tokens(self.tokenizer, message))
     }
     pub(super) fn readable_thinking_tokens(&self, blocks: &Value, include_withheld: bool) -> usize {
-        blocks
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|block| block["type"] == "thinking")
-            .filter(|block| include_withheld || block["unsigned_cut"] != true)
-            .filter_map(|block| block["thinking"].as_str())
-            .map(|text| self.tokens(text))
-            .sum()
+        readable_thinking_tokens(self.tokenizer, blocks, include_withheld)
     }
     /// Image bytes travel as attachment refs in canonical messages and are only
     /// hydrated at the provider boundary, so the refs alone say nothing of their
@@ -259,6 +194,79 @@ impl SummarizingContext {
             None => (canonical, false),
         }
     }
+}
+
+/// Source cadence includes readable reasoning produced by native models,
+/// even when a later serving policy no longer replays that older state.
+pub(crate) fn source_reasoning_tokens(tokenizer: &CoreBPE, message: &Message) -> usize {
+    let Some(state) = &message.provider_state else {
+        return 0;
+    };
+    let count_text = |text: &str| tokenizer.encode_ordinary(text).len();
+    let or_thinking = |blob: usize, thinking: &str| {
+        if blob == 0 && !thinking.is_empty() {
+            count_text(thinking)
+        } else {
+            blob
+        }
+    };
+    let thinking = message.thinking();
+    if state["adapter"] == "anthropic-messages" {
+        let blob = readable_thinking_tokens(tokenizer, &state["content"], true);
+        return or_thinking(blob, &thinking);
+    }
+    if state["adapter"] != "chat-completions"
+        && !(state.get("adapter").is_none()
+            && state.as_object().is_some_and(|fields| {
+                fields.len() == 1 && fields.contains_key("reasoning_content")
+            }))
+    {
+        return 0;
+    }
+    let add_fields = |fields: &Value| {
+        let plain = ["reasoning_content", "reasoning"]
+            .iter()
+            .filter_map(|key| fields[*key].as_str())
+            .map(&count_text)
+            .sum::<usize>();
+        let details = fields["reasoning_details"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|detail| [detail["text"].as_str(), detail["summary"].as_str()])
+            .flatten()
+            .map(&count_text)
+            .sum::<usize>();
+        plain.saturating_add(details)
+    };
+    let blob = if let Some(rounds) = state["rounds"]
+        .as_array()
+        .filter(|rounds| !rounds.is_empty())
+    {
+        rounds
+            .iter()
+            .map(|round| add_fields(&round["message_fields"]))
+            .sum()
+    } else {
+        add_fields(state.get("message_fields").unwrap_or(state))
+    };
+    or_thinking(blob, &thinking)
+}
+
+pub(crate) fn readable_thinking_tokens(
+    tokenizer: &CoreBPE,
+    blocks: &Value,
+    include_withheld: bool,
+) -> usize {
+    blocks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "thinking")
+        .filter(|block| include_withheld || block["unsigned_cut"] != true)
+        .filter_map(|block| block["thinking"].as_str())
+        .map(|text| tokenizer.encode_ordinary(text).len())
+        .sum()
 }
 
 #[cfg(test)]

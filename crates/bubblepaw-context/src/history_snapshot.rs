@@ -134,6 +134,35 @@ impl HistorySnapshot {
         Ok(())
     }
 
+    /// Scan canonical messages from `start` with a caller-supplied token counter,
+    /// stripping retained metadata and returning the full per-message token counts.
+    pub fn scan_with(
+        &mut self,
+        start: usize,
+        mut measure: impl FnMut(&Message) -> usize,
+    ) -> Result<Vec<usize>> {
+        let end = self.metadata.len();
+        if start < end {
+            let mut index = start;
+            let mut tokens = self.tokens.lock().unwrap();
+            self.store.for_each_message_range(
+                &self.session,
+                self.seq(start),
+                self.seq(end - 1),
+                |_, message| {
+                    tokens.counts[index] = measure(&message);
+                    self.metadata[index] = Self::strip(message);
+                    index += 1;
+                    Ok(())
+                },
+            )?;
+            if end >= tokens.first_known {
+                tokens.first_known = tokens.first_known.min(start);
+            }
+        }
+        Ok(self.tokens.lock().unwrap().counts.clone())
+    }
+
     pub fn tail_start(&self, budget: usize) -> usize {
         let mut tokens = 0;
         let counts = self.tokens.lock().unwrap();

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+pub mod basic_context;
+pub mod basic_lcm;
 pub mod context_reads;
 pub mod episode_background;
 pub mod episode_models;

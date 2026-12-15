@@ -83,6 +83,9 @@ fn docs_paths() -> Vec<String> {
     paths
 }
 
+/// Experimental keys intentionally omitted from user docs (`docs/config.md`).
+const UNDOCUMENTED_EXPERIMENTAL: &[&str] = &["context.lcm.compactor"];
+
 #[test]
 fn every_documented_key_is_a_schema_field_and_every_field_is_documented() {
     let schema = schema_leaves();
@@ -102,6 +105,7 @@ fn every_documented_key_is_a_schema_field_and_every_field_is_documented() {
     let missing: Vec<_> = schema
         .iter()
         .map(|(path, _)| path)
+        .filter(|leaf| !UNDOCUMENTED_EXPERIMENTAL.contains(&leaf.as_str()))
         .filter(|leaf| {
             !docs.iter().any(|doc| {
                 leaf == &doc

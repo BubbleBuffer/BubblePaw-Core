@@ -176,7 +176,7 @@ pub(super) async fn execute(
         &workspace,
         &model_provider,
     ));
-    let (summary, worker) = init_episode_services(
+    let context_services = init_episode_services(
         &store,
         &model_provider,
         &live_config,
@@ -187,8 +187,8 @@ pub(super) async fn execute(
         trace.clone(),
         &output,
     )?;
-    let episode_services = Some((summary.clone(), worker));
-    config.context = Arc::new(UsageContext::new(store.clone(), summary));
+    let episode_services = context_services.background;
+    config.context = Arc::new(UsageContext::new(store.clone(), context_services.context));
     // One-shot runs have no client to answer. Children share the parent's
     // event stream (docs/session-api.md), so one subscription sees every request.
     let one_shot = scoped_request;

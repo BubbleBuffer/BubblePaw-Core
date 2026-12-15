@@ -10,6 +10,15 @@ use std::sync::Arc;
 pub const EPISODE_SUMMARY_CLOSE: &str = "END OF CURRENT EPISODE. Summarize the episode above. Do not continue it and do not call tools.";
 
 #[derive(Clone, Debug)]
+pub struct BasicSummaryInput {
+    pub session_id: String,
+    pub focus: Option<String>,
+    pub span_text: String,
+    pub target_tokens: usize,
+    pub has_prior_summaries: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct SummaryInput {
     /// Extra instruction for this explicit compaction only.
     pub focus: Option<String>,
@@ -51,6 +60,38 @@ pub trait EpisodeModels: Send + Sync {
         0
     }
     async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult>;
+    fn has_history_tools(&self, _session: &str) -> bool {
+        true
+    }
+    async fn summarize_basic(&self, input: BasicSummaryInput) -> Result<SummaryResult> {
+        self.summarize(SummaryInput {
+            focus: input.focus,
+            session_id: input.session_id,
+            previous_summary: None,
+            turn_request: None,
+            episode_text: input.span_text,
+            cap: input.target_tokens,
+        })
+        .await
+    }
+    async fn summarize_basic_fork(
+        &self,
+        input: BasicSummaryInput,
+        fork: EpisodeFork,
+    ) -> Result<SummaryResult> {
+        self.summarize_fork(
+            SummaryInput {
+                focus: input.focus,
+                session_id: input.session_id,
+                previous_summary: None,
+                turn_request: None,
+                episode_text: input.span_text,
+                cap: input.target_tokens,
+            },
+            fork,
+        )
+        .await
+    }
     async fn summarize_fork(
         &self,
         _input: SummaryInput,

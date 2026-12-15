@@ -42,6 +42,10 @@ pub mod config_set;
 #[cfg(feature = "host")]
 pub use bubblepaw_context::RuntimeInventory;
 #[cfg(feature = "host")]
+pub use bubblepaw_context::basic_context;
+#[cfg(feature = "host")]
+pub use bubblepaw_context::basic_lcm;
+#[cfg(feature = "host")]
 pub use bubblepaw_context::context_reads;
 #[cfg(feature = "host")]
 mod context_routes;
@@ -164,6 +168,9 @@ pub fn with_live_config(
     )
 }
 
+#[cfg(all(test, feature = "host"))]
+#[path = "basic_lcm_runner_tests.rs"]
+mod basic_lcm_runner_tests;
 #[cfg(all(test, feature = "host"))]
 #[path = "summarization_runner_tests.rs"]
 mod summarization_runner_tests;

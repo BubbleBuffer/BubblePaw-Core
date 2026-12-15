@@ -30,7 +30,7 @@ mod summarization_degraded;
 #[path = "summarization_episode_prefix.rs"]
 mod summarization_episode_prefix;
 #[path = "summarization_facts.rs"]
-mod summarization_facts;
+pub(crate) mod summarization_facts;
 #[path = "summarization_gather.rs"]
 mod summarization_gather;
 #[path = "summarization_hook.rs"]
@@ -42,7 +42,7 @@ mod summarization_prepare;
 #[path = "summarization_settings.rs"]
 mod summarization_settings;
 #[path = "summarization_tokens.rs"]
-mod summarization_tokens;
+pub(crate) mod summarization_tokens;
 #[path = "summarization_view.rs"]
 mod summarization_view;
 
@@ -55,7 +55,10 @@ pub use summarization_tokens::{IMAGE_ATTACHMENT_TOKENS, canonical_message_tokens
 
 impl LcmConfig {
     pub fn validate(&self) -> Result<()> {
-        self.episodes.validate()?;
+        match self.compactor {
+            crate::basic_lcm::LcmCompactor::Episodes => self.episodes.validate()?,
+            crate::basic_lcm::LcmCompactor::Basic => self.episodes.validate_basic()?,
+        }
         ensure!(
             self.raw_tail_tokens > 0,
             "context.lcm.raw_tail_tokens must be positive"

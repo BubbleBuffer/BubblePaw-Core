@@ -10,6 +10,8 @@ use std::collections::HashSet;
 
 use crate::summarization::SummarizingContext;
 
+pub use crate::basic_lcm::LcmCompactor;
+
 pub const EPISODE_TARGET_TOKENS: usize = 24_000;
 pub const EPISODE_MAX_TOKENS: usize = 32_000;
 pub const EPISODE_AUTO_MAX_TARGET_TOKENS: usize = 96_000;
@@ -71,6 +73,8 @@ config_section! {
         pub apply_target_tokens: Option<usize> => RESTART,
         #[serde(default)]
         pub child_compact_threshold_tokens: Option<usize> => RESTART,
+        #[serde(default)]
+        pub compactor: LcmCompactor => RESTART,
     }
 }
 impl Default for LcmConfig {
@@ -82,6 +86,7 @@ impl Default for LcmConfig {
             output_reserve_tokens: 16_000,
             apply_target_tokens: None,
             child_compact_threshold_tokens: Some(100_000),
+            compactor: LcmCompactor::Episodes,
         }
     }
 }
@@ -91,6 +96,16 @@ impl EpisodeConfig {
             self.summary_target_tokens > 0,
             "summary_target_tokens must be positive"
         );
+        self.validate_shared()
+    }
+
+    /// Validation for `LcmCompactor::Basic`, where `summary_target_tokens = 0`
+    /// selects automatic span-scaled targets.
+    pub fn validate_basic(&self) -> Result<()> {
+        self.validate_shared()
+    }
+
+    fn validate_shared(&self) -> Result<()> {
         ensure!(
             self.chapter_budget_percent <= 100,
             "chapter_budget_percent must be at most 100"

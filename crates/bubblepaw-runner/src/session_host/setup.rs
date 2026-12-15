@@ -93,6 +93,11 @@ pub(super) fn build_auto_approval(
     }
 }
 
+pub(super) struct ContextServices {
+    pub(super) context: Arc<dyn bubblepaw_core::ContextPreparation>,
+    pub(super) background: Option<(Arc<SummarizingContext>, Arc<EpisodeWorker>)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn init_episode_services(
     store: &Store,
@@ -104,46 +109,89 @@ pub(super) fn init_episode_services(
     episode_config: EpisodeModelConfig,
     trace: Option<JsonlTrace>,
     output: &Output,
-) -> Result<(Arc<SummarizingContext>, Arc<EpisodeWorker>)> {
+) -> Result<ContextServices> {
     let generation = model_provider.snapshot();
     let window = generation.context_window(&generation.settings.main_model);
-    let summary_config = SummaryConfig {
+    let mut summary_config = SummaryConfig {
         context_window: window,
         threshold_cap: settings.compact_threshold_tokens,
         max_request_bytes,
         lcm: settings.lcm.clone(),
         ..SummaryConfig::default()
     };
-    output.stderr(format!(
-        "Context compaction: automatic={}, threshold={} tokens, model window={}; estimates calibrated by per-request usage\n",
-        settings.auto_summarize,
-        summary_config.threshold(),
-        window
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "unknown; set --context-window-tokens".into())
-    ))?;
-    let summary = SummarizingContext::new(
-        store.clone(),
-        model_provider.clone(),
-        summary_config,
-        Some(notes.clone() as _),
-    )?;
-    let summary = crate::with_live_config(summary, model_provider.clone());
-    let summary = Arc::new(summary.with_surface_refresh(live_config.surface_refresh()));
     let history_tools_live = live_config.clone();
-    let models = Arc::new(
-        HttpEpisodeModels::from_live(episode_config, model_provider.clone(), trace)?
-            .with_episode_config(settings.lcm.episodes.clone())?
-            .with_history_tools_resolver(Arc::new(move |_| {
-                crate::toolsets::has_history_tools(&history_tools_live.main_registry())
-            })),
-    );
-    let worker = EpisodeWorker::new_with_config(
-        store.clone(),
-        models,
-        summary.clone(),
-        settings.lcm.episodes.clone(),
-    )?;
-    summary.set_episode_worker(&worker);
-    Ok((summary, worker))
+    let models = HttpEpisodeModels::from_live(episode_config, model_provider.clone(), trace)?
+        .with_history_tools_resolver(Arc::new(move |_| {
+            crate::toolsets::has_history_tools(&history_tools_live.main_registry())
+        }));
+    let models = if settings.lcm.compactor == LcmCompactor::Episodes {
+        Arc::new(models.with_episode_config(settings.lcm.episodes.clone())?)
+    } else {
+        Arc::new(models)
+    };
+    match settings.lcm.compactor {
+        LcmCompactor::Basic => {
+            if live_config
+                .accepted()
+                .source("context.lcm.summary_target_tokens")
+                == Some("default")
+            {
+                summary_config.lcm.episodes.summary_target_tokens = 0;
+            }
+            output.stderr(format!(
+                "Context compaction: automatic={}, compactor=basic, threshold={} tokens, model window={}; estimates calibrated by per-request usage\n",
+                settings.auto_summarize,
+                summary_config.threshold(),
+                window
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unknown; set --context-window-tokens".into())
+            ))?;
+            let catalog_live = model_provider.clone();
+            let basic = BasicLcmContext::new(
+                store.clone(),
+                model_provider.clone(),
+                models,
+                summary_config,
+                Some(notes.clone() as _),
+            )?
+            .with_live_context(
+                model_provider.hub().context(),
+                Arc::new(move |model| catalog_live.snapshot().catalog_window(model)),
+            )
+            .with_surface_refresh(live_config.surface_refresh());
+            Ok(ContextServices {
+                context: Arc::new(basic),
+                background: None,
+            })
+        }
+        LcmCompactor::Episodes => {
+            output.stderr(format!(
+                "Context compaction: automatic={}, threshold={} tokens, model window={}; estimates calibrated by per-request usage\n",
+                settings.auto_summarize,
+                summary_config.threshold(),
+                window
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "unknown; set --context-window-tokens".into())
+            ))?;
+            let summary = SummarizingContext::new(
+                store.clone(),
+                model_provider.clone(),
+                summary_config,
+                Some(notes.clone() as _),
+            )?;
+            let summary = crate::with_live_config(summary, model_provider.clone());
+            let summary = Arc::new(summary.with_surface_refresh(live_config.surface_refresh()));
+            let worker = EpisodeWorker::new_with_config(
+                store.clone(),
+                models,
+                summary.clone(),
+                settings.lcm.episodes.clone(),
+            )?;
+            summary.set_episode_worker(&worker);
+            Ok(ContextServices {
+                context: summary.clone(),
+                background: Some((summary, worker)),
+            })
+        }
+    }
 }

@@ -12,63 +12,7 @@ impl SummarizingContext {
         heading_bytes: usize,
         spans: Vec<(usize, ContextBlock)>,
     ) -> Vec<ContextBlock> {
-        // A system-role message is sent as user-role harness content; the
-        // wrapper's opening text precedes the original content in the body.
-        let sent = (message.role == Role::System)
-            .then(|| bubblepaw_core::ContextState::harness_user_message(message));
-        let wrapper_bytes = sent.as_ref().map_or(0, |sent| {
-            json!(
-                &sent.text()[..sent.text().len()
-                    - message.text().len()
-                    - "
-</harness>"
-                        .len()]
-            )
-            .to_string()
-            .len()
-                - 2
-        });
-        let wire = sent.as_ref().unwrap_or(message);
-        let text = message.text();
-        let body = json!({"role":wire.role,"content":wire.text(),
-            "tool_calls":wire.tool_calls,"tool_call_id":wire.tool_call_id})
-        .to_string();
-        let content_start =
-            body.find("\"content\":").expect("canonical content field") + "\"content\":".len() + 1;
-        let encoded = self.tokenizer.encode_ordinary(&body);
-        let total = encoded.len();
-        let mut byte_offset = 0;
-        let starts = self
-            .tokenizer
-            ._decode_native_and_split(encoded)
-            .map(|token| {
-                let start = byte_offset;
-                byte_offset += token.len();
-                start
-            })
-            .collect::<Vec<_>>();
-        let mut previous = 0;
-        let mut previous_content = 0;
-        let mut escaped_bytes = wrapper_bytes;
-        let span_count = spans.len();
-        spans
-            .into_iter()
-            .enumerate()
-            .map(|(index, (end, mut block))| {
-                let end = heading_bytes + end;
-                let escaped = json!(&text[previous_content..end]).to_string();
-                escaped_bytes += escaped.len() - 2;
-                previous_content = end;
-                let through = if index + 1 == span_count {
-                    total
-                } else {
-                    starts.partition_point(|start| *start < content_start + escaped_bytes)
-                };
-                block.tokens = (through - previous + usize::from(index == 0) * 4) as u64;
-                previous = through;
-                block
-            })
-            .collect()
+        partition_span_blocks(self.tokenizer, message, heading_bytes, spans)
     }
 
     /// Header framing and the raw suffix complete the prefix's block partition.
@@ -210,4 +154,67 @@ impl SummarizingContext {
             input_estimated: true,
         })
     }
+}
+
+/// Partition one shared summary message at its original content boundaries.
+pub(crate) fn partition_span_blocks(
+    tokenizer: &CoreBPE,
+    message: &Message,
+    heading_bytes: usize,
+    spans: Vec<(usize, ContextBlock)>,
+) -> Vec<ContextBlock> {
+    // A system-role message is sent as user-role harness content; the
+    // wrapper's opening text precedes the original content in the body.
+    let sent = (message.role == Role::System)
+        .then(|| bubblepaw_core::ContextState::harness_user_message(message));
+    let wrapper_bytes = sent.as_ref().map_or(0, |sent| {
+        json!(&sent.text()[..sent.text().len() - message.text().len() - "\n</harness>".len()])
+            .to_string()
+            .len()
+            - 2
+    });
+    let wire = sent.as_ref().unwrap_or(message);
+    let text = message.text();
+    let body = json!({
+        "role": wire.role,
+        "content": wire.text(),
+        "tool_calls": wire.tool_calls,
+        "tool_call_id": wire.tool_call_id
+    })
+    .to_string();
+    let content_start =
+        body.find("\"content\":").expect("canonical content field") + "\"content\":".len() + 1;
+    let encoded = tokenizer.encode_ordinary(&body);
+    let total = encoded.len();
+    let mut byte_offset = 0;
+    let starts = tokenizer
+        ._decode_native_and_split(encoded)
+        .map(|token| {
+            let start = byte_offset;
+            byte_offset += token.len();
+            start
+        })
+        .collect::<Vec<_>>();
+    let mut previous = 0;
+    let mut previous_content = 0;
+    let mut escaped_bytes = wrapper_bytes;
+    let span_count = spans.len();
+    spans
+        .into_iter()
+        .enumerate()
+        .map(|(index, (end, mut block))| {
+            let end = heading_bytes + end;
+            let escaped = json!(&text[previous_content..end]).to_string();
+            escaped_bytes += escaped.len() - 2;
+            previous_content = end;
+            let through = if index + 1 == span_count {
+                total
+            } else {
+                starts.partition_point(|start| *start < content_start + escaped_bytes)
+            };
+            block.tokens = (through - previous + usize::from(index == 0) * 4) as u64;
+            previous = through;
+            block
+        })
+        .collect()
 }
