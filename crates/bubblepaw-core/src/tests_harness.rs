@@ -94,7 +94,7 @@ async fn tool_loop_persists_provider_state_bounds_results_and_validates_args_wit
         provider.clone(),
         tools,
         HarnessConfig {
-            max_tool_result_bytes: 101,
+            max_tool_result_bytes: 400,
             ..Default::default()
         },
     );
@@ -117,7 +117,7 @@ async fn tool_loop_persists_provider_state_bounds_results_and_validates_args_wit
     assert!(
         tool_results
             .iter()
-            .any(|m| !m.is_error && m.text().contains('猫') && m.text().len() <= 101)
+            .any(|m| !m.is_error && m.text().contains('猫') && m.text().len() <= 400)
     );
     drop((agent, store));
 

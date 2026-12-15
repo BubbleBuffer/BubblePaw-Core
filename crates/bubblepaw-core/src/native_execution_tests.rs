@@ -388,6 +388,14 @@ async fn single_tool_call_enforces_validation_approval_read_only_and_cancel() ->
             .any(|i| i.text() == "queued" && i.state == "pending")
     );
 
+    // A fresh chat: declarations are only fixed once a chat has run.
+    let (store, mut sess, hh) = fixture(
+        native_cfg(),
+        Arc::new(Capability {
+            read_only: false,
+            ..Capability::new("write")
+        }),
+    )?;
     sess.read_only = true;
     store.write(|tx| {
         tx.execute(
