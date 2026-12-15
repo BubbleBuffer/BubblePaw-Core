@@ -108,7 +108,9 @@ list when the dependency disappears. New violations fail.
 
 The guard counts case-insensitive substrings in every Rust source file, including
 comments. Core and agent track `episode`, `chapter`, `child`, `opencode`, `quota`
-and `"js"` (including the quotes). AI tracks `session`, `rusqlite`, `approval`,
+and `"js"` (including the quotes; script tool name constant `CODE_TOOL` lives in
+`bubblepaw-agent/src/script.rs` and is re-exported by `bubblepaw-core`, leaving
+persisted SQLite `"js"` strings in `store_execution_mode.rs`). AI tracks `session`, `rusqlite`, `approval`,
 `episode`, `chapter` and `child`. Missing entries have a ceiling of zero.
 An increase fails and reports the ten files with the most hits. When a count falls,
 lower its ceiling in `layering-allowlist.txt` to the new total; never raise it.

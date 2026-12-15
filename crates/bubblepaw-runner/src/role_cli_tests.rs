@@ -1,7 +1,7 @@
 use super::*;
 use bubblepaw_core::ExecutionMode;
 use bubblepaw_runner::cli::run_prompt;
-use bubblepaw_runner::config::LoadOptions;
+use bubblepaw_runner::config::{EffectiveConfig, LoadOptions};
 use bubblepaw_runner::{provider::LiveProviderConfig, root_prompt::root_system_prompt};
 
 #[test]

@@ -3,7 +3,7 @@ use crate::{ModelRequest, ToolRegistry, ToolRegistryResolver, ToolSurface};
 use std::sync::Arc;
 
 /// The code-mode entry point, the only tool a `Code` surface offers.
-pub const CODE_TOOL: &str = "js";
+pub use crate::CODE_TOOL;
 
 /// Apply a provider's tool surface to one prepared request. Registration and
 /// direct-call validation are unaffected; only the advertised list changes.
@@ -38,7 +38,7 @@ mod tests {
             read_only: true,
         };
         let mut request = ModelRequest {
-            tools: vec![tool("js"), tool("history_search"), tool("other")],
+            tools: vec![tool(CODE_TOOL), tool("history_search"), tool("other")],
             ..Default::default()
         };
         let surface = ToolSurface::Code;
@@ -46,7 +46,7 @@ mod tests {
         assert_eq!(request.tools.len(), 3);
         apply_tool_surface(&mut request, &surface);
         let names: Vec<_> = request.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["js"]);
+        assert_eq!(names, [CODE_TOOL]);
         let mut without_js = ModelRequest {
             tools: vec![tool("history_search"), tool("other")],
             ..Default::default()

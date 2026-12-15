@@ -8,7 +8,7 @@ struct JsBridge;
 impl Tool for JsBridge {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: "js".into(),
+            name: crate::CODE_TOOL.into(),
             description: "Compose host calls".into(),
             input_schema: serde_json::json!({"type":"object","properties":{"target":{"type":"string"}},"required":["target"],"additionalProperties":false}),
             read_only: true,
@@ -45,7 +45,7 @@ impl Tool for JsBridge {
 fn js_call(id: &str, target: &str) -> ToolCall {
     ToolCall {
         id: id.into(),
-        name: "js".into(),
+        name: crate::CODE_TOOL.into(),
         arguments: serde_json::json!({"target":target}),
     }
 }
@@ -224,7 +224,7 @@ async fn registry_swaps_refresh_only_after_own_request_and_keep_call_budget() ->
             let requests = provider.requests.lock().unwrap();
             let round_one = &requests[1].tools;
             assert_eq!(round_one.len(), 1);
-            assert_eq!(round_one[0].name, "js");
+            assert_eq!(round_one[0].name, crate::CODE_TOOL);
             assert_eq!(
                 serde_json::to_vec(round_one)?,
                 serde_json::to_vec(&requests[0].tools)?

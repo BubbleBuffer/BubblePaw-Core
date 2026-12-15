@@ -604,7 +604,7 @@ covers the cell model, a few working-well rules and three worked examples
 tools get signatures and first-sentence summaries from their native descriptions.
 Examples only name effective capabilities. Other tools are named and their
 schemas come from `tools.$search`. The description stays under 3.5 KB; a unit
-test in `codemode.rs` checks this with the default registry.
+test in `codemode/tests.rs` checks this with the default registry.
 
 The default native instructions follow the `Execution environment:` line:
 call independent tools together in one message, search exact identifiers before

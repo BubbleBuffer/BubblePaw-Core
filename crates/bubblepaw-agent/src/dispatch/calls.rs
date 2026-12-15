@@ -357,7 +357,7 @@ impl ToolDispatcher {
         let mut nested = self.clone();
         // Origin is diagnostic only; all targets still pass the same gates.
         // Once a script is in the call chain the origin stays script.
-        let script = "js";
+        let script = crate::CODE_TOOL;
         nested.origin = match name {
             _ if name == script => script,
             "call_tool" if self.origin != script => "call_tool",

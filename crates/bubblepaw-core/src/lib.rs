@@ -47,9 +47,9 @@ pub use approvals::{
     DEFAULT_AUTO_PROMPT, Decision, exec_working_directory, track_approval_waits,
 };
 pub use bubblepaw_agent::{
-    ExecutionMode, Extensions, OutputRecord, Run, SCRIPT_MODEL, Tool, ToolContext, ToolDispatcher,
-    ToolRegistry, ToolResult, ToolResultLimiter, search_tool_definitions_with_servers,
-    tool_definition_summary,
+    CODE_TOOL, ExecutionMode, Extensions, OutputRecord, Run, SCRIPT_MODEL, Tool, ToolContext,
+    ToolDispatcher, ToolRegistry, ToolResult, ToolResultLimiter,
+    search_tool_definitions_with_servers, tool_definition_summary,
 };
 pub(crate) use bubblepaw_agent::{
     dispatch, live_events, loop_hooks, loop_options, loop_records, observer, prepare_types,

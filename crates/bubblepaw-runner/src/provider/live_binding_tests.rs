@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::Override;
-use bubblepaw_core::{ProviderError, ProviderErrorKind, ToolDefinition};
+use bubblepaw_core::{CancellationToken, ProviderError, ProviderErrorKind, ToolDefinition};
 use serde_json::json;
 use std::path::Path;
 

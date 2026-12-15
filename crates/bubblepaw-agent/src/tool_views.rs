@@ -9,10 +9,10 @@ impl ToolRegistry {
         let mut registry = self.clone();
         registry.promoted.clear();
         match mode {
-            ExecutionMode::Js => registry.tools.retain(|name, _| name == "js"),
+            ExecutionMode::Js => registry.tools.retain(|name, _| name == crate::CODE_TOOL),
             ExecutionMode::Native => {
-                registry.tools.remove("js");
-                registry.host_tools.remove("js");
+                registry.tools.remove(crate::CODE_TOOL);
+                registry.host_tools.remove(crate::CODE_TOOL);
                 crate::discovery::register_discovery_tools(&mut registry)
                     .expect("valid built-in discovery schemas");
                 registry.promoted.extend(
@@ -299,7 +299,7 @@ fn tool_name_distance(name: &[char], candidate: &str) -> usize {
 }
 /// Access wrappers compose or discover targets; each target retains the run gate.
 pub fn is_access_wrapper(name: &str) -> bool {
-    matches!(name, "js" | "tool_search" | "call_tool")
+    name == crate::CODE_TOOL || matches!(name, "tool_search" | "call_tool")
 }
 /// Sorted, de-duplicated names for the run's allowed tools; `none` when empty.
 pub fn allowed_tools_phrase(names: &[String]) -> String {

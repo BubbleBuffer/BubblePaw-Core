@@ -65,7 +65,7 @@ pub use dispatch::ToolDispatcher;
 pub use execution_mode::ExecutionMode;
 pub use extensions::Extensions;
 pub use run_data::{OutputRecord, Run};
-pub use script::SCRIPT_MODEL;
+pub use script::{CODE_TOOL, SCRIPT_MODEL};
 pub use tool::{Tool, ToolContext};
 pub use tool_registry::{ToolRegistry, ToolResultLimiter};
 pub use tool_result::ToolResult;

@@ -9,7 +9,7 @@ fn deferred_metadata_survives_views_and_controls_native_promotion() -> Result<()
     tools.set_tool_server("mcp__remote__read", "Original server identity");
     for view in [
         tools.clone(),
-        tools.restricted(&["js".into()]),
+        tools.restricted(&[crate::CODE_TOOL.into()]),
         tools.restricted_capabilities(&["mcp__remote__read".into()]),
         tools.read_only(),
         tools.with_execution_mode(ExecutionMode::Native),
@@ -51,7 +51,7 @@ fn route_arguments(route: &str, arguments: Value) -> Value {
 async fn unified_dispatch_has_identical_validation_approval_and_allowlist_errors() -> Result<()> {
     for case in ["schema", "deny", "allowlist", "unavailable"] {
         let mut errors = Vec::new();
-        for route in ["read", "js", "call_tool"] {
+        for route in ["read", crate::CODE_TOOL, "call_tool"] {
             let capability = Arc::new(Capability::new("read"));
             let store = Store::in_memory()?;
             let session = store.create_session("dispatch parity")?;
@@ -104,7 +104,7 @@ async fn unified_dispatch_has_identical_validation_approval_and_allowlist_errors
 }
 
 fn route_mode(route: &str) -> ExecutionMode {
-    if route == "js" {
+    if route == crate::CODE_TOOL {
         ExecutionMode::Js
     } else {
         ExecutionMode::Native
@@ -113,7 +113,7 @@ fn route_mode(route: &str) -> ExecutionMode {
 
 #[tokio::test]
 async fn access_wrappers_allow_named_targets_and_enforce_the_shared_budget() -> Result<()> {
-    for route in ["read", "js", "call_tool"] {
+    for route in ["read", crate::CODE_TOOL, "call_tool"] {
         let capability = Arc::new(Capability::new("read"));
         let (store, session, harness, _) = fixture(
             HarnessConfig {
@@ -188,7 +188,7 @@ async fn model_and_embedder_routes_share_the_same_rejection_contract() -> Result
     }
     for case in ["schema", "deny", "allowlist"] {
         let mut expected = None;
-        for route in ["read", "js", "call_tool"] {
+        for route in ["read", crate::CODE_TOOL, "call_tool"] {
             let store = Store::in_memory()?;
             let session = store.create_session("model and embedder dispatch parity")?;
             let capability = Arc::new(Capability::new("read"));

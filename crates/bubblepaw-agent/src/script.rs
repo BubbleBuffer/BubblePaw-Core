@@ -4,6 +4,9 @@ use anyhow::{Result, anyhow};
 use bubblepaw_ai::{Message, ModelResponse, Role, ToolCall};
 use serde_json::json;
 
+/// The built-in JavaScript composition tool name.
+pub const CODE_TOOL: &str = "js";
+
 /// The `model` recorded on a script run.
 pub const SCRIPT_MODEL: &str = "script";
 
@@ -14,7 +17,7 @@ pub fn response(code: &str) -> ModelResponse {
         thinking: String::new(),
         tool_calls: vec![ToolCall {
             id: format!("script_{}", id()),
-            name: "js".into(),
+            name: CODE_TOOL.into(),
             arguments: json!({ "code": code }),
         }],
         provider_state: Some(json!({ "script": true })),

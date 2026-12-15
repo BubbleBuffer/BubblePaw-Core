@@ -1,5 +1,6 @@
 use super::*;
-use bubblepaw_core::Usage;
+use async_trait::async_trait;
+use bubblepaw_core::{Branch, BranchView, ProviderError, ProviderErrorKind, Usage};
 
 #[path = "registry_adapter_tests.rs"]
 mod adapters;

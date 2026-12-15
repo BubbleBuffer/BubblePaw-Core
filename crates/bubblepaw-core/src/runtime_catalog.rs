@@ -9,7 +9,7 @@ pub(super) fn catalog(tools: &ToolRegistry) -> Vec<CatalogTool> {
         .capabilities()
         .into_iter()
         .chain(tools.definitions())
-        .filter(|tool| tool.name != "js" && tool.name != crate::submit_result::NAME)
+        .filter(|tool| tool.name != crate::CODE_TOOL && tool.name != crate::submit_result::NAME)
         .map(|tool| (tool.name.clone(), tool))
         .collect();
     definitions
@@ -35,7 +35,7 @@ fn display(tool: &CatalogTool) -> Value {
 }
 
 fn access_instructions(tools: &ToolRegistry) -> &'static str {
-    if tools.get("js").is_some() {
+    if tools.get(crate::CODE_TOOL).is_some() {
         "Discover deferred schemas with tools.$search(query), then invoke tools.<name>(arguments). Use tools.<name>(arguments) for newly available or updated core tools."
     } else {
         "Discover deferred schemas with tool_search, then invoke with call_tool. Use call_tool for newly available or updated core tools."
