@@ -149,9 +149,17 @@ impl HttpEpisodeModels {
                 "model":model,"mode":"fork","reason":reason,"outcome":"error"}),
             );
         }
-        anyhow!(
+        let message = format!(
             "Full-prefix episode summary unavailable ({reason}) for {model}; raw source remains uncovered. Configure summary_input=auto or summary_input=episode to use episode-only input"
-        )
+        );
+        // A fork over the window or byte limit can never fit at this cut, so
+        // `auto` falls back to episode-only input; an explicit `fork` keeps the error.
+        let mut source = bubblepaw_core::ProviderError::new(
+            bubblepaw_core::ProviderErrorKind::Fatal,
+            message.clone(),
+        );
+        source.fork_impossible = matches!(reason, "request_byte_limit" | "context_window_limit");
+        anyhow!(message).context(source)
     }
 }
 /// Preserve decision-error consumers and the complete LLM billing record. The

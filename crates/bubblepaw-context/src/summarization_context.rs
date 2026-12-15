@@ -88,7 +88,9 @@ impl SummarizingContext {
             })
             .unwrap_or(unadjusted);
         let bytes = bubblepaw_core::prepared_request_bytes(request)?;
-        if estimate > threshold || bytes > config.max_request_bytes {
+        if (estimate > threshold || bytes > config.max_request_bytes)
+            && !bound.admit_after_summary_failure(session, request, &config)
+        {
             let meters = self.meters.lock().unwrap();
             let meter = meters.get(session);
             return Err(bubblepaw_core::ContextBudgetExceeded {

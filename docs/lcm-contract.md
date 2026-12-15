@@ -149,6 +149,9 @@ Root/child apply caps constrain main dispatches. A summary fork independently
 checks its input plus response reserve against the smaller of the configured
 context window and that candidate model's window. Its appended branch control
 needs additional room; the main apply cap is not a second fork-window setting.
+A fork that exceeds the window or the byte limit is reported as impossible
+(`ProviderError.fork_impossible`): under `summary_input = auto` the worker summarizes
+that episode from episode input, and an explicit `fork` keeps the categorical error.
 For example, a main 18k apply cap and configured 32,768-token model window permit
 a fork above 18k while still requiring main inputs plus reserve to fit 18k.
 

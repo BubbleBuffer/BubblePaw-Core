@@ -68,12 +68,21 @@ squeezing active progress.
 
 The target phase never summarizes the open (incomplete) episode and stops before
 it would leave less raw history than `raw_tail_tokens`; ending above the target
-is not an error. A failed summarization stays a hard failure and publishes no
-view; each target-phase gather has its own `timeout`. A pass writes one
+is not an error. A failed summarization does not cost the turn while the request
+can still be sent: the complete episodes already committed are applied (still one
+apply) when that is a valid view that fits, otherwise the view stays unchanged; if
+the resulting request fits the model's real window (with the output reserve) and the
+byte limit, the turn continues with one warning notice, whether the failure hit the
+apply-target phase or the request is over the threshold but inside the window. If it
+does not fit, the turn fails with the summary error as the cause. After a failure the
+summary is not retried before each model request: it waits for the next user turn or
+until the request no longer fits (the state is in memory only). User cancellation still
+cancels the turn. Each target-phase gather has its own `timeout`. A pass writes one
 existing episode transaction per new episode and one view-validation
 transaction with one `applied` event for the whole pass. The event's
 `episode_ids`, `tokens_before`/`tokens_after` and `input_before`/`input_after`
-show what the pass consumed. Manual compaction is unchanged.
+show what the pass consumed. Manual compaction sizes its episodes from the real
+estimated token count of the request; a failed manual compaction still reports its error.
 
 ## Applied view blocks
 
