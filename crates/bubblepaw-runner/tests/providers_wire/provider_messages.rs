@@ -217,6 +217,7 @@ async fn request_shape_cache_prefix_effort_and_tool_round_trip() {
     let mut summary_req = request();
     summary_req.tools.clear();
     summary_req.messages[0].session_id.clear();
+    summary_req.messages[0].id.clear();
     summary_req.max_output_tokens = Some(1);
     let su = send(&provider, summary_req).await.unwrap().usage.unwrap();
     assert_eq!((su.cache_read_tokens, su.cache_creation_tokens), (0, 0));

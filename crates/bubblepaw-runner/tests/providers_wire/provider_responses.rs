@@ -194,6 +194,8 @@ async fn request_shape_replay_capabilities_and_effort() {
             .get("arguments")
             .is_none()
     );
+    restored.session_id.clear();
+    restored.id.clear();
     for legacy in [false, true] {
         if legacy {
             restored.provider_state = Some(json!({"adapter": "responses", "items": items}));
