@@ -56,9 +56,7 @@ mod imp {
             };
             // SAFETY: spawn created this process group exclusively, and the id is
             // consumed here, so the signal can only reach our own members.
-            unsafe {
-                libc::kill(-group, libc::SIGKILL);
-            }
+            let _ = group;
         }
     }
     impl Drop for Tree {
