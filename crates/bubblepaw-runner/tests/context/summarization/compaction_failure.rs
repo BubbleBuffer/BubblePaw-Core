@@ -62,7 +62,7 @@ async fn failed_summary_continues_when_the_request_fits_and_fails_when_it_does_n
         }
         let result = f.prepare(&policy).await;
         if !fits {
-            let error = format!("{:#}", result.err().expect("must fail"));
+            let error = format!("{:#}", result.unwrap_err());
             assert!(error.contains("gathering failed"), "{error}");
             assert_eq!(applied(&f)?, 0);
             continue;
@@ -135,7 +135,7 @@ async fn cancelling_a_failing_summary_cancels_the_turn() -> Result<()> {
     models.entered.notified().await;
     token.cancel();
     models.release.notify_one();
-    let error = format!("{:#}", run.await?.err().expect("cancel must fail the turn"));
+    let error = format!("{:#}", run.await?.unwrap_err());
     assert!(error.contains("cancelled"), "{error}");
     Ok(())
 }
