@@ -605,8 +605,12 @@ async fn reload_filters_notifications_drain_and_cancel() {
         "--log".into(),
         log.display().to_string(),
     ]));
-    base_cfg.servers.get_mut("fixture").unwrap().include_tools =
-        Some(vec!["echo".into(), "pid".into(), "read_*".into()]);
+    base_cfg.servers.get_mut("fixture").unwrap().include_tools = Some(vec![
+        "echo".into(),
+        "pid".into(),
+        "read_*".into(),
+        "bad".into(),
+    ]);
     base_cfg.servers.get_mut("fixture").unwrap().exclude_tools = vec!["*_secret".into()];
     let host = Arc::new(McpHost::start(&base_cfg, root.path()).await);
     let names = |host: &McpHost| {

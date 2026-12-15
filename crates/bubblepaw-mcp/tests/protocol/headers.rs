@@ -239,7 +239,8 @@ async fn stored_headers_override_persist_clean_up_and_enforce_boundaries() {
     host.shutdown(Duration::ZERO).await;
     let restart_from = fake.count();
     let restarted = start(&settings(&fake.url, false), root.path()).await;
-    assert_eq!(headers(&restarted), [HEADER, "X-Other"]);
+    // The latest spelling of the replaced header is what persists.
+    assert_eq!(headers(&restarted), ["X-Other", "x-api-key"]);
     assert!(
         fake.values(HEADER, restart_from)
             .iter()

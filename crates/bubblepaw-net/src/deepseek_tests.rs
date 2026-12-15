@@ -165,15 +165,16 @@ async fn deepseek_fallback_cooldown_and_secret_redaction() {
     assert_eq!(log.lock().unwrap().len(), 2);
 
     // Failures and redirects never expose the API key or response body, and invalid header rejects newline.
+    // A different key: the first key is still cooling down from the rate limit above.
     let no_cache = WebConfig {
-        search: vec![backend(&base, "synthetic-private-key")],
+        search: vec![backend(&base, "synthetic-failure-key")],
         cache_ttl_secs: 0,
         ..Default::default()
     };
     let direct = NetClient::new(&no_cache).unwrap();
     for query in ["error", "redirect", "malformed", "balance"] {
         let error = direct.search(query, 1).await.unwrap_err().to_string();
-        assert!(!error.contains("synthetic-private-key"));
+        assert!(!error.contains("synthetic-failure-key"));
         assert!(error.contains("deepseek"));
     }
     assert_eq!(log.lock().unwrap().len(), 6);

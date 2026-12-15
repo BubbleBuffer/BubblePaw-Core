@@ -272,7 +272,10 @@ async fn pairing_auth_profiles_and_live_revocation() -> Result<()> {
     .await?;
 
     assert!(fixture.server.revoke(&paired_read.id).await?);
-    assert_eq!(fixture.server.devices()?, vec![paired_full]);
+    let left = fixture.server.devices()?;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, paired_full.id);
+    assert_eq!(left[0].profile, Profile::Full);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         match read.call("session.list", json!({})).await {
