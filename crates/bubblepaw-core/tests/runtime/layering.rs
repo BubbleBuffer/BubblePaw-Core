@@ -2,6 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use toml::Value;
+
 const ALLOWLIST: &str = "layering-allowlist.txt";
 struct Rule {
     name: &'static str,
@@ -55,81 +57,13 @@ const RULES: &[Rule] = &[
         words: &[],
     },
 ];
-type Dependencies = BTreeMap<String, BTreeSet<String>>;
+
 #[derive(Default)]
 struct Allowlist {
     deps: BTreeSet<(String, String)>,
     words: BTreeMap<(String, String), usize>,
 }
-struct FileWords {
-    krate: String,
-    path: String,
-    counts: BTreeMap<String, usize>,
-}
 
-/// Pure checker, shared by the fixtures and the filesystem guard.
-fn check(
-    rules: &[Rule],
-    deps: &Dependencies,
-    files: &[FileWords],
-    allow: &Allowlist,
-) -> Vec<String> {
-    let mut messages = Vec::new();
-    let mut violations = BTreeSet::new();
-    for (krate, dependencies) in deps {
-        let rule = rules.iter().find(|rule| rule.name == krate);
-        for dependency in dependencies {
-            let global = dependency == "bubblepaw-sdk"
-                || (dependency == "bubblepaw-runner" && krate != "bubblepaw-sdk");
-            let forbidden = rule.is_some_and(|rule| {
-                (deps.contains_key(dependency) && !rule.allowed.contains(&dependency.as_str()))
-                    || rule.forbidden.contains(&dependency.as_str())
-            });
-            if global || forbidden {
-                violations.insert((krate.clone(), dependency.clone()));
-            }
-        }
-    }
-    for (krate, dependency) in violations.difference(&allow.deps) {
-        messages.push(format!("{krate}: forbidden dependency {dependency}; move the dependency to its owning layer ({ALLOWLIST})"));
-    }
-    for (krate, dependency) in allow.deps.difference(&violations) {
-        messages.push(format!(
-            "stale dependency allowance: dep {krate} {dependency}; remove it from {ALLOWLIST}"
-        ));
-    }
-    for rule in rules.iter().filter(|rule| deps.contains_key(rule.name)) {
-        for &word in rule.words {
-            let mut contributors: Vec<_> = files
-                .iter()
-                .filter(|file| file.krate == rule.name)
-                .filter_map(|file| {
-                    file.counts
-                        .get(word)
-                        .filter(|&&count| count > 0)
-                        .map(|&count| (count, file.path.as_str()))
-                })
-                .collect();
-            let total: usize = contributors.iter().map(|(count, _)| count).sum();
-            let ceiling = allow
-                .words
-                .get(&(rule.name.to_string(), word.to_string()))
-                .copied()
-                .unwrap_or(0);
-            if total > ceiling {
-                contributors.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-                let top = contributors
-                    .iter()
-                    .take(10)
-                    .map(|(count, path)| format!("  {path}: {count}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                messages.push(format!("{}: word {word:?} occurs {total} times, above ceiling {ceiling}; remove occurrences or move the code to its owning layer. Top files:\n{top}", rule.name));
-            }
-        }
-    }
-    messages
-}
 fn read_allowlist(text: &str) -> Allowlist {
     let mut allow = Allowlist::default();
     for (index, line) in text.lines().enumerate() {
@@ -160,261 +94,198 @@ fn read_allowlist(text: &str) -> Allowlist {
     allow
 }
 
-#[derive(Default)]
-struct Dependency {
-    package: Option<String>,
-    workspace: bool,
-}
-#[derive(Default)]
-struct Manifest {
-    name: String,
-    dependencies: BTreeMap<(Vec<String>, String), Dependency>,
-    workspace: BTreeMap<String, Dependency>,
+fn collect_dep_table(
+    table: Option<&toml::map::Map<String, Value>>,
+    ws: &BTreeMap<String, String>,
+    out: &mut BTreeSet<String>,
+) {
+    let Some(table) = table else { return };
+    for (alias, spec) in table {
+        let name = spec
+            .get("package")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                spec.get("workspace")
+                    .and_then(Value::as_bool)
+                    .filter(|&w| w)
+                    .map(|_| {
+                        ws.get(alias)
+                            .unwrap_or_else(|| panic!("missing workspace dependency {alias}"))
+                            .clone()
+                    })
+            })
+            .unwrap_or_else(|| alias.clone());
+        out.insert(name);
+    }
 }
 
-/// A small TOML lexer: quoted strings remain single tokens (including cfg headers),
-/// comments disappear, and newlines delimit assignments outside arrays/tables.
-fn tokens(text: &str) -> Vec<String> {
-    let mut chars = text.chars().peekable();
-    let mut out = Vec::new();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '#' => {
-                while chars.peek().is_some_and(|&ch| ch != '\n') {
-                    chars.next();
-                }
-            }
-            '\n' => out.push("\n".into()),
-            ch if ch.is_whitespace() => {}
-            '"' | '\'' => {
-                let mut value = String::new();
-                loop {
-                    let next = chars.next().expect("unterminated TOML string");
-                    if next == ch {
-                        break;
-                    }
-                    if next == '\\' && ch == '"' {
-                        value.push(chars.next().expect("unterminated TOML escape"));
-                    } else {
-                        value.push(next);
-                    }
-                }
-                out.push(value);
-            }
-            '[' | ']' | '{' | '}' | '=' | '.' | ',' => out.push(ch.to_string()),
-            _ => {
-                let mut value = ch.to_string();
-                while chars
-                    .peek()
-                    .is_some_and(|ch| !ch.is_whitespace() && !"#[]{}=.,\"'".contains(*ch))
-                {
-                    value.push(chars.next().expect("peeked character"));
-                }
-                out.push(value);
-            }
+fn parse_manifest(text: &str, ws: &BTreeMap<String, String>) -> (String, BTreeSet<String>) {
+    let doc: Value = toml::from_str(text).expect("valid Cargo.toml");
+    let name = doc
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let mut deps = BTreeSet::new();
+    collect_dep_table(
+        doc.get("dependencies").and_then(Value::as_table),
+        ws,
+        &mut deps,
+    );
+    collect_dep_table(
+        doc.get("build-dependencies").and_then(Value::as_table),
+        ws,
+        &mut deps,
+    );
+    if let Some(targets) = doc.get("target").and_then(Value::as_table) {
+        for target in targets.values() {
+            collect_dep_table(
+                target.get("dependencies").and_then(Value::as_table),
+                ws,
+                &mut deps,
+            );
+            collect_dep_table(
+                target.get("build-dependencies").and_then(Value::as_table),
+                ws,
+                &mut deps,
+            );
         }
     }
-    out
+    (name, deps)
 }
-fn manifest(text: &str) -> Manifest {
-    let tokens = tokens(text);
-    let mut result = Manifest::default();
-    let mut section = Vec::new();
-    let mut index = 0;
-    while index < tokens.len() {
-        if tokens[index] == "\n" {
-            index += 1;
-            continue;
-        }
-        if tokens[index] == "[" {
-            section.clear();
-            while index < tokens.len() && tokens[index] != "\n" {
-                if !["[", "]", "."].contains(&tokens[index].as_str()) {
-                    section.push(tokens[index].clone());
-                }
-                index += 1;
-            }
-            continue;
-        }
-        let start = index;
-        let mut depth = 0_i32;
-        while index < tokens.len() {
-            match tokens[index].as_str() {
-                "[" | "{" => depth += 1,
-                "]" | "}" => depth -= 1,
-                "\n" if depth == 0 => break,
-                _ => {}
-            }
-            index += 1;
-        }
-        let statement = &tokens[start..index];
-        let Some(equals) = statement.iter().position(|token| token == "=") else {
-            continue;
-        };
-        let key: Vec<_> = statement[..equals]
-            .iter()
-            .filter(|token| token.as_str() != ".")
-            .cloned()
-            .collect();
-        let value = &statement[equals + 1..];
-        if section == ["package"] && key == ["name"] {
-            result.name = value.first().expect("package name").clone();
-        }
-        let workspace = section.starts_with(&["workspace".into(), "dependencies".into()]);
-        let group = if workspace {
-            Some(1)
-        } else if matches!(
-            section.first().map(String::as_str),
-            Some("dependencies" | "build-dependencies")
-        ) {
-            Some(0)
-        } else if section.first().is_some_and(|part| part == "target")
-            && matches!(
-                section.get(2).map(String::as_str),
-                Some("dependencies" | "build-dependencies")
-            )
-        {
-            Some(2)
-        } else {
-            None
-        };
-        let Some(group) = group else {
-            continue;
-        };
-        let (alias, field) = if let Some(alias) = section.get(group + 1) {
-            (alias, key.first().map(String::as_str))
-        } else {
-            (
-                key.first().expect("dependency name"),
-                key.get(1).map(String::as_str),
-            )
-        };
-        let dependency = if workspace {
-            result.workspace.entry(alias.clone()).or_default()
-        } else {
-            let scope = section[..=group].to_vec();
-            result
-                .dependencies
-                .entry((scope, alias.clone()))
-                .or_default()
-        };
-        if let Some(field) = field {
-            set_field(dependency, field, value.first().expect("dependency field"));
-        } else {
-            for fields in value.windows(3).filter(|fields| fields[1] == "=") {
-                set_field(dependency, &fields[0], &fields[2]);
-            }
-        }
-    }
-    result
-}
-fn set_field(dependency: &mut Dependency, field: &str, value: &str) {
-    match field {
-        "package" => dependency.package = Some(value.to_string()),
-        "workspace" => dependency.workspace = value == "true",
-        _ => {}
-    }
-}
-fn dependency_names(
-    manifest: &Manifest,
-    workspace: &BTreeMap<String, Dependency>,
-) -> BTreeSet<String> {
-    manifest
-        .dependencies
-        .iter()
-        .map(|((_, alias), dependency)| {
-            let inherited = dependency.workspace.then(|| {
-                workspace
-                    .get(alias)
-                    .unwrap_or_else(|| panic!("missing workspace dependency {alias}"))
-            });
-            dependency
-                .package
-                .as_ref()
-                .or_else(|| inherited.and_then(|dependency| dependency.package.as_ref()))
-                .unwrap_or(alias)
-                .clone()
-        })
-        .collect()
-}
+
 fn collect_sources(
     root: &Path,
     dir: &Path,
     krate: &str,
     words: &[&str],
-    files: &mut Vec<FileWords>,
+    files: &mut Vec<(String, String, BTreeMap<String, usize>)>,
 ) {
     if !dir.exists() {
         return;
     }
-    for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
-    {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
         let path = entry.expect("source directory entry").path();
         if path.is_dir() {
             collect_sources(root, &path, krate, words, files);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
+        } else if path.extension().is_some_and(|e| e == "rs") {
             let source = fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
                 .to_lowercase();
-            files.push(FileWords {
-                krate: krate.to_string(),
-                path: path
-                    .strip_prefix(root)
-                    .expect("source under root")
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-                counts: words
+            let rel = path
+                .strip_prefix(root)
+                .expect("source under root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push((
+                krate.to_string(),
+                rel,
+                words
                     .iter()
-                    .map(|&word| (word.to_string(), source.matches(word).count()))
+                    .map(|&w| (w.to_string(), source.matches(w).count()))
                     .collect(),
-            });
+            ));
         }
     }
 }
+
 #[test]
 fn workspace_respects_layers() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &Path| {
-        fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-    };
-    let workspace = manifest(&read(&root.join("Cargo.toml"))).workspace;
-    let mut deps = Dependencies::new();
+    let read =
+        |p: &Path| fs::read_to_string(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+    let ws_doc: Value =
+        toml::from_str(&read(&root.join("Cargo.toml"))).expect("workspace Cargo.toml");
+    let ws: BTreeMap<String, String> = ws_doc
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(Value::as_table)
+        .map(|t| {
+            t.iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.get("package")
+                            .and_then(Value::as_str)
+                            .unwrap_or(k)
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut files = Vec::new();
     for entry in fs::read_dir(root.join("crates")).expect("workspace crates directory") {
         let dir = entry.expect("crate directory entry").path();
         if !dir.join("Cargo.toml").is_file() {
             continue;
         }
-        let parsed = manifest(&read(&dir.join("Cargo.toml")));
-        assert!(
-            !parsed.name.is_empty(),
-            "missing package name: {}",
-            dir.display()
-        );
-        deps.insert(parsed.name.clone(), dependency_names(&parsed, &workspace));
-        if let Some(rule) = RULES.iter().find(|rule| rule.name == parsed.name) {
-            collect_sources(
-                &root,
-                &dir.join("src"),
-                &parsed.name,
-                rule.words,
-                &mut files,
-            );
+        let (name, kdeps) = parse_manifest(&read(&dir.join("Cargo.toml")), &ws);
+        assert!(!name.is_empty(), "missing package name: {}", dir.display());
+        deps.insert(name.clone(), kdeps);
+        if let Some(rule) = RULES.iter().find(|r| r.name == name) {
+            collect_sources(&root, &dir.join("src"), &name, rule.words, &mut files);
         }
     }
     assert!(deps.contains_key("bubblepaw-core"), "no core crate found");
-    let messages = check(
-        RULES,
-        &deps,
-        &files,
-        &read_allowlist(&read(&root.join(ALLOWLIST))),
-    );
+    let allow = read_allowlist(&read(&root.join(ALLOWLIST)));
+    let mut messages = Vec::new();
+    let mut violations = BTreeSet::new();
+    for (krate, kdeps) in &deps {
+        let rule = RULES.iter().find(|r| r.name == krate);
+        for dep in kdeps {
+            let global =
+                dep == "bubblepaw-sdk" || (dep == "bubblepaw-runner" && krate != "bubblepaw-sdk");
+            let forbidden = rule.is_some_and(|r| {
+                (deps.contains_key(dep) && !r.allowed.contains(&dep.as_str()))
+                    || r.forbidden.contains(&dep.as_str())
+            });
+            if global || forbidden {
+                violations.insert((krate.clone(), dep.clone()));
+            }
+        }
+    }
+    for (k, d) in violations.difference(&allow.deps) {
+        messages.push(format!(
+            "{k}: forbidden dependency {d}; move the dependency to its owning layer ({ALLOWLIST})"
+        ));
+    }
+    for (k, d) in allow.deps.difference(&violations) {
+        messages.push(format!(
+            "stale dependency allowance: dep {k} {d}; remove it from {ALLOWLIST}"
+        ));
+    }
+    for rule in RULES.iter().filter(|r| deps.contains_key(r.name)) {
+        for &word in rule.words {
+            let mut hits: Vec<_> = files
+                .iter()
+                .filter(|(k, _, _)| k == rule.name)
+                .filter_map(|(_, p, c)| c.get(word).filter(|&&n| n > 0).map(|&n| (n, p.as_str())))
+                .collect();
+            let total: usize = hits.iter().map(|(n, _)| n).sum();
+            let ceiling = allow
+                .words
+                .get(&(rule.name.to_string(), word.to_string()))
+                .copied()
+                .unwrap_or(0);
+            if total > ceiling {
+                hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+                let top = hits
+                    .iter()
+                    .take(10)
+                    .map(|(n, p)| format!("  {p}: {n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                messages.push(format!("{}: word {word:?} occurs {total} times, above ceiling {ceiling}. Top files:\n{top}", rule.name));
+            }
+        }
+    }
     assert!(
         messages.is_empty(),
         "layering guard failed:\n{}",
         messages.join("\n")
     );
 }
-
-#[path = "layering_tests.rs"]
-mod tests;

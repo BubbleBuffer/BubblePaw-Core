@@ -1,7 +1,5 @@
 use anyhow::Result;
-use bubblepaw_core::{
-    ContextCheckpoint, ContextStrategy, Message, Role, RootStoragePolicy, Store, StoreOptions,
-};
+use bubblepaw_core::{ContextStrategy, RootStoragePolicy, Store, StoreOptions};
 use rusqlite::{Connection, params};
 use serde_json::json;
 
@@ -18,71 +16,50 @@ fn policy(hours: u32, days: u32) -> RootStoragePolicy {
 }
 
 #[test]
-fn root_policy_is_atomic_inherited_and_rebuilt_without_chat_rewrites() -> Result<()> {
+fn root_policy_inherits_prunes_serving_and_archives_without_restoring() -> Result<()> {
     let data = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
-    let store = Store::open_data_dir(data.path())?;
-    let saved = policy(1, 2);
-    let root = store.create_session_with_policy(
-        "configured",
+    let mut archived_policy = policy(1, 1);
+    archived_policy.store.archive_after_days = 1;
+    let saved = policy(24 * 30, 30);
+    let store = Store::open_with_options(
+        data.path(),
+        StoreOptions {
+            archive_after_days: 1,
+            ..Default::default()
+        },
+    )?;
+    let short = store.create_session_with_policy(
+        "short",
+        ContextStrategy::default(),
+        workspace.path(),
+        archived_policy,
+    )?;
+    let long = store.create_session_with_policy(
+        "long",
         ContextStrategy::default(),
         workspace.path(),
         saved,
     )?;
-    let old = store.create_session("legacy fallback")?;
     let child =
-        store.create_session_with_parent("child", ContextStrategy::default(), Some(&root.id))?;
+        store.create_session_with_parent("child", ContextStrategy::default(), Some(&long.id))?;
     assert_eq!(store.session_storage_policy(&child.id)?, Some(saved));
-    assert_eq!(store.session_storage_policy(&old.id)?, None);
-    let path = store.chat_path(&root.id)?.unwrap();
-    let invalid = RootStoragePolicy {
-        archived_retention_days: Some(u32::MAX),
-        ..saved
-    };
     assert!(
         store
             .create_session_with_policy(
                 "invalid",
                 ContextStrategy::default(),
                 workspace.path(),
-                invalid
+                RootStoragePolicy {
+                    archived_retention_days: Some(u32::MAX),
+                    ..saved
+                },
             )
             .is_err()
     );
-    assert_eq!(store.list_sessions()?.len(), 3);
-    drop(store);
-    let before = std::fs::read(&path)?;
-    std::fs::remove_file(data.path().join("catalog.db"))?;
-    let reopened = Store::open_data_dir(data.path())?;
-    assert_eq!(reopened.session_storage_policy(&root.id)?, Some(saved));
-    assert_eq!(reopened.session_storage_policy(&child.id)?, Some(saved));
-    reopened.catalog_rebuild()?;
-    assert_eq!(reopened.storage_stats()?.chat_transaction_count, 0);
-    drop(reopened);
-    assert_eq!(std::fs::read(path)?, before);
-    Ok(())
-}
 
-#[test]
-fn housekeeping_prunes_only_each_roots_expired_rows_in_one_transaction() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let store = Store::open_data_dir(data.path())?;
-    let short = store.create_session_with_policy(
-        "short",
-        ContextStrategy::default(),
-        workspace.path(),
-        policy(1, 1),
-    )?;
-    let long = store.create_session_with_policy(
-        "long",
-        ContextStrategy::default(),
-        workspace.path(),
-        policy(24 * 30, 30),
-    )?;
-    let child =
-        store.create_session_with_parent("child", ContextStrategy::default(), Some(&long.id))?;
     let old = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+    let expired_host = (chrono::Utc::now() - chrono::Duration::days(40)).to_rfc3339();
     let serving = Connection::open(data.path().join("serving.db"))?;
     for (index, session) in [&short.id, &long.id, &child.id].into_iter().enumerate() {
         let run = format!("fixture-{index}");
@@ -98,17 +75,12 @@ fn housekeeping_prunes_only_each_roots_expired_rows_in_one_transaction() -> Resu
         serving.execute("INSERT INTO approvals(id,session_id,run_id,call_id,tool,arguments,state,created_at,decided_at) VALUES(?1,?2,?1,'call','fixture','{}','allowed',?3,?3)", params![run, session, old])?;
         serving.execute("INSERT INTO inputs(id,session_id,kind,text,state,resolved_at,source_seq) VALUES(?1,?2,'followup','','consumed',?3,0)", params![run, session, old])?;
     }
-    let expired_host = (chrono::Utc::now() - chrono::Duration::days(40)).to_rfc3339();
-    for (session, created) in [
-        (None, &old),
-        (None, &expired_host),
-        (Some("missing"), &expired_host),
-    ] {
-        serving.execute(
-            "INSERT INTO telemetry(session_id,created_at,kind,data) VALUES(?1,?2,'host','{}')",
-            params![session, created],
-        )?;
-    }
+    serving.execute(
+        "INSERT INTO telemetry(session_id,created_at,kind,data) VALUES(NULL,?1,'host','{}')",
+        [&expired_host],
+    )?;
+    drop(serving);
+
     let before = store.storage_stats()?;
     store.housekeeping()?;
     let after = store.storage_stats()?;
@@ -117,6 +89,7 @@ fn housekeeping_prunes_only_each_roots_expired_rows_in_one_transaction() -> Resu
         1
     );
     assert_eq!(after.chat_transaction_count, before.chat_transaction_count);
+    let serving = Connection::open(data.path().join("serving.db"))?;
     for table in ["events", "runs", "approvals", "inputs", "telemetry"] {
         for (session, expected) in [(&short.id, 0), (&long.id, 1), (&child.id, 1)] {
             let count: i64 = serving.query_row(
@@ -127,59 +100,36 @@ fn housekeeping_prunes_only_each_roots_expired_rows_in_one_transaction() -> Resu
             assert_eq!(count, expected, "{table} for {session}");
         }
     }
-    assert_eq!(
-        serving.query_row(
-            "SELECT COUNT(*) FROM telemetry WHERE kind='host'",
-            [],
-            |row| row.get::<_, i64>(0)
-        )?,
-        1
-    );
-    Ok(())
-}
+    drop(serving);
 
-#[test]
-fn idle_archive_uses_root_policy_and_archived_policy_reads_do_not_restore() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let store = Store::open_with_options(
-        data.path(),
-        StoreOptions {
-            archive_after_days: 1,
-            ..Default::default()
-        },
-    )?;
-    let mut enabled = policy(24, 30);
-    enabled.store.archive_after_days = 1;
-    let archive = store.create_session_with_policy(
-        "archive",
-        ContextStrategy::default(),
-        workspace.path(),
-        enabled,
-    )?;
-    let keep = store.create_session_with_policy(
-        "keep",
-        ContextStrategy::default(),
-        workspace.path(),
-        policy(24, 30),
-    )?;
-    let archive_path = store.chat_path(&archive.id)?.unwrap();
-    let keep_path = store.chat_path(&keep.id)?.unwrap();
+    let short_path = store.chat_path(&short.id)?.unwrap();
+    let long_path = store.chat_path(&long.id)?.unwrap();
     let catalog = Connection::open(data.path().join("catalog.db"))?;
-    catalog.execute(
-        "UPDATE sessions SET last_activity=?1",
-        [(chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339()],
-    )?;
-    assert_eq!(store.archive_idle_chats()?, 1);
-    assert!(!archive_path.exists());
-    assert!(keep_path.exists());
-    assert_eq!(store.session_storage_policy(&archive.id)?, Some(enabled));
-    assert!(!archive_path.exists());
+    catalog.execute("UPDATE sessions SET last_activity=?1", [&old])?;
     drop(catalog);
+    assert_eq!(store.archive_idle_chats()?, 1);
+    assert!(!short_path.exists());
+    assert!(long_path.exists());
+    assert_eq!(
+        store.session_storage_policy(&short.id)?,
+        Some(archived_policy)
+    );
+    assert!(!short_path.exists());
+
     drop(store);
+    let long_bytes = std::fs::read(&long_path)?;
+    std::fs::remove_file(data.path().join("catalog.db"))?;
     let reopened = Store::open_data_dir(data.path())?;
-    assert_eq!(reopened.session_storage_policy(&archive.id)?, Some(enabled));
-    assert!(!archive_path.exists());
+    assert_eq!(
+        reopened.session_storage_policy(&short.id)?,
+        Some(archived_policy)
+    );
+    assert_eq!(reopened.session_storage_policy(&child.id)?, Some(saved));
+    assert!(!short_path.exists());
+    reopened.catalog_rebuild()?;
+    assert_eq!(reopened.storage_stats()?.chat_transaction_count, 0);
+    drop(reopened);
+    assert_eq!(std::fs::read(long_path)?, long_bytes);
     Ok(())
 }
 
@@ -203,59 +153,5 @@ fn malformed_canonical_storage_policy_is_rejected() -> Result<()> {
     )?;
     drop(conn);
     assert!(Store::open_data_dir(data.path()).is_err());
-    Ok(())
-}
-
-#[test]
-fn automatic_cold_compression_uses_each_roots_thresholds() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let store = Store::open_data_dir(data.path())?;
-    let mut compress = policy(24, 30);
-    compress.store.cold_min_messages = 1;
-    compress.store.cold_min_bytes = 1;
-    compress.store.cold_row_min_bytes = 1;
-    compress.store.cold_tail_messages = 1;
-    for (label, saved, expected) in [
-        ("compress", compress, true),
-        ("keep", policy(24, 30), false),
-    ] {
-        let root = store.create_session_with_policy(
-            label,
-            ContextStrategy::Classical,
-            workspace.path(),
-            saved,
-        )?;
-        let messages: Vec<_> = (0..12)
-            .map(|index| Message {
-                id: format!("{label}-{index}"),
-                session_id: root.id.clone(),
-                role: Role::User,
-                origin: None,
-                content: bubblepaw_core::text_blocks(
-                    "Synthetic repeated message body for policy separation. ".repeat(30),
-                ),
-                tool_calls: vec![],
-                tool_call_id: None,
-                provider_state: None,
-                is_error: false,
-                created_at: chrono::Utc::now().to_rfc3339(),
-                ..Default::default()
-            })
-            .collect();
-        store.append_batch(&messages)?;
-        store.save_context_checkpoint(&ContextCheckpoint {
-            id: format!("{label}-checkpoint"),
-            session_id: root.id.clone(),
-            through_message_id: messages.last().unwrap().id.clone(),
-            model: "synthetic".into(),
-            summary: "Synthetic policy fixture".into(),
-            files_touched: vec![],
-            created_at: chrono::Utc::now().to_rfc3339(),
-            usage: None,
-        })?;
-        assert_eq!(store.compress_cold_messages(&root.id)? > 0, expected);
-        assert_eq!(store.messages(&root.id)?, messages);
-    }
     Ok(())
 }

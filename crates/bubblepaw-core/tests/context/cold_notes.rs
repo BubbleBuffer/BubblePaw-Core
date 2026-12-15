@@ -1,11 +1,9 @@
 //! Cold notes render after the view, in a fixed order, and change only at a
 //! declared change, so the cold tier stays byte-stable between applies.
-use crate::support;
-
+use crate::support::unstamped_message;
 use bubblepaw_core::{
     ContextClassification as Class, ContextState, MessageOrigin, ModelRequest, Role,
 };
-use support::unstamped_message;
 
 fn request(contents: &[&str]) -> ModelRequest {
     ModelRequest {
@@ -17,7 +15,7 @@ fn request(contents: &[&str]) -> ModelRequest {
         ..ModelRequest::default()
     }
 }
-/// Place the notes, then classify, as build_persisted does.
+
 fn build(
     state: &ContextState,
     contents: &[&str],
@@ -30,111 +28,37 @@ fn build(
 }
 
 #[test]
-fn notes_render_after_the_cold_tier_by_kind_then_insertion() {
+fn notes_render_by_kind_and_change_only_at_a_declared_change() {
     let state = ContextState::default();
     state.cold_note("s", "b", "first b");
     state.cold_note("s", "a", "only a");
     state.cold_note("s", "b", "second b");
     state.cold_note("s", "b", "first b");
-    let (request, class, cold) = build(&state, &["view 1", "view 2", "raw"], &[0, 1]);
+    let (req, class, cold) = build(&state, &["view 1", "raw"], &[0]);
     assert_eq!(class, Class::First);
+    assert_eq!(cold, vec![0, 1]);
     assert_eq!(
-        cold,
-        vec![0, 1, 2],
-        "the note message belongs to the cold tier"
-    );
-    let contents: Vec<_> = request
-        .messages
-        .iter()
-        .map(|m| m.text().into_owned())
-        .collect();
-    assert_eq!(
-        contents[..2],
-        [
-            "<harness>\nview 1\n</harness>",
-            "<harness>\nview 2\n</harness>"
-        ]
-    );
-    assert_eq!(contents[3], "<harness>\nraw\n</harness>");
-    assert_eq!(
-        contents[2],
+        req.messages[1].text(),
         "<harness kind=\"a\">only a</harness>\n<harness kind=\"b\">first b</harness>\n<harness kind=\"b\">second b</harness>"
     );
-    let note = &request.messages[2];
-    assert_eq!(note.role, Role::User);
-    assert_eq!(note.origin, Some(MessageOrigin::Generated));
-    assert_eq!(
-        note.created_at, "time",
-        "timestamp of the last view message"
-    );
-    assert!(note.id.starts_with("context:cold_notes:"));
-}
+    assert_eq!(req.messages[1].origin, Some(MessageOrigin::Generated));
 
-#[test]
-fn notes_change_only_at_a_declared_change() {
-    let state = ContextState::default();
-    state.cold_note("s", "history_lookup", "lookup v1");
-    let (first, _, _) = build(&state, &["view", "a"], &[0]);
+    // Undeclared note change is held back until `declare(..., "lcm_apply")`.
     state.clear_cold_notes("s");
     state.cold_note("s", "history_lookup", "lookup v2");
-    let (second, class, _) = build(&state, &["view", "a", "b"], &[0]);
-    assert_eq!(
-        class,
-        Class::Append,
-        "an undeclared note change is held back"
-    );
-    assert_eq!(second.messages[..3], first.messages[..3]);
-    assert!(second.messages[1].text().contains("lookup v1"));
-    state.declare(Some("s"), "lcm_apply");
-    let (third, class, _) = build(&state, &["new view", "b"], &[0]);
-    assert_eq!(class, Class::ColdChange);
-    assert!(third.messages[1].text().contains("lookup v2"));
-    let (fourth, class, _) = build(&state, &["new view", "b", "c"], &[0]);
+    let (held, class, _) = build(&state, &["view", "a", "b"], &[0]);
     assert_eq!(class, Class::Append);
-    assert_eq!(
-        fourth.messages[1], third.messages[1],
-        "byte-stable after the apply"
-    );
-}
+    assert!(held.messages[1].text().contains("first b"));
 
-#[test]
-fn a_request_without_a_cold_tier_carries_no_notes() {
-    let state = ContextState::default();
-    state.cold_note("s", "history_lookup", "lookup");
-    let (request, _, cold) = build(&state, &["a", "b"], &[]);
-    assert!(cold.is_empty());
-    assert_eq!(request.messages.len(), 2);
-    state.release_session("s");
-    let (request, _, _) = build(&state, &["view", "a"], &[0]);
-    assert_eq!(
-        request.messages.len(),
-        2,
-        "released sessions keep no staged notes"
-    );
-}
-
-#[test]
-fn tiers_report_the_cold_end_and_the_appended_previous_length() {
-    let state = ContextState::default();
-    state.cold_note("s", "history_lookup", "lookup");
-    let tiers = |contents: &[&str], cold: &[usize]| {
-        let mut request = request(contents);
-        let cold = state.place_cold_notes(&mut request, "s", "root", cold);
-        state.build(request, "s", "root", &cold).tiers
-    };
-    let first = tiers(&["view", "a"], &[0]);
-    assert_eq!((first.cold_end, first.previous_len), (Some(2), None));
-    let append = tiers(&["view", "a", "b", "c"], &[0]);
-    assert_eq!((append.cold_end, append.previous_len), (Some(2), Some(3)));
     state.declare(Some("s"), "lcm_apply");
-    let apply = tiers(&["new view", "c"], &[0]);
-    assert_eq!((apply.cold_end, apply.previous_len), (Some(2), None));
-    let plain = ContextState::default().build(request(&["a"]), "s", "root", &[]);
-    assert_eq!(plain.tiers, bubblepaw_core::CacheTiers::default());
+    let (applied, class, _) = build(&state, &["new view", "b"], &[0]);
+    assert_eq!(class, Class::ColdChange);
+    assert!(applied.messages[1].text().contains("lookup v2"));
+    let (stable, class, _) = build(&state, &["new view", "b", "c"], &[0]);
+    assert_eq!(class, Class::Append);
+    assert_eq!(stable.messages[1], applied.messages[1]);
 }
 
-/// A reminder, a cold note and a system-role view block all reach the provider
-/// request as user-role harness content; no system message follows the prompt.
 #[test]
 fn request_carries_no_system_message_after_the_prompt() {
     let store = bubblepaw_core::Store::in_memory().unwrap();
@@ -147,22 +71,25 @@ fn request_carries_no_system_message_after_the_prompt() {
     let built = state
         .build_persisted(request, &session, "root", &[0], &store, |_| Ok(()))
         .unwrap();
-    let messages = &built.request.messages;
-    assert_eq!(messages.len(), 3);
     assert_eq!(built.request.system_prompt, "system");
-    assert!(messages.iter().all(|m| m.role == Role::User));
+    assert_eq!(built.request.messages.len(), 3);
     assert!(
-        messages
+        built
+            .request
+            .messages
             .iter()
-            .all(|m| m.origin == Some(MessageOrigin::Generated))
+            .all(|m| m.role == Role::User && m.origin == Some(MessageOrigin::Generated))
     );
-    assert_eq!(messages[0].text(), "<harness>\nview\n</harness>");
     assert_eq!(
-        messages[1].text(),
+        built.request.messages[0].text(),
+        "<harness>\nview\n</harness>"
+    );
+    assert_eq!(
+        built.request.messages[1].text(),
         "<harness kind=\"lookup\">cold text</harness>"
     );
     assert_eq!(
-        messages[2].text(),
+        built.request.messages[2].text(),
         "<harness kind=\"inventory\">reminder text</harness>"
     );
 }

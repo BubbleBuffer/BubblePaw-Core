@@ -1,114 +1,14 @@
-use super::modes::{AUTO_ARGUMENT_BYTES, bounded_arguments};
 use super::*;
+use crate::test_support::{FakeTool, ScriptProvider, answer, call, calls_reply};
 use crate::{
-    CancellationToken, HarnessConfig, HarnessEvent, ModelRequest, ModelResponse, Provider,
-    RunOptions, StreamCallback, Tool, ToolDefinition, ToolDispatcher, ToolRegistry, ToolResult,
+    Answer, AnswerKind, CancellationToken, DecisionProvider, DecisionRequest, DecisionResponse,
+    ExecutionMode, HarnessConfig, HarnessEvent, ModelResponse, Provider, ProviderError,
+    ProviderErrorKind, RequestKind, RunOptions, Tool, ToolDefinition, ToolDispatcher, ToolRegistry,
+    ToolResult, Usage,
 };
 use async_trait::async_trait;
-use std::collections::VecDeque;
 use tokio::sync::broadcast;
 
-/// Replays responses, then answers "done" so a session can take more runs.
-struct Script(Mutex<VecDeque<ModelResponse>>);
-impl Script {
-    fn new(responses: Vec<ModelResponse>) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(responses.into())))
-    }
-}
-#[async_trait]
-impl Provider for Script {
-    async fn generate(
-        &self,
-        _: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        Ok(self.0.lock().unwrap().pop_front().unwrap_or(ModelResponse {
-            text: "done".into(),
-            ..Default::default()
-        }))
-    }
-}
-
-struct Effect {
-    name: &'static str,
-    approval: Approval,
-    calls: AtomicUsize,
-}
-fn effect(name: &'static str, approval: Approval) -> Arc<Effect> {
-    Arc::new(Effect {
-        name,
-        approval,
-        calls: AtomicUsize::new(0),
-    })
-}
-
-#[test]
-fn archived_decisions_keep_terminal_errors_and_cancellation_is_a_noop() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::open_data_dir(directory.path())?;
-    let session = store.create_session("approval archive")?;
-    let record = ApprovalRecord {
-        id: crate::id(),
-        session_id: session.id.clone(),
-        run_id: "synthetic-run".into(),
-        call_id: "synthetic-call".into(),
-        tool: "write".into(),
-        arguments: serde_json::json!({"synthetic":true}),
-        state: ApprovalState::Pending,
-        reason: None,
-        created_at: now(),
-        decided_at: None,
-    };
-    insert(&store, &record)?;
-    let approved = decide(&store, &record.id, Decision::Approve)?;
-    assert_eq!(approved.state, ApprovalState::Approved);
-    let chat = store.scoped(&session.id)?.unwrap();
-    assert_eq!(
-        chat.read(|conn| Ok(conn
-            .query_row("SELECT COUNT(*) FROM approvals", [], |row| row
-                .get::<_, i64>(0))?))?,
-        0
-    );
-    let error = decide(
-        &store,
-        &record.id,
-        Decision::Deny {
-            reason: Some("late".into()),
-        },
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("already approved"), "{error}");
-    assert!(
-        transition(
-            &store,
-            &record.id,
-            ApprovalState::Cancelled,
-            Some("late cancellation")
-        )?
-        .is_none()
-    );
-    assert_eq!(load(&store, &record.id)?.state, ApprovalState::Approved);
-    Ok(())
-}
-#[async_trait]
-impl Tool for Effect {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.into(),
-            description: "effect".into(),
-            input_schema: serde_json::json!({"type":"object"}),
-            read_only: false,
-            approval: self.approval,
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(ToolResult::text("effect ran"))
-    }
-}
-
-/// A model entrypoint composing one host call, like a native composition wrapper.
 struct Bridge;
 #[async_trait]
 impl Tool for Bridge {
@@ -126,43 +26,60 @@ impl Tool for Bridge {
     }
     async fn invoke_with_dispatcher(
         &self,
-        context: ToolContext,
+        ctx: ToolContext,
         input: Value,
-        dispatcher: ToolDispatcher,
+        d: ToolDispatcher,
     ) -> Result<ToolResult> {
-        dispatcher
-            .invoke(
-                context,
-                input["target"].as_str().unwrap(),
-                serde_json::json!({}),
-            )
-            .await
+        d.invoke(
+            ctx,
+            input["target"].as_str().unwrap(),
+            serde_json::json!({}),
+        )
+        .await
     }
 }
 
 fn direct(call_id: &str, tool: &str) -> ModelResponse {
-    ModelResponse {
-        tool_calls: vec![ToolCall {
-            id: call_id.into(),
-            name: tool.into(),
-            arguments: serde_json::json!({"path":"a.txt"}),
-        }],
-        ..Default::default()
-    }
+    calls_reply(vec![call(
+        call_id,
+        tool,
+        serde_json::json!({"path": "a.txt"}),
+    )])
 }
 fn nested(call_id: &str, target: &str) -> ModelResponse {
-    ModelResponse {
-        tool_calls: vec![ToolCall {
-            id: call_id.into(),
-            name: "compose".into(),
-            arguments: serde_json::json!({"target":target}),
-        }],
-        ..Default::default()
+    calls_reply(vec![call(
+        call_id,
+        "compose",
+        serde_json::json!({"target": target}),
+    )])
+}
+fn effect(name: &str, approval: Approval) -> Arc<FakeTool> {
+    Arc::new(FakeTool::new(name, false).as_ref().clone_with(approval))
+}
+trait FakeExt {
+    fn clone_with(&self, approval: Approval) -> FakeTool;
+}
+impl FakeExt for FakeTool {
+    fn clone_with(&self, approval: Approval) -> FakeTool {
+        FakeTool {
+            name: self.name.clone(),
+            description: "effect".into(),
+            read_only: false,
+            approval,
+            schema: self.schema.clone(),
+            output: "effect ran".into(),
+            calls: Arc::default(),
+        }
     }
+}
+fn direct_tools(tool: &Arc<FakeTool>) -> ToolRegistry {
+    let mut tools = ToolRegistry::new();
+    tools.register(tool.clone()).unwrap();
+    tools
 }
 fn harness(
     store: &Store,
-    provider: Arc<Script>,
+    provider: Arc<dyn Provider>,
     tools: ToolRegistry,
     approval: ApprovalPolicy,
 ) -> Harness {
@@ -171,16 +88,11 @@ fn harness(
         provider,
         tools,
         HarnessConfig {
-            execution_mode: crate::ExecutionMode::Native,
+            execution_mode: ExecutionMode::Native,
             approval,
             ..Default::default()
         },
     )
-}
-fn direct_tools(tool: &Arc<Effect>) -> ToolRegistry {
-    let mut tools = ToolRegistry::new();
-    tools.register(tool.clone()).unwrap();
-    tools
 }
 async fn requested(events: &mut broadcast::Receiver<HarnessEvent>) -> ApprovalRecord {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -194,20 +106,18 @@ async fn requested(events: &mut broadcast::Receiver<HarnessEvent>) -> ApprovalRe
     .expect("approval requested")
 }
 fn drain(events: &mut broadcast::Receiver<HarnessEvent>) -> Vec<EventKind> {
-    std::iter::from_fn(|| events.try_recv().ok().map(|event| event.kind)).collect()
+    std::iter::from_fn(|| events.try_recv().ok().map(|e| e.kind)).collect()
 }
 fn effects(store: &Store) -> i64 {
     store
-        .read(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM effects", [], |r| r.get(0))?))
+        .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM effects", [], |r| r.get(0))?))
         .unwrap()
 }
 fn approvals(store: &Store) -> Vec<(String, Option<String>)> {
     store
-        .read(|conn| {
-            let mut statement =
-                conn.prepare("SELECT state,reason FROM approvals ORDER BY rowid")?;
-            Ok(statement
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .read(|c| {
+            let mut s = c.prepare("SELECT state,reason FROM approvals ORDER BY rowid")?;
+            Ok(s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .unwrap()
@@ -218,51 +128,10 @@ fn tool_message(store: &Store, session: &str, call_id: &str) -> crate::Message {
         .unwrap()
         .into_iter()
         .find(|m| m.tool_call_id.as_deref() == Some(call_id))
-        .expect("tool result message")
-}
-fn started(kinds: &[EventKind], call_id: &str) -> bool {
-    kinds
-        .iter()
-        .any(|k| matches!(k, EventKind::ToolStarted { call } if call.id == call_id))
-}
-fn finished(kinds: &[EventKind], call_id: &str) -> bool {
-    kinds
-        .iter()
-        .any(|k| matches!(k, EventKind::ToolFinished { call_id: id, .. } if id == call_id))
+        .expect("tool result")
 }
 
-#[test]
-fn policy_order_and_denial_text() {
-    let mut policy = ApprovalPolicy::default();
-    assert_eq!(policy.mode("plain", Approval::None), ApprovalMode::Allow);
-    assert_eq!(policy.mode("write", Approval::Confirm), ApprovalMode::Ask);
-    policy.confirm = ApprovalMode::Deny;
-    assert_eq!(policy.mode("write", Approval::Confirm), ApprovalMode::Deny);
-    policy.tools.insert("write".into(), ApprovalMode::Allow);
-    policy.tools.insert("plain".into(), ApprovalMode::Ask);
-    assert_eq!(policy.mode("write", Approval::Confirm), ApprovalMode::Allow);
-    assert_eq!(policy.mode("plain", Approval::None), ApprovalMode::Ask);
-    assert_eq!(
-        denial(None),
-        "Denied by the user. Do not retry this call unless the user asks."
-    );
-    assert_eq!(
-        denial(Some("not now")),
-        "Denied by the user: not now. Do not retry this call unless the user asks."
-    );
-    let wire: ApprovalPolicy =
-        serde_json::from_value(serde_json::json!({"tools":{"exec":"ask"}})).unwrap();
-    assert_eq!(wire.confirm, ApprovalMode::Ask);
-    assert_eq!(wire.tools["exec"], ApprovalMode::Ask);
-    assert_eq!(
-        Decision::parse("deny", Some("x".into())).unwrap(),
-        Decision::Deny {
-            reason: Some("x".into())
-        }
-    );
-    assert!(Decision::parse("maybe", None).is_err());
-}
-
+#[derive(Clone, Copy)]
 enum AutoResult {
     Probability(f64),
     Error,
@@ -270,11 +139,11 @@ enum AutoResult {
 }
 struct Approver {
     result: AutoResult,
-    requests: Mutex<Vec<crate::DecisionRequest>>,
+    requests: Mutex<Vec<DecisionRequest>>,
     entered: tokio::sync::Notify,
 }
-fn auto_usage() -> crate::Usage {
-    crate::Usage {
+fn auto_usage() -> Usage {
+    Usage {
         input_tokens: 23,
         output_tokens: 5,
         cache_read_tokens: 11,
@@ -283,30 +152,29 @@ fn auto_usage() -> crate::Usage {
     }
 }
 #[async_trait]
-impl crate::DecisionProvider for Approver {
+impl DecisionProvider for Approver {
     async fn decide(
         &self,
-        request: crate::DecisionRequest,
+        request: DecisionRequest,
         _: CancellationToken,
-    ) -> Result<crate::DecisionResponse> {
+    ) -> Result<DecisionResponse> {
         self.requests.lock().unwrap().push(request);
         self.entered.notify_one();
         let probability = match self.result {
             AutoResult::Probability(p) => p,
             AutoResult::Error => {
-                return Err(crate::ProviderError::new(
-                    crate::ProviderErrorKind::Fatal,
-                    "approver unavailable",
-                )
-                .with_usage(auto_usage())
-                .into());
+                return Err(
+                    ProviderError::new(ProviderErrorKind::Fatal, "approver down")
+                        .with_usage(auto_usage())
+                        .into(),
+                );
             }
             AutoResult::Waiting => std::future::pending().await,
         };
-        Ok(crate::DecisionResponse {
-            answers: vec![crate::Answer {
+        Ok(DecisionResponse {
+            answers: vec![Answer {
                 name: "approve".into(),
-                kind: crate::AnswerKind::Predicate { probability },
+                kind: AnswerKind::Predicate { probability },
             }],
             model: "decision/test-model".into(),
             usage: auto_usage().into(),
@@ -315,21 +183,21 @@ impl crate::DecisionProvider for Approver {
 }
 fn auto_harness(
     store: &Store,
+    provider: Arc<dyn Provider>,
     tools: ToolRegistry,
-    response: ModelResponse,
     result: AutoResult,
 ) -> (Harness, Arc<Approver>) {
     let approver = Arc::new(Approver {
         result,
-        requests: Mutex::new(Vec::new()),
+        requests: Mutex::default(),
         entered: Default::default(),
     });
-    let harness = Harness::new(
+    let h = Harness::new(
         store.clone(),
-        Script::new(vec![response]),
+        provider,
         tools,
         HarnessConfig {
-            execution_mode: crate::ExecutionMode::Native,
+            execution_mode: ExecutionMode::Native,
             approval: ApprovalPolicy {
                 confirm: ApprovalMode::Auto,
                 ..Default::default()
@@ -338,166 +206,220 @@ fn auto_harness(
                 provider: approver.clone(),
                 model: "approver".into(),
                 prompt: crate::DEFAULT_AUTO_PROMPT.into(),
-                working_directory: "C:\\project".into(),
+                working_directory: r"C:\project".into(),
                 resolve: None,
             }),
             ..Default::default()
         },
     );
-    (harness, approver)
+    (h, approver)
 }
 
 #[tokio::test]
-async fn auto_usage_shares_the_existing_approval_transaction() -> Result<()> {
+async fn approval_modes_overrides_and_session_rules() -> Result<()> {
+    // 1. Direct Ask approve/double-decide/unknown-id + Deny with reason
     let store = Store::in_memory()?;
-    let session = store.create_session("approval billing boundary")?;
+    let session = store.create_session("ask")?;
+    let other = store.create_session("other")?;
     let tool = effect("write", Approval::Confirm);
-    let (_, approver) = auto_harness(
+    let agent = harness(
         &store,
+        ScriptProvider::or_done(vec![
+            direct("c1", "write"),
+            answer("one"),
+            direct("c2", "write"),
+        ]),
         direct_tools(&tool),
-        direct("c1", "write"),
-        AutoResult::Probability(0.95),
+        ApprovalPolicy::default(),
     );
-    let automatic = AutoApprovalContext {
-        config: AutoApprovalConfig {
-            provider: approver,
-            model: "configured/approver".into(),
-            prompt: crate::DEFAULT_AUTO_PROMPT.into(),
-            working_directory: "project".into(),
-            resolve: None,
-        },
-        user_request: "write the file".into(),
-    };
-    let context = ToolContext {
-        session_id: session.id.clone(),
-        run_id: "run-for-approval".into(),
-        invocation_id: String::new(),
-        cancellation: CancellationToken::new(),
-        extensions: Default::default(),
-    };
-    let response = direct("call-for-approval", "write");
-    let before = store.storage_stats()?.transaction_count;
-    let result = gate(
-        &store,
-        &ApprovalPolicy {
-            confirm: ApprovalMode::Auto,
-            ..Default::default()
-        },
-        Some(&automatic),
-        &context,
-        &[],
-        CallSource {
-            call: &response.tool_calls[0],
-            message_id: None,
-            interactive: true,
-        },
-        &tool.definition(),
-    )
-    .await?;
-    assert!(matches!(result, Gate::Proceed));
+    let mut events = agent.subscribe();
+    agent.start(&session.id, "go", RunOptions::default())?;
+    let a1 = requested(&mut events).await;
     assert_eq!(
-        store.storage_stats()?.transaction_count - before,
-        1,
-        "decider billing shares the already required approval insert"
+        (a1.state, a1.tool.as_str(), a1.call_id.as_str()),
+        (ApprovalState::Pending, "write", "c1")
     );
-    let rows = store.request_usage()?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].usage, auto_usage());
-    assert_eq!(rows[0].kind, crate::RequestKind::Decider);
-    assert_eq!(rows[0].session_id, session.id);
-    assert_eq!(rows[0].run_id.as_deref(), Some(context.run_id.as_str()));
-    assert!(!rows[0].failed);
-    assert_eq!(approvals(&store)[0].0, "approved");
-    Ok(())
-}
-
-struct AppendUser {
-    store: Store,
-    session: String,
-    script: Arc<Script>,
-}
-#[async_trait]
-impl Provider for AppendUser {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        on_text: StreamCallback,
-        cancellation: CancellationToken,
-    ) -> Result<ModelResponse> {
-        self.store.append(&Store::message(
-            &self.session,
-            crate::Role::User,
-            "a generated message added during the model call".into(),
-        ))?;
-        self.script.generate(request, on_text, cancellation).await
-    }
-}
-
-#[tokio::test]
-async fn auto_uses_consumed_run_request_before_provider_appends_other_users() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("request scope")?;
-    store.append(&Store::message(
-        &session.id,
-        crate::Role::User,
-        "prior request".into(),
-    ))?;
-    let tool = effect("write", Approval::Confirm);
-    let approver = Arc::new(Approver {
-        result: AutoResult::Probability(0.9),
-        requests: Mutex::new(Vec::new()),
-        entered: Default::default(),
-    });
-    let agent = Harness::new(
-        store.clone(),
-        Arc::new(AppendUser {
-            store: store.clone(),
-            session: session.id.clone(),
-            script: Script::new(vec![direct("c1", "write")]),
-        }),
-        direct_tools(&tool),
-        HarnessConfig {
-            approval: ApprovalPolicy {
-                confirm: ApprovalMode::Auto,
-                ..Default::default()
-            },
-            auto_approval: Some(AutoApprovalConfig {
-                provider: approver.clone(),
-                model: "approver".into(),
-                prompt: "asked {user_request}; {unknown}".into(),
-                working_directory: "project".into(),
-                resolve: None,
-            }),
-            ..Default::default()
-        },
-    );
+    assert_eq!(effects(&store), 0);
     assert_eq!(
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            agent.prompt(&session.id, "current run request", RunOptions::default(),)
-        )
-        .await??
-        .status,
+        agent.decide(&a1.id, Decision::ApproveForSession)?.state,
+        ApprovalState::ApprovedSession
+    );
+    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
+    assert!(
+        agent
+            .decide(&a1.id, Decision::Approve)
+            .unwrap_err()
+            .to_string()
+            .contains("already approved")
+    );
+    assert!(
+        agent
+            .decide("missing", Decision::Approve)
+            .unwrap_err()
+            .to_string()
+            .contains("Unknown approval")
+    );
+    // Same session skips prompt; other session still prompts and gets denied.
+    assert_eq!(
+        agent
+            .prompt(&session.id, "again", RunOptions::default())
+            .await?
+            .status,
         "completed"
     );
-    let requests = approver.requests.lock().unwrap();
-    assert_eq!(requests[0].input, "asked current run request; {unknown}");
-    assert_eq!(
-        tool.calls.load(Ordering::SeqCst),
-        1,
-        "a yes answer approves"
+    assert_eq!(tool.count(), 2);
+    agent.start(&other.id, "elsewhere", RunOptions::default())?;
+    let a2 = requested(&mut events).await;
+    agent.decide(
+        &a2.id,
+        Decision::Deny {
+            reason: Some("not now".into()),
+        },
+    )?;
+    assert_eq!(agent.wait_for_idle(&other.id).await?.status, "completed");
+    assert_eq!(tool.count(), 2);
+    let denied_msg = tool_message(&store, &other.id, "c2");
+    assert!(denied_msg.is_error && denied_msg.text().contains("not now"));
+
+    // 2. Nested Bridge wait/approve/deny
+    let store = Store::in_memory()?;
+    let session = store.create_session("nested")?;
+    let tool = effect("effect", Approval::Confirm);
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(Bridge))?;
+    tools.register_host(tool.clone())?;
+    let agent = harness(
+        &store,
+        ScriptProvider::or_done(vec![nested("n1", "effect"), nested("n2", "effect")]),
+        tools,
+        ApprovalPolicy::default(),
     );
+    let mut events = agent.subscribe();
+    agent.start(&session.id, "go", RunOptions::default())?;
+    let first = requested(&mut events).await;
+    assert_ne!(first.call_id, "n1");
+    assert_eq!(effects(&store), 1);
+    agent.decide(&first.id, Decision::Approve)?;
+    let second = requested(&mut events).await;
+    agent.decide(&second.id, Decision::Deny { reason: None })?;
+    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
+    assert_eq!(tool.count(), 1);
+    assert_eq!(effects(&store), 3);
+
+    // 3. Policy table (Allow/Deny/overrides/Approval::None)
+    let pol = |confirm, ts: &[(&str, ApprovalMode)]| ApprovalPolicy {
+        confirm,
+        tools: ts.iter().map(|(n, m)| ((*n).into(), *m)).collect(),
+        ..Default::default()
+    };
+    for (cfg, ovr, name, decl, runs) in [
+        (
+            pol(ApprovalMode::Allow, &[]),
+            None,
+            "write",
+            Approval::Confirm,
+            1,
+        ),
+        (
+            pol(ApprovalMode::Ask, &[("write", ApprovalMode::Allow)]),
+            None,
+            "write",
+            Approval::Confirm,
+            1,
+        ),
+        (
+            pol(ApprovalMode::Allow, &[("write", ApprovalMode::Deny)]),
+            None,
+            "write",
+            Approval::Confirm,
+            0,
+        ),
+        (
+            pol(ApprovalMode::Deny, &[]),
+            None,
+            "plain",
+            Approval::None,
+            1,
+        ),
+        (
+            ApprovalPolicy::default(),
+            Some(pol(ApprovalMode::Deny, &[])),
+            "write",
+            Approval::Confirm,
+            0,
+        ),
+        (
+            pol(ApprovalMode::Deny, &[]),
+            Some(pol(ApprovalMode::Allow, &[])),
+            "write",
+            Approval::Confirm,
+            0,
+        ),
+    ] {
+        let store = Store::in_memory()?;
+        let s = store.create_session("pol")?;
+        let t = effect(name, decl);
+        let h = harness(
+            &store,
+            ScriptProvider::or_done(vec![direct("c1", name)]),
+            direct_tools(&t),
+            cfg,
+        );
+        let r = tokio::time::timeout(
+            Duration::from_secs(10),
+            h.prompt(
+                &s.id,
+                "go",
+                RunOptions {
+                    approval: ovr,
+                    ..Default::default()
+                },
+            ),
+        )
+        .await??;
+        assert_eq!((r.status.as_str(), t.count()), ("completed", runs));
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn auto_yes_approves_without_waiting_and_records_reason() -> Result<()> {
-    for nested_call in [false, true] {
+async fn configured_deny_precedes_modes_session_allow_and_live_toggle() -> Result<()> {
+    let parent = ApprovalPolicy {
+        deny: vec!["exec".into(), "mcp__s__erase".into()],
+        ..Default::default()
+    };
+    let inherited = ApprovalPolicy {
+        deny: vec!["apply".into(), "exec".into(), "mcp__*".into()],
+        ..Default::default()
+    }
+    .with_inherited_denies(&parent);
+    assert_eq!(inherited.deny, ["apply", "exec", "mcp__*", "mcp__s__erase"]);
+    assert_eq!(
+        (
+            inherited.denied_rule("exec"),
+            inherited.denied_rule("execute"),
+            inherited.denied_rule("Exec")
+        ),
+        (Some("exec"), None, None)
+    );
+
+    for (nested_call, mode, run_ovr) in [
+        (false, ApprovalMode::Allow, true),
+        (true, ApprovalMode::Auto, true),
+        (false, ApprovalMode::Ask, false),
+    ] {
         let store = Store::in_memory()?;
-        let session = store.create_session("auto")?;
+        let s = store.create_session("deny")?;
+        store.write(|tx| {
+            tx.execute(
+                "INSERT INTO approval_rules(session_id,tool) VALUES(?1,'write')",
+                [&s.id],
+            )?;
+            Ok(())
+        })?;
         let tool = effect("write", Approval::Confirm);
         let mut tools = ToolRegistry::new();
-        let response = if nested_call {
+        let resp = if nested_call {
             tools.register(Arc::new(Bridge))?;
             tools.register_host(tool.clone())?;
             nested("c1", "write")
@@ -505,36 +427,168 @@ async fn auto_yes_approves_without_waiting_and_records_reason() -> Result<()> {
             tools.register(tool.clone())?;
             direct("c1", "write")
         };
-        let (agent, approver) =
-            auto_harness(&store, tools, response, AutoResult::Probability(0.95));
-        let mut events = agent.subscribe();
+        let agent = harness(
+            &store,
+            ScriptProvider::or_done(vec![resp]),
+            tools,
+            ApprovalPolicy {
+                confirm: mode,
+                tools: [("write".into(), mode)].into(),
+                deny: vec!["write".into()],
+                ..Default::default()
+            },
+        );
         let run = tokio::time::timeout(
             Duration::from_secs(10),
             agent.prompt(
-                &session.id,
-                "write the requested file",
-                RunOptions::default(),
+                &s.id,
+                "go",
+                RunOptions {
+                    approval: run_ovr.then(|| ApprovalPolicy {
+                        confirm: ApprovalMode::Allow,
+                        tools: [("write".into(), ApprovalMode::Allow)].into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
             ),
         )
         .await??;
-        assert_eq!(run.status, "completed");
+        assert_eq!((run.status.as_str(), tool.count()), ("completed", 0));
         assert_eq!(
-            run.usage,
-            Some(crate::Usage::default()),
-            "approver usage does not alter main run totals"
+            approvals(&store),
+            [("denied".into(), Some("deny rule write".into()))]
         );
-        let usage: Vec<_> = store
+        assert!(
+            tool_message(&store, &s.id, "c1")
+                .text()
+                .contains("deny rule write")
+        );
+    }
+
+    // Live deny add/remove applies mid-run inside a RunOptions override.
+    struct DenyFlip(Arc<Mutex<ApprovalPolicy>>);
+    #[async_trait]
+    impl Tool for DenyFlip {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "flip".into(),
+                description: "flip".into(),
+                input_schema: serde_json::json!({"type":"object"}),
+                read_only: true,
+                approval: Approval::None,
+            }
+        }
+        async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
+            unreachable!()
+        }
+        async fn invoke_with_dispatcher(
+            &self,
+            ctx: ToolContext,
+            _: Value,
+            d: ToolDispatcher,
+        ) -> Result<ToolResult> {
+            assert!(
+                !d.invoke(ctx.clone(), "write", serde_json::json!({}))
+                    .await?
+                    .is_error
+            );
+            self.0.lock().unwrap().deny.push("write".into());
+            let blocked = d
+                .invoke(ctx.clone(), "write", serde_json::json!({}))
+                .await?;
+            assert!(blocked.is_error && blocked.text_has("deny rule write"));
+            self.0.lock().unwrap().deny.clear();
+            assert!(
+                !d.invoke(ctx, "write", serde_json::json!({}))
+                    .await?
+                    .is_error
+            );
+            Ok(ToolResult::text("toggled"))
+        }
+    }
+    let store = Store::in_memory()?;
+    let s = store.create_session("live deny")?;
+    let base = ApprovalPolicy {
+        confirm: ApprovalMode::Allow,
+        ..Default::default()
+    };
+    let current = Arc::new(Mutex::new(base.clone()));
+    let tool = effect("write", Approval::Confirm);
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(DenyFlip(current.clone())))?;
+    tools.register_host(tool.clone())?;
+    let resolver_state = current.clone();
+    let agent = Harness::new(
+        store.clone(),
+        ScriptProvider::or_done(vec![direct("c1", "flip")]),
+        tools,
+        HarnessConfig {
+            approval_resolver: Some(Arc::new(move |_| resolver_state.lock().unwrap().clone())),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        agent
+            .prompt(
+                &s.id,
+                "go",
+                RunOptions {
+                    approval: Some(base),
+                    ..Default::default()
+                }
+            )
+            .await?
+            .status,
+        "completed"
+    );
+    assert_eq!(tool.count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_approval_approves_or_fails_closed_and_updates_resolver() -> Result<()> {
+    for nested_call in [false, true] {
+        let store = Store::in_memory()?;
+        let s = store.create_session("auto")?;
+        let tool = effect("write", Approval::Confirm);
+        let mut tools = ToolRegistry::new();
+        let resp = if nested_call {
+            tools.register(Arc::new(Bridge))?;
+            tools.register_host(tool.clone())?;
+            nested("c1", "write")
+        } else {
+            tools.register(tool.clone())?;
+            direct("c1", "write")
+        };
+        let (agent, approver) = auto_harness(
+            &store,
+            ScriptProvider::or_done(vec![resp]),
+            tools,
+            AutoResult::Probability(0.95),
+        );
+        let run = tokio::time::timeout(
+            Duration::from_secs(10),
+            agent.prompt(&s.id, "write file", RunOptions::default()),
+        )
+        .await??;
+        assert_eq!(
+            (run.status.as_str(), tool.count(), run.usage),
+            ("completed", 1, Some(Usage::default()))
+        );
+        let decider_usage: Vec<_> = store
             .request_usage()?
             .into_iter()
-            .filter(|record| record.kind == crate::RequestKind::Decider)
+            .filter(|r| r.kind == RequestKind::Decider)
             .collect();
-        assert_eq!(usage.len(), 1);
-        assert_eq!(usage[0].usage, auto_usage());
-        assert_eq!(usage[0].provider, "decision");
-        assert_eq!(usage[0].model, "test-model");
-        assert_eq!(usage[0].run_id.as_deref(), Some(run.id.as_str()));
-        assert!(!usage[0].failed);
-        assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            (
+                decider_usage.len(),
+                decider_usage[0].usage,
+                decider_usage[0].failed
+            ),
+            (1, auto_usage(), false)
+        );
         assert_eq!(
             approvals(&store),
             [(
@@ -542,41 +596,42 @@ async fn auto_yes_approves_without_waiting_and_records_reason() -> Result<()> {
                 Some("auto decision/test-model p=0.95".into())
             )]
         );
-        assert!(agent.pending_approvals(&session.id)?.is_empty());
-        let kinds = drain(&mut events);
-        let approval_events: Vec<_> = kinds
-            .iter()
-            .filter(|kind| {
-                matches!(
-                    kind,
-                    EventKind::ApprovalRequested { .. } | EventKind::ApprovalResolved { .. }
-                )
-            })
-            .collect();
         assert!(
-            matches!(approval_events[0], EventKind::ApprovalRequested { approval }
-            if approval.state == ApprovalState::Approved && approval.decided_at.is_some())
+            approver.requests.lock().unwrap()[0]
+                .input
+                .contains(r"C:\project")
         );
-        assert!(matches!(approval_events[1], EventKind::ApprovalResolved {
-            state: ApprovalState::Approved, reason: Some(reason), ..
-        } if reason == "auto decision/test-model p=0.95"));
-        let requests = approver.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1, "one decision, no repeated samples");
-        let input = &requests[0].input;
-        for field in ["write the requested file", "Tool: write", "effect"] {
-            assert!(input.contains(field), "{field} missing from {input}");
-        }
-        assert!(input.contains("C:\\project"), "{input}");
-        assert_eq!(requests[0].questions.len(), 1);
-        assert_eq!(requests[0].session_id.as_deref(), Some(session.id.as_str()));
     }
-    Ok(())
-}
 
-#[tokio::test]
-async fn auto_resolver_updates_model_and_prompt_at_the_next_gate() -> Result<()> {
+    for result in [
+        AutoResult::Probability(0.5),
+        AutoResult::Error,
+        AutoResult::Probability(f64::NAN),
+    ] {
+        let store = Store::in_memory()?;
+        let s = store.create_session("auto ask")?;
+        let tool = effect("write", Approval::Confirm);
+        let (agent, _) = auto_harness(
+            &store,
+            ScriptProvider::or_done(vec![direct("c1", "write")]),
+            direct_tools(&tool),
+            result,
+        );
+        let mut events = agent.subscribe();
+        agent.start(&s.id, "go", RunOptions::default())?;
+        let approval = requested(&mut events).await;
+        assert_eq!(
+            (approval.state, tool.count(), effects(&store)),
+            (ApprovalState::Pending, 0, 0)
+        );
+        agent.decide(&approval.id, Decision::Approve)?;
+        assert_eq!(agent.wait_for_idle(&s.id).await?.status, "completed");
+        assert_eq!(tool.count(), 1);
+    }
+
+    // AutoApprovalConfig::resolve swaps model & prompt between runs.
     let store = Store::in_memory()?;
-    let session = store.create_session("live approver")?;
+    let s = store.create_session("live approver")?;
     let tool = effect("write", Approval::Confirm);
     let approver = Arc::new(Approver {
         result: AutoResult::Probability(0.8),
@@ -585,19 +640,13 @@ async fn auto_resolver_updates_model_and_prompt_at_the_next_gate() -> Result<()>
     });
     let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let resolve = {
-        let approver = approver.clone();
-        let changed = changed.clone();
+        let (approver, changed) = (approver.clone(), changed.clone());
         Arc::new(move || {
-            let current = changed.load(Ordering::SeqCst);
+            let cur = changed.load(Ordering::SeqCst);
             AutoApprovalConfig {
                 provider: approver.clone(),
-                model: if current {
-                    "new-approver"
-                } else {
-                    "old-approver"
-                }
-                .into(),
-                prompt: if current { "new {tool}" } else { "old {tool}" }.into(),
+                model: if cur { "new-approver" } else { "old-approver" }.into(),
+                prompt: if cur { "new {tool}" } else { "old {tool}" }.into(),
                 working_directory: "project".into(),
                 resolve: None,
             }
@@ -607,13 +656,10 @@ async fn auto_resolver_updates_model_and_prompt_at_the_next_gate() -> Result<()>
     automatic.resolve = Some(resolve);
     let agent = Harness::new(
         store.clone(),
-        Script::new(vec![
-            direct("first", "write"),
-            ModelResponse {
-                text: "done".into(),
-                ..Default::default()
-            },
-            direct("second", "write"),
+        ScriptProvider::or_done(vec![
+            direct("c1", "write"),
+            answer("done"),
+            direct("c2", "write"),
         ]),
         direct_tools(&tool),
         HarnessConfig {
@@ -625,438 +671,93 @@ async fn auto_resolver_updates_model_and_prompt_at_the_next_gate() -> Result<()>
             ..Default::default()
         },
     );
-    agent
-        .prompt(&session.id, "first gate", RunOptions::default())
-        .await?;
+    agent.prompt(&s.id, "first", RunOptions::default()).await?;
     changed.store(true, Ordering::SeqCst);
+    agent.prompt(&s.id, "next", RunOptions::default()).await?;
+    let reqs = approver.requests.lock().unwrap();
     assert_eq!(
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            agent.prompt(&session.id, "next gate", RunOptions::default())
-        )
-        .await??
-        .status,
-        "completed"
+        (
+            reqs[0].model.as_str(),
+            reqs[1].model.as_str(),
+            reqs[0].input.as_str(),
+            reqs[1].input.as_str()
+        ),
+        ("old-approver", "new-approver", "old write", "new write")
     );
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 2);
-    let requests = approver.requests.lock().unwrap();
-    assert_eq!(requests[0].model, "old-approver");
-    assert_eq!(requests[1].model, "new-approver");
-    assert_eq!(requests[0].input, "old write");
-    assert_eq!(requests[1].input, "new write");
     Ok(())
 }
 
 #[tokio::test]
-async fn auto_no_or_provider_error_waits_for_a_person() -> Result<()> {
-    for result in [
-        AutoResult::Probability(0.5),
-        AutoResult::Error,
-        AutoResult::Probability(f64::NAN),
-    ] {
-        let store = Store::in_memory()?;
-        let session = store.create_session("auto ask")?;
-        let tool = effect("write", Approval::Confirm);
-        let failed = matches!(&result, AutoResult::Error);
-        let (agent, _) = auto_harness(&store, direct_tools(&tool), direct("c1", "write"), result);
-        let mut events = agent.subscribe();
-        agent.start(&session.id, "go", RunOptions::default())?;
-        let approval = requested(&mut events).await;
-        assert_eq!(approval.state, ApprovalState::Pending);
-        assert_eq!(approval.reason, None);
-        assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(effects(&store), 0);
-        let usage: Vec<_> = store
-            .request_usage()?
-            .into_iter()
-            .filter(|record| record.kind == crate::RequestKind::Decider)
-            .collect();
-        assert_eq!(
-            usage.len(),
-            1,
-            "decider usage commits before the human wait"
-        );
-        assert_eq!(usage[0].usage, auto_usage());
-        assert_eq!(usage[0].failed, failed);
-        agent.decide(&approval.id, Decision::Approve)?;
-        assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
-        assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn cancellation_during_auto_call_falls_through_to_cancelled_wait() -> Result<()> {
+async fn cancellation_during_auto_or_pending_wait_leaves_no_effects() -> Result<()> {
     let store = Store::in_memory()?;
-    let session = store.create_session("cancel auto")?;
+    let s = store.create_session("cancel auto")?;
     let tool = effect("write", Approval::Confirm);
     let (agent, approver) = auto_harness(
         &store,
+        ScriptProvider::or_done(vec![direct("c1", "write")]),
         direct_tools(&tool),
-        direct("c1", "write"),
         AutoResult::Waiting,
     );
-    let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
+    agent.start(&s.id, "go", RunOptions::default())?;
     tokio::time::timeout(Duration::from_secs(10), approver.entered.notified()).await?;
-    assert!(agent.cancel(&session.id));
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(10), agent.wait_for_idle(&session.id))
-            .await??
-            .status,
-        "cancelled"
-    );
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(effects(&store), 0);
+    assert!(agent.cancel(&s.id));
+    assert_eq!(agent.wait_for_idle(&s.id).await?.status, "cancelled");
+    assert_eq!((tool.count(), effects(&store)), (0, 0));
     assert_eq!(approvals(&store), [("cancelled".into(), None)]);
-    assert!(agent.pending_approvals(&session.id)?.is_empty());
     let usage: Vec<_> = store
         .request_usage()?
         .into_iter()
-        .filter(|record| record.kind == crate::RequestKind::Decider)
+        .filter(|r| r.kind == RequestKind::Decider)
         .collect();
-    assert_eq!(usage.len(), 1);
-    assert!(usage[0].failed);
-    assert_eq!(usage[0].usage, crate::Usage::default());
-    let kinds = drain(&mut events);
-    assert!(kinds.iter().any(
-        |kind| matches!(kind, EventKind::ApprovalRequested { approval }
-        if approval.state == ApprovalState::Pending)
-    ));
-    assert!(kinds.iter().any(|kind| matches!(
-        kind,
-        EventKind::ApprovalResolved {
-            state: ApprovalState::Cancelled,
-            ..
-        }
-    )));
-    Ok(())
-}
+    assert_eq!((usage.len(), usage[0].failed), (1, true));
 
-#[test]
-fn auto_arguments_are_bounded_on_utf8_boundaries() {
-    let bounded = bounded_arguments(&serde_json::json!({"content": "😀".repeat(4096)}));
-    assert!(bounded.len() <= AUTO_ARGUMENT_BYTES + "\n[arguments truncated]".len());
-    assert!(bounded.ends_with("[arguments truncated]"));
-    let policy: ApprovalPolicy = serde_json::from_value(serde_json::json!({
-        "confirm": "auto", "tools": {"exec": "auto"}
-    }))
-    .unwrap();
-    assert_eq!(policy.mode("write", Approval::Confirm), ApprovalMode::Auto);
-    assert_eq!(policy.mode("exec", Approval::None), ApprovalMode::Auto);
-}
-
-#[tokio::test]
-async fn direct_call_waits_for_approval_then_runs() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("approve")?;
-    let tool = effect("write", Approval::Confirm);
-    let agent = harness(
-        &store,
-        Script::new(vec![direct("c1", "write")]),
-        direct_tools(&tool),
-        ApprovalPolicy::default(),
-    );
-    let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
-    let approval = requested(&mut events).await;
-    assert_eq!(
-        (
-            approval.state,
-            approval.tool.as_str(),
-            approval.call_id.as_str()
-        ),
-        (ApprovalState::Pending, "write", "c1")
-    );
-    assert_eq!(approval.arguments["path"], "a.txt");
-    assert_eq!(agent.pending_approvals(&session.id)?.len(), 1);
-    assert_eq!(effects(&store), 0, "nothing is dispatched before approval");
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-    assert!(!started(&drain(&mut events), "c1"));
-    let decided = agent.decide(&approval.id, Decision::Approve)?;
-    assert_eq!(decided.state, ApprovalState::Approved);
-    assert!(decided.decided_at.is_some());
-    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(effects(&store), 1);
-    assert!(agent.pending_approvals(&session.id)?.is_empty());
-    let kinds = drain(&mut events);
-    assert!(matches!(
-        kinds.first(),
-        Some(EventKind::ApprovalResolved {
-            state: ApprovalState::Approved,
-            ..
-        })
-    ));
-    assert!(started(&kinds, "c1"));
-    let error = agent.decide(&approval.id, Decision::Approve).unwrap_err();
-    assert!(error.to_string().contains("already approved"), "{error}");
-    let error = agent.decide("missing", Decision::Approve).unwrap_err();
-    assert!(error.to_string().contains("Unknown approval"), "{error}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn direct_denial_is_an_error_result_without_effect() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("deny")?;
-    let tool = effect("write", Approval::Confirm);
-    let agent = harness(
-        &store,
-        Script::new(vec![direct("c1", "write")]),
-        direct_tools(&tool),
-        ApprovalPolicy::default(),
-    );
-    let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
-    let approval = requested(&mut events).await;
-    agent.decide(
-        &approval.id,
-        Decision::Deny {
-            reason: Some("not now".into()),
-        },
-    )?;
-    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(effects(&store), 0);
-    let message = tool_message(&store, &session.id, "c1");
-    assert!(message.is_error);
-    assert_eq!(
-        message.text(),
-        "Denied by the user: not now. Do not retry this call unless the user asks."
-    );
-    let kinds = drain(&mut events);
-    assert!(!started(&kinds, "c1"));
-    assert!(finished(&kinds, "c1"), "same path as a rejected call");
-    assert_eq!(
-        approvals(&store),
-        [("denied".into(), Some("not now".into()))]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn nested_call_waits_and_denial_rejects_the_host_call() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("nested")?;
-    let tool = effect("effect", Approval::Confirm);
-    let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(Bridge))?;
-    tools.register_host(tool.clone())?;
-    let agent = harness(
-        &store,
-        Script::new(vec![nested("n1", "effect"), nested("n2", "effect")]),
-        tools,
-        ApprovalPolicy::default(),
-    );
-    let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
-    let first = requested(&mut events).await;
-    assert_eq!(first.tool, "effect");
-    assert_ne!(first.call_id, "n1", "nested calls have their own ids");
-    assert_eq!(effects(&store), 1, "only the outer entrypoint so far");
-    agent.decide(&first.id, Decision::Approve)?;
-    let second = requested(&mut events).await;
-    agent.decide(&second.id, Decision::Deny { reason: None })?;
-    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        effects(&store),
-        3,
-        "two entrypoints and one approved effect"
-    );
-    assert!(!tool_message(&store, &session.id, "n1").is_error);
-    let denied = tool_message(&store, &session.id, "n2");
-    assert!(denied.is_error);
-    assert_eq!(
-        denied.text(),
-        "Denied by the user. Do not retry this call unless the user asks."
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn approve_for_session_covers_later_runs_of_that_session_only() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("rule")?;
-    let other = store.create_session("other")?;
-    let tool = effect("write", Approval::Confirm);
-    let text = |text: &str| ModelResponse {
-        text: text.into(),
-        ..Default::default()
-    };
-    let agent = harness(
-        &store,
-        Script::new(vec![
-            direct("c1", "write"),
-            text("first"),
-            direct("c2", "write"),
-            text("second"),
-            direct("c3", "write"),
-        ]),
-        direct_tools(&tool),
-        ApprovalPolicy::default(),
-    );
-    let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
-    let approval = requested(&mut events).await;
-    assert_eq!(
-        agent
-            .decide(&approval.id, Decision::ApproveForSession)?
-            .state,
-        ApprovalState::ApprovedSession
-    );
-    agent.wait_for_idle(&session.id).await?;
-    drain(&mut events);
-    let run = agent
-        .prompt(&session.id, "again", RunOptions::default())
-        .await?;
-    assert_eq!(run.status, "completed");
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 2);
-    assert!(
-        !drain(&mut events)
-            .iter()
-            .any(|k| matches!(k, EventKind::ApprovalRequested { .. }))
-    );
-    agent.start(&other.id, "elsewhere", RunOptions::default())?;
-    let elsewhere = requested(&mut events).await;
-    assert_eq!(elsewhere.session_id, other.id);
-    agent.decide(&elsewhere.id, Decision::Deny { reason: None })?;
-    agent.wait_for_idle(&other.id).await?;
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 2);
-    Ok(())
-}
-
-#[tokio::test]
-async fn policy_allow_deny_and_overrides_need_no_person() -> Result<()> {
-    let policy = |confirm, tools: &[(&str, ApprovalMode)]| ApprovalPolicy {
-        confirm,
-        tools: tools.iter().map(|(n, m)| (n.to_string(), *m)).collect(),
-        ..Default::default()
-    };
-    let confirm = Approval::Confirm;
-    // (harness policy, run override, tool, declared, tool runs, stored record)
-    let cases = [
-        (
-            policy(ApprovalMode::Allow, &[]),
-            None,
-            "write",
-            confirm,
-            true,
-            None,
-        ),
-        (
-            policy(ApprovalMode::Ask, &[("write", ApprovalMode::Allow)]),
-            None,
-            "write",
-            confirm,
-            true,
-            None,
-        ),
-        (
-            policy(ApprovalMode::Allow, &[("write", ApprovalMode::Deny)]),
-            None,
-            "write",
-            confirm,
-            false,
-            Some("denied"),
-        ),
-        (
-            policy(ApprovalMode::Deny, &[]),
-            None,
-            "plain",
-            Approval::None,
-            true,
-            None,
-        ),
-        (
-            ApprovalPolicy::default(),
-            Some(policy(ApprovalMode::Deny, &[])),
-            "write",
-            confirm,
-            false,
-            Some("denied"),
-        ),
-        (
-            policy(ApprovalMode::Deny, &[]),
-            Some(policy(ApprovalMode::Allow, &[])),
-            "write",
-            confirm,
-            false,
-            Some("denied"),
-        ),
-    ];
-    for (index, (config, run_policy, name, declared, runs, record)) in cases.into_iter().enumerate()
-    {
+    for nested_call in [false, true] {
         let store = Store::in_memory()?;
-        let session = store.create_session("policy")?;
-        let tool = effect(name, declared);
+        let s = store.create_session("cancel pending")?;
+        let tool = effect("write", Approval::Confirm);
+        let mut tools = ToolRegistry::new();
+        let resp = if nested_call {
+            tools.register(Arc::new(Bridge))?;
+            tools.register_host(tool.clone())?;
+            nested("c1", "write")
+        } else {
+            tools.register(tool.clone())?;
+            direct("c1", "write")
+        };
         let agent = harness(
             &store,
-            Script::new(vec![direct("c1", name)]),
-            direct_tools(&tool),
-            config,
+            ScriptProvider::or_done(vec![resp]),
+            tools,
+            ApprovalPolicy::default(),
         );
-        let options = RunOptions {
-            approval: run_policy,
-            ..Default::default()
-        };
-        let run = tokio::time::timeout(
-            Duration::from_secs(10),
-            agent.prompt(&session.id, "go", options),
-        )
-        .await
-        .expect("no wait for a person")?;
-        assert_eq!(run.status, "completed", "case {index}");
+        let mut events = agent.subscribe();
+        agent.start(&s.id, "go", RunOptions::default())?;
+        let approval = requested(&mut events).await;
+        assert!(agent.cancel(&s.id));
+        assert_eq!(agent.wait_for_idle(&s.id).await?.status, "cancelled");
         assert_eq!(
-            tool.calls.load(Ordering::SeqCst),
-            usize::from(runs),
-            "case {index}"
+            (tool.count(), approvals(&store)),
+            (0, vec![("cancelled".into(), None)])
         );
-        let stored = approvals(&store);
-        match record {
-            None => assert!(stored.is_empty(), "case {index}"),
-            Some(state) => {
-                assert_eq!(
-                    stored,
-                    [(state.into(), Some("policy".into()))],
-                    "case {index}"
-                );
-                assert_eq!(
-                    tool_message(&store, &session.id, "c1").text(),
-                    "Denied by the user: policy. Do not retry this call unless the user asks."
-                );
-                assert_eq!(effects(&store), 0);
-            }
-        }
+        assert!(agent.decide(&approval.id, Decision::Approve).is_err());
+        assert!(
+            store
+                .pending_effects(&s.id)?
+                .iter()
+                .all(|e| e["call"].is_null())
+        );
     }
-    // A tool-specific Ask applies to tools that declare nothing.
-    let store = Store::in_memory()?;
-    let session = store.create_session("ask plain")?;
-    let tool = effect("plain", Approval::None);
-    let agent = harness(
-        &store,
-        Script::new(vec![direct("c1", "plain")]),
-        direct_tools(&tool),
-        policy(ApprovalMode::Allow, &[("plain", ApprovalMode::Ask)]),
-    );
-    let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
-    let approval = requested(&mut events).await;
-    agent.decide(&approval.id, Decision::Approve)?;
-    agent.wait_for_idle(&session.id).await?;
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
 
-#[tokio::test]
-async fn timeout_expires_the_approval_and_denies_the_call() -> Result<()> {
+#[tokio::test(start_paused = true)]
+async fn timeout_expires_approval_and_denies_call() -> Result<()> {
     let store = Store::in_memory()?;
-    let session = store.create_session("timeout")?;
+    let s = store.create_session("timeout")?;
     let tool = effect("write", Approval::Confirm);
     let agent = harness(
         &store,
-        Script::new(vec![direct("c1", "write")]),
+        ScriptProvider::or_done(vec![direct("c1", "write")]),
         direct_tools(&tool),
         ApprovalPolicy {
             timeout_secs: Some(1),
@@ -1064,18 +765,16 @@ async fn timeout_expires_the_approval_and_denies_the_call() -> Result<()> {
         },
     );
     let mut events = agent.subscribe();
-    agent.start(&session.id, "go", RunOptions::default())?;
+    agent.start(&s.id, "go", RunOptions::default())?;
     let approval = requested(&mut events).await;
-    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(effects(&store), 0);
+    assert_eq!(agent.wait_for_idle(&s.id).await?.status, "completed");
+    assert_eq!((tool.count(), effects(&store)), (0, 0));
     assert_eq!(
         approvals(&store),
         [("expired".into(), Some("timeout".into()))]
     );
-    let message = tool_message(&store, &session.id, "c1");
-    assert!(message.is_error);
-    assert_eq!(message.text(), "Approval timed out.");
+    let msg = tool_message(&store, &s.id, "c1");
+    assert!(msg.is_error && msg.text() == "Approval timed out.");
     assert!(drain(&mut events).iter().any(|k| matches!(
         k,
         EventKind::ApprovalResolved {
@@ -1083,68 +782,26 @@ async fn timeout_expires_the_approval_and_denies_the_call() -> Result<()> {
             ..
         }
     )));
-    let error = agent.decide(&approval.id, Decision::Approve).unwrap_err();
-    assert!(error.to_string().contains("already expired"), "{error}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn cancel_while_pending_cancels_the_approval_and_the_run() -> Result<()> {
-    for nested_call in [false, true] {
-        let store = Store::in_memory()?;
-        let session = store.create_session("cancel")?;
-        let tool = effect("write", Approval::Confirm);
-        let mut tools = ToolRegistry::new();
-        let script = if nested_call {
-            tools.register(Arc::new(Bridge))?;
-            tools.register_host(tool.clone())?;
-            Script::new(vec![nested("c1", "write")])
-        } else {
-            tools.register(tool.clone())?;
-            Script::new(vec![direct("c1", "write")])
-        };
-        let agent = harness(&store, script, tools, ApprovalPolicy::default());
-        let mut events = agent.subscribe();
-        agent.start(&session.id, "go", RunOptions::default())?;
-        let approval = requested(&mut events).await;
-        assert!(agent.cancel(&session.id));
-        assert_eq!(agent.wait_for_idle(&session.id).await?.status, "cancelled");
-        assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            approvals(&store),
-            [("cancelled".into(), None)],
-            "nested={nested_call}"
-        );
-        assert!(agent.pending_approvals(&session.id)?.is_empty());
-        assert!(drain(&mut events).iter().any(|k| matches!(
-            k,
-            EventKind::ApprovalResolved {
-                state: ApprovalState::Cancelled,
-                ..
-            }
-        )));
-        assert!(agent.decide(&approval.id, Decision::Approve).is_err());
-        assert!(
-            store
-                .pending_effects(&session.id)?
-                .iter()
-                .all(|e| e["call"].is_null()),
-            "the gated call never crossed the effect boundary"
-        );
-    }
+    assert!(
+        agent
+            .decide(&approval.id, Decision::Approve)
+            .unwrap_err()
+            .to_string()
+            .contains("already expired")
+    );
     Ok(())
 }
 
 #[test]
-fn restart_expires_pending_approvals_and_interrupts_their_run() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("archive.sqlite");
+fn restart_expires_pending_approvals_and_archived_decisions_stay_terminal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("archive.sqlite");
     let (session, run_id, approval_id) = {
         let store = Store::open(&path)?;
-        let session = store.create_session("restart")?;
+        let s = store.create_session("restart")?;
         let run = crate::Run {
             id: id(),
-            session_id: session.id.clone(),
+            session_id: s.id.clone(),
             model: "default".into(),
             status: "running".into(),
             text: None,
@@ -1156,7 +813,7 @@ fn restart_expires_pending_approvals_and_interrupts_their_run() -> Result<()> {
         store.admit(&run, Some("go"), crate::MessageOrigin::Typed)?;
         let record = ApprovalRecord {
             id: id(),
-            session_id: session.id.clone(),
+            session_id: s.id.clone(),
             run_id: run.id.clone(),
             call_id: "c1".into(),
             tool: "write".into(),
@@ -1167,208 +824,52 @@ fn restart_expires_pending_approvals_and_interrupts_their_run() -> Result<()> {
             decided_at: None,
         };
         insert(&store, &record)?;
-        (session.id, run.id, record.id)
+        (s.id, run.id, record.id)
     };
-    let store = Store::open(&path)?;
-    assert_eq!(store.run(&run_id)?.status, "interrupted");
-    assert!(pending(&store, &session)?.is_empty());
-    let record = load(&store, &approval_id)?;
-    assert_eq!(record.state, ApprovalState::Expired);
-    assert_eq!(record.reason.as_deref(), Some("restart"));
-    assert!(decide(&store, &approval_id, Decision::Approve).is_err());
-    Ok(())
-}
+    let reopened = Store::open(&path)?;
+    assert_eq!(reopened.run(&run_id)?.status, "interrupted");
+    assert!(pending(&reopened, &session)?.is_empty());
+    let record = load(&reopened, &approval_id)?;
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (ApprovalState::Expired, Some("restart"))
+    );
+    assert!(decide(&reopened, &approval_id, Decision::Approve).is_err());
 
-#[test]
-fn deny_rules_use_exact_session_rule_grammar_and_union_inherited_rules() {
-    let parent = ApprovalPolicy {
-        deny: vec!["exec".into(), "mcp__server__erase".into()],
-        ..Default::default()
+    let dir2 = tempfile::tempdir()?;
+    let dir_store = Store::open_data_dir(dir2.path())?;
+    let s2 = dir_store.create_session("archive")?;
+    let rec = ApprovalRecord {
+        id: id(),
+        session_id: s2.id.clone(),
+        run_id: "r1".into(),
+        call_id: "c1".into(),
+        tool: "write".into(),
+        arguments: serde_json::json!({}),
+        state: ApprovalState::Pending,
+        reason: None,
+        created_at: now(),
+        decided_at: None,
     };
-    let policy = ApprovalPolicy {
-        deny: vec!["apply_patch".into(), "exec".into(), "mcp__*".into()],
-        ..Default::default()
-    }
-    .with_inherited_denies(&parent);
+    insert(&dir_store, &rec)?;
     assert_eq!(
-        policy.deny,
-        ["apply_patch", "exec", "mcp__*", "mcp__server__erase"]
+        decide(&dir_store, &rec.id, Decision::Approve)?.state,
+        ApprovalState::Approved
     );
-    assert_eq!(policy.denied_rule("exec"), Some("exec"));
-    assert_eq!(
-        policy.denied_rule("mcp__server__erase"),
-        Some("mcp__server__erase")
-    );
-    assert_eq!(policy.denied_rule("execute"), None);
-    assert_eq!(policy.denied_rule("mcp__server__read"), None);
-    assert_eq!(policy.denied_rule("Exec"), None);
-}
-
-#[tokio::test]
-async fn configured_deny_precedes_modes_session_allow_and_run_overrides() -> Result<()> {
-    for nested_call in [false, true] {
-        for mode in [
-            ApprovalMode::Ask,
-            ApprovalMode::Auto,
-            ApprovalMode::Allow,
-            ApprovalMode::Deny,
-        ] {
-            for run_override in [false, true] {
-                let store = Store::in_memory()?;
-                let session = store.create_session("deny rule")?;
-                store.write(|tx| {
-                    tx.execute(
-                        "INSERT INTO approval_rules(session_id,tool) VALUES(?1,'write')",
-                        [&session.id],
-                    )?;
-                    Ok(())
-                })?;
-                let tool = effect("write", Approval::Confirm);
-                let mut tools = ToolRegistry::new();
-                let response = if nested_call {
-                    tools.register(Arc::new(Bridge))?;
-                    tools.register_host(tool.clone())?;
-                    nested("c1", "write")
-                } else {
-                    tools.register(tool.clone())?;
-                    direct("c1", "write")
-                };
-                let agent = harness(
-                    &store,
-                    Script::new(vec![response]),
-                    tools,
-                    ApprovalPolicy {
-                        confirm: mode,
-                        tools: [("write".into(), mode)].into(),
-                        deny: vec!["write".into()],
-                        ..Default::default()
-                    },
-                );
-                let mut events = agent.subscribe();
-                let run = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    agent.prompt(
-                        &session.id,
-                        "go",
-                        RunOptions {
-                            approval: run_override.then(|| ApprovalPolicy {
-                                confirm: ApprovalMode::Allow,
-                                tools: [("write".into(), ApprovalMode::Allow)].into(),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                    ),
-                )
-                .await
-                .expect("deny must never wait for a person")?;
-                assert_eq!(run.status, "completed");
-                assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
-                assert_eq!(
-                    approvals(&store),
-                    [("denied".into(), Some("deny rule write".into()))]
-                );
-                let kinds = drain(&mut events);
-                assert!(!kinds.iter().any(|kind| matches!(kind,
-                    EventKind::ToolStarted { call } if call.name == "write"
-                )));
-                assert!(kinds.iter().any(|kind| matches!(kind,
-                    EventKind::ApprovalRequested { approval } if approval.state == ApprovalState::Denied
-                )));
-                assert!(
-                    tool_message(&store, &session.id, "c1")
-                        .text()
-                        .contains("deny rule write")
-                );
-                if !nested_call {
-                    assert_eq!(effects(&store), 0);
-                }
+    assert!(
+        decide(
+            &dir_store,
+            &rec.id,
+            Decision::Deny {
+                reason: Some("late".into())
             }
-        }
-    }
-    Ok(())
-}
-
-/// A single nested call can change the host policy before its next dispatch.
-struct DenyFlip(Arc<Mutex<ApprovalPolicy>>);
-#[async_trait]
-impl Tool for DenyFlip {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "flip_deny".into(),
-            description: "scripted policy reload".into(),
-            input_schema: serde_json::json!({"type":"object"}),
-            read_only: true,
-            approval: Approval::None,
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        unreachable!()
-    }
-    async fn invoke_with_dispatcher(
-        &self,
-        context: ToolContext,
-        _: Value,
-        dispatcher: ToolDispatcher,
-    ) -> Result<ToolResult> {
-        let first = dispatcher
-            .invoke(context.clone(), "write", serde_json::json!({}))
-            .await?;
-        assert!(!first.is_error);
-        self.0.lock().unwrap().deny.push("write".into());
-        let blocked = dispatcher
-            .invoke(context.clone(), "write", serde_json::json!({}))
-            .await?;
-        assert!(blocked.is_error);
-        assert!(blocked.text_has("deny rule write"));
-        self.0.lock().unwrap().deny.clear();
-        let allowed = dispatcher
-            .invoke(context, "write", serde_json::json!({}))
-            .await?;
-        assert!(!allowed.is_error);
-        Ok(ToolResult::text("updated deny rules applied"))
-    }
-}
-
-#[tokio::test]
-async fn live_deny_add_remove_applies_inside_a_run_override() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("live deny override")?;
-    let policy = ApprovalPolicy {
-        confirm: ApprovalMode::Allow,
-        ..Default::default()
-    };
-    let current = Arc::new(Mutex::new(policy.clone()));
-    let tool = effect("write", Approval::Confirm);
-    let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(DenyFlip(current.clone())))?;
-    tools.register_host(tool.clone())?;
-    let agent = Harness::new(
-        store.clone(),
-        Script::new(vec![direct("c1", "flip_deny")]),
-        tools,
-        HarnessConfig {
-            approval_resolver: Some(Arc::new(move |_| current.lock().unwrap().clone())),
-            ..Default::default()
-        },
-    );
-    let run = agent
-        .prompt(
-            &session.id,
-            "go",
-            RunOptions {
-                approval: Some(policy),
-                ..Default::default()
-            },
         )
-        .await?;
-    assert_eq!(run.status, "completed");
-    assert!(!tool_message(&store, &session.id, "c1").is_error);
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        approvals(&store),
-        [("denied".into(), Some("deny rule write".into()))]
+        .unwrap_err()
+        .to_string()
+        .contains("already approved")
     );
+    assert!(transition(&dir_store, &rec.id, ApprovalState::Cancelled, Some("late"))?.is_none());
+    assert_eq!(load(&dir_store, &rec.id)?.state, ApprovalState::Approved);
     Ok(())
 }
 

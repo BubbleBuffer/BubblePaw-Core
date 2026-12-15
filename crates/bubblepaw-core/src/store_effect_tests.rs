@@ -8,7 +8,6 @@ fn call() -> ToolCall {
         arguments: serde_json::json!({}),
     }
 }
-
 fn state(store: &Store, invocation: &str) -> Result<String> {
     store.read(|conn| {
         Ok(conn.query_row(
@@ -19,38 +18,10 @@ fn state(store: &Store, invocation: &str) -> Result<String> {
     })
 }
 
-fn archived_chat(store: &Store) -> Result<(Session, PathBuf, Vec<u8>)> {
-    let session = store.create_session("unrelated archive")?;
-    let path = store.chat_path(&session.id)?.unwrap();
-    assert!(store.archive_chat(&session.id)?);
-    let archive = cold::archive_path(&path);
-    let bytes = std::fs::read(&archive)?;
-    Ok((session, path, bytes))
-}
-
-fn assert_archived(store: &Store, session: &str, path: &Path, bytes: &[u8]) -> Result<()> {
-    assert!(!path.exists(), "effect lookup restored an unrelated chat");
-    assert_eq!(std::fs::read(cold::archive_path(path))?, bytes);
-    assert!(store.active_session_metadata(session)?.is_none());
-    Ok(())
-}
-
 #[test]
-fn missing_effect_lookups_preserve_archived_chats() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::open_data_dir(directory.path())?;
-    let (archived, path, bytes) = archived_chat(&store)?;
-    assert!(store.effect_completed("missing-completion").is_err());
-    assert_archived(&store, &archived.id, &path, &bytes)?;
-    assert!(store.effect_unknown("missing-unknown").is_err());
-    assert_archived(&store, &archived.id, &path, &bytes)?;
-    Ok(())
-}
-
-#[test]
-fn active_child_effect_lookup_preserves_newer_archived_chat() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::open_data_dir(directory.path())?;
+fn effect_lookups_preserve_archived_chats() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_data_dir(dir.path())?;
     let root = store.create_session("active root")?;
     let child = store.create_session_with_parent(
         "active child",
@@ -59,8 +30,11 @@ fn active_child_effect_lookup_preserves_newer_archived_chat() -> Result<()> {
     )?;
     let completed = store.dispatch_nested(&child.id, "run", &call())?;
     let uncertain = store.dispatch_nested(&child.id, "run", &call())?;
-    let (archived, path, bytes) = archived_chat(&store)?;
-    // Force the unrelated archive to precede the owner in the old global scan.
+
+    let archived = store.create_session("unrelated archive")?;
+    let arch_path = store.chat_path(&archived.id)?.unwrap();
+    assert!(store.archive_chat(&archived.id)?);
+    let arch_bytes = std::fs::read(cold::archive_path(&arch_path))?;
     store
         .0
         .layout
@@ -73,12 +47,20 @@ fn active_child_effect_lookup_preserves_newer_archived_chat() -> Result<()> {
             "UPDATE sessions SET last_activity='9999-01-01T00:00:00Z' WHERE id=?1",
             [&archived.id],
         )?;
+
+    assert!(store.effect_completed("missing-completion").is_err());
+    assert!(store.effect_unknown("missing-unknown").is_err());
     store.effect_completed(&completed)?;
-    assert_archived(&store, &archived.id, &path, &bytes)?;
     store.effect_unknown(&uncertain)?;
-    assert_archived(&store, &archived.id, &path, &bytes)?;
+    assert!(!arch_path.exists() && std::fs::read(cold::archive_path(&arch_path))? == arch_bytes);
+    assert!(store.active_session_metadata(&archived.id)?.is_none());
     let owner = store.scoped(&child.id)?.unwrap();
-    assert_eq!(state(&owner, &completed)?, "completed");
-    assert_eq!(state(&owner, &uncertain)?, "unknown");
+    assert_eq!(
+        (
+            state(&owner, &completed)?.as_str(),
+            state(&owner, &uncertain)?.as_str()
+        ),
+        ("completed", "unknown")
+    );
     Ok(())
 }

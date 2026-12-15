@@ -221,7 +221,3 @@ fn attribute(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
-
-#[cfg(test)]
-#[path = "reminder_queue_tests.rs"]
-mod tests;

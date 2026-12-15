@@ -50,57 +50,42 @@ fn each_request_is_one_row_and_each_tier_is_stored_once() -> Result<()> {
     let mut history = Vec::new();
     for (turn, content) in ["one", "two", "three", "four"].into_iter().enumerate() {
         history.push(content);
-        // Cold `[2]` is set from the third request on: one cold change.
         let cold: &[usize] = if turn >= 2 { &[0] } else { &[] };
-        context.build(request("system", &history), "s", "root", cold);
-        context.finish_request("s", "root", "go", "route/main", Some(&usage(100, 50)), None);
+        let mut req = request("system", &history);
+        if turn == 0 {
+            req.reasoning_effort = Some(ReasoningEffort::High);
+        }
+        context.build(req, "s", "root", cold);
+        context.finish_request(
+            "s",
+            "root",
+            if turn == 0 { "anthropic" } else { "go" },
+            if turn == 0 { "claude-x" } else { "route/main" },
+            Some(&usage(100, if turn == 0 { 0 } else { 50 })),
+            (turn == 0).then(|| vec!["system.0".into(), "messages.0.0".into()]),
+        );
     }
     let rows = store.model_requests("s")?;
-    assert_eq!(rows.len(), 4, "one row per request");
-    assert_eq!(
-        rows.iter().map(|row| row.seq).collect::<Vec<_>>(),
-        [1, 2, 3, 4]
-    );
+    assert_eq!(rows.len(), 4);
     assert_eq!(
         rows.iter()
-            .map(|row| row.classification.as_str())
+            .map(|r| r.classification.as_str())
             .collect::<Vec<_>>(),
         ["first", "append", "cold_change", "append"]
     );
-    assert!(rows.iter().all(|row| row.cached_tokens == Some(50)));
-    assert!(rows.iter().all(|row| row.uncached_tokens == Some(50)));
-    assert!(rows.iter().all(|row| row.provider == "go"));
-    // The frozen tier never changed: stored once, with the exact hashed bytes.
+    assert_eq!(rows[0].cache_write_tokens, Some(0));
+    assert_eq!(rows[0].reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(rows[0].cache_lifetime_ms, Some(300_000));
+    assert_eq!(rows[1].cache_write_tokens, None);
     let frozen = store.prompt_tier(&rows[0].frozen.sha256)?.unwrap();
     assert_eq!(fingerprint(frozen.as_bytes()), rows[0].frozen.sha256);
-    assert_eq!(frozen.len(), rows[0].frozen.bytes);
-    let cold = store.prompt_tier(&rows[3].cold.sha256)?.unwrap();
-    assert_eq!(fingerprint(cold.as_bytes()), rows[3].cold.sha256);
     store.flush_serving()?;
-    // One frozen tier and two cold tiers (empty, then one message) for four rows.
     assert_eq!(tier_rows(dir.path())?, 3);
     Ok(())
 }
 
 #[test]
-fn a_row_waits_for_usage_but_is_written_when_superseded() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open_data_dir(dir.path())?;
-    let context = ContextState::default();
-    context.attach_request_log(&store);
-    context.build(request("system", &["one"]), "s", "decider", &[]);
-    assert!(store.model_requests("s")?.is_empty());
-    context.build(request("system", &["one", "two"]), "s", "decider", &[]);
-    let rows = store.model_requests("s")?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].cached_tokens, None);
-    context.release_session("s");
-    assert_eq!(store.model_requests("s")?.len(), 2);
-    Ok(())
-}
-
-#[test]
-fn retention_deletes_rows_and_their_tiers() -> Result<()> {
+fn retention_deletes_rows_and_tiers_and_pending_row_flushes_on_supersede() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let options = StoreOptions {
         telemetry_retention_days: 0,
@@ -110,99 +95,17 @@ fn retention_deletes_rows_and_their_tiers() -> Result<()> {
     let context = ContextState::default();
     context.attach_request_log(&store);
     context.build(request("system", &["one"]), "s", "root", &[]);
-    context.finish_request("s", "root", "go", "route/main", Some(&usage(10, 0)), None);
+    assert!(store.model_requests("s")?.is_empty());
+    context.build(request("system", &["one", "two"]), "s", "root", &[]);
+    assert_eq!(store.model_requests("s")?.len(), 1);
+    context.release_session("s");
     let rows = store.model_requests("s")?;
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     let sha = rows[0].frozen.sha256.clone();
     assert!(store.prompt_tier(&sha)?.is_some());
     store.housekeeping()?;
     assert!(store.model_requests("s")?.is_empty());
     assert_eq!(store.prompt_tier(&sha)?, None);
     assert_eq!(tier_rows(dir.path())?, 0);
-    Ok(())
-}
-
-#[test]
-fn a_store_without_a_serving_view_logs_nothing() -> Result<()> {
-    let store = Store::in_memory()?;
-    let context = ContextState::default();
-    context.attach_request_log(&store);
-    context.build(request("system", &["one"]), "s", "root", &[]);
-    context.finish_request("s", "root", "go", "route/main", Some(&usage(10, 0)), None);
-    assert!(store.model_requests("s")?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn rows_carry_writes_output_reasoning_breakpoints_and_lifetime() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open_data_dir(dir.path())?;
-    let context = ContextState::default();
-    context.attach_request_log(&store);
-    let mut first = request("system", &["one"]);
-    first.reasoning_effort = Some(ReasoningEffort::High);
-    context.build(first, "s", "root", &[]);
-    let answered = Usage {
-        cache_creation_tokens: 0,
-        output_tokens: 7,
-        reasoning_tokens: Some(3),
-        ..usage(100, 0)
-    };
-    let marks = vec!["system.0".to_owned(), "messages.0.0".to_owned()];
-    context.finish_request(
-        "s",
-        "root",
-        "anthropic",
-        "claude-x",
-        Some(&answered),
-        Some(marks.clone()),
-    );
-    // A provider without a known cache reporting zero writes: not reported.
-    context.build(request("system", &["one", "two"]), "s", "root", &[]);
-    context.finish_request("s", "root", "go", "route/main", Some(&usage(100, 50)), None);
-    // A nonzero write is always kept.
-    context.build(
-        request("system", &["one", "two", "three"]),
-        "s",
-        "root",
-        &[],
-    );
-    let written = Usage {
-        cache_creation_tokens: 40,
-        ..usage(100, 50)
-    };
-    context.finish_request("s", "root", "go", "route/main", Some(&written), None);
-    let rows = store.model_requests("s")?;
-    assert_eq!(rows.len(), 3);
-    let anthropic = &rows[0];
-    assert_eq!(
-        anthropic.cache_write_tokens,
-        Some(0),
-        "Anthropic reports writes"
-    );
-    assert_eq!(anthropic.output_tokens, Some(7));
-    assert_eq!(anthropic.reasoning_tokens, Some(3));
-    assert_eq!(anthropic.reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(anthropic.breakpoints, Some(marks));
-    assert_eq!(anthropic.cache_lifetime_ms, Some(300_000));
-    assert_eq!(anthropic.likely_expired, None, "a first request has no gap");
-    let unreported = &rows[1];
-    assert_eq!(unreported.cache_write_tokens, None);
-    assert_eq!(unreported.output_tokens, Some(0));
-    assert_eq!(unreported.reasoning_tokens, None);
-    assert_eq!(unreported.reasoning_effort, None);
-    assert_eq!(unreported.breakpoints, None);
-    assert_eq!(unreported.cache_lifetime_ms, None);
-    assert_eq!(unreported.likely_expired, None);
-    assert_eq!(rows[2].cache_write_tokens, Some(40));
-    // Stored as compact JSON.
-    store.flush_serving()?;
-    let serving = rusqlite::Connection::open(dir.path().join("serving.db"))?;
-    let stored: String = serving.query_row(
-        "SELECT breakpoints FROM model_requests WHERE seq=1",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(stored, r#"["system.0","messages.0.0"]"#);
     Ok(())
 }

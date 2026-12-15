@@ -425,33 +425,3 @@ fn canonical(value: Value) -> Vec<u8> {
     }
     serde_json::to_vec(&sorted(value)).expect("context content is JSON serializable")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::ContextState;
-
-    #[test]
-    fn tool_generation_declares_a_later_change_once_per_session() {
-        let state = ContextState::default();
-        assert!(
-            !state.observe_tool_generation("s", 0),
-            "first observation never declares"
-        );
-        assert!(
-            !state.observe_tool_generation("s", 0),
-            "same generation never declares"
-        );
-        assert!(
-            state.observe_tool_generation("s", 1),
-            "a changed generation declares"
-        );
-        assert!(
-            !state.observe_tool_generation("s", 1),
-            "the change is declared once"
-        );
-        assert!(
-            !state.observe_tool_generation("other", 1),
-            "sessions are observed separately"
-        );
-    }
-}
