@@ -43,9 +43,15 @@ available after the earlier notice is summarized.
 ## Gather
 
 Accumulate new canonical context, not repeatedly billed input or a count of model
-rounds. At a complete exchange boundary near the configurable source target
-(24k default, 32k planning maximum), gather an episode asynchronously for roots,
-children and hidden workers during a continuous assignment.
+rounds. Automatic runs no longer gather episodes eagerly in the background during
+ordinary turns below the pressure threshold; gathering runs on demand when
+automatic preparation hits pressure or during manual `/compact` (or explicit
+worker calls). With the default `source_target_tokens = 0` and
+`source_max_tokens = 0`, compaction scales source episode bounds from the current
+token excess toward `apply_target` and available headroom above `raw_tail_tokens`,
+clamped to `[24k, 96k]` (`source_max_tokens = target + target / 3`), while explicit
+positive bounds remain honored verbatim. Explicit worker precompute/catch-up
+without compaction pressure uses the 24k target / 32k maximum fallback.
 
 Fork the compatible prepared main conversation and append the summary control.
 Preserve the opening system, skills, tools, tool choice, replay-compatible state
@@ -99,8 +105,15 @@ code span. Preserve its
 reported usage, retry/fallback under the configured policy and leave coverage
 unchanged if no valid summary is available. No arbitrary minimum prose length.
 
-The summary prompt is `summary_prompt.txt`, which includes the concise
-episode summary, optional `Standing facts:` / `Open:`, and length limits.
+The summary prompt is `summary_prompt.txt`, rendered with a `summary_target_tokens`
+target (3000 default), ceiling `target + target / 3` (4000 default), required
+`Standing facts:` (carried forward and extended across episodes, exempt from the
+rule to omit unchanged status, until later evidence replaces them), mid-unit
+unwritten work capture (extracted-but-unwritten values, exact position, saved
+disk state), and `Open:` for unresolved work items. ID-based history retrieval is
+promised only when `history_read` and `history_search` exist in the session's live
+toolset; otherwise the prompt treats IDs as provenance labels and instructs the
+model to keep needed values and definitions inline in the summary.
 
 An empty text reply (including reasoning-only output) gets one additional attempt
 with a short host-generated user nudge to write the requested summary now; a second
@@ -136,6 +149,9 @@ Root/child apply caps constrain main dispatches. A summary fork independently
 checks its input plus response reserve against the smaller of the configured
 context window and that candidate model's window. Its appended branch control
 needs additional room; the main apply cap is not a second fork-window setting.
+A fork that exceeds the window or the byte limit is reported as impossible
+(`ProviderError.fork_impossible`): under `summary_input = auto` the worker summarizes
+that episode from episode input, and an explicit `fork` keeps the categorical error.
 For example, a main 18k apply cap and configured 32,768-token model window permit
 a fork above 18k while still requiring main inputs plus reserve to fit 18k.
 

@@ -25,6 +25,8 @@ use tiktoken_rs::CoreBPE;
 mod episode_fork;
 #[path = "summarization_context.rs"]
 mod summarization_context;
+#[path = "summarization_degraded.rs"]
+mod summarization_degraded;
 #[path = "summarization_episode_prefix.rs"]
 mod summarization_episode_prefix;
 #[path = "summarization_facts.rs"]
@@ -70,7 +72,7 @@ impl LcmConfig {
     }
     /// Automatic apply summarizes complete episodes until the request is at or
     /// below this: `apply_target_tokens` when set, else half the threshold.
-    fn apply_target(&self, threshold: usize) -> usize {
+    pub(crate) fn apply_target(&self, threshold: usize) -> usize {
         self.apply_target_tokens
             .unwrap_or(threshold / 2)
             .min(threshold)
@@ -159,6 +161,8 @@ pub struct SummarizingContext {
     automatic: bool,
     surface_refresh: Option<SurfaceRefresh>,
     surface_rebinds: Arc<Mutex<HashSet<String>>>,
+    /// Per session: the user turn in which a summary failed and was skipped.
+    summary_failures: Arc<Mutex<HashMap<String, String>>>,
     live_window: Option<crate::CatalogWindowResolver>,
     context: Option<tokio::sync::watch::Receiver<Arc<crate::ContextLive>>>,
 }
@@ -196,6 +200,7 @@ impl SummarizingContext {
             automatic: true,
             surface_refresh: None,
             surface_rebinds: Arc::default(),
+            summary_failures: Arc::default(),
             live_window: None,
             context: None,
         })

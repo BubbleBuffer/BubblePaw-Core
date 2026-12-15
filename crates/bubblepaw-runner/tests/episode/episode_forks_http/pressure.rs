@@ -368,7 +368,7 @@ async fn configured_output_reservation_bounds_fork_when_no_request_limit_exists(
 }
 
 #[tokio::test]
-async fn actual_window_or_byte_limit_has_categorical_failure_without_episode_substitution()
+async fn window_or_byte_limit_fails_the_fork_as_impossible_so_auto_falls_back_and_fork_keeps_the_error()
 -> Result<()> {
     for (window, physical_window, bytes, reason) in [
         (Some(10), None, 2 * 1024 * 1024, "context_window_limit"),
@@ -396,10 +396,17 @@ async fn actual_window_or_byte_limit_has_categorical_failure_without_episode_sub
                 window,
             });
         }
-        models(f.registry.clone(), Some(trace.clone()))?
+        let error = models(f.registry.clone(), Some(trace.clone()))?
             .summarize_fork(input(), captured)
             .await
             .unwrap_err();
+        // The worker falls back to episode-only input under `auto` only for an
+        // impossible fork; an explicit `fork` keeps this categorical error.
+        assert!(
+            bubblepaw_core::ProviderError::of(&error).is_some_and(|e| e.fork_impossible),
+            "{error:#}"
+        );
+        assert!(error.to_string().contains(reason));
         trace.flush(Duration::from_secs(2))?;
         let events = std::fs::read_to_string(path)?;
         assert!(events.contains("episode_fork_unavailable") && events.contains(reason));

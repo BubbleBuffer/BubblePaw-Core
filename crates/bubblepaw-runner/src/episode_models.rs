@@ -40,6 +40,9 @@ impl Default for EpisodeModelConfig {
     }
 }
 
+/// Tells whether a session's main toolset offers history lookup.
+type HistoryToolsResolver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct HttpEpisodeModels {
     config: EpisodeModelConfig,
     episode_config: crate::episodes::EpisodeConfig,
@@ -48,6 +51,8 @@ pub struct HttpEpisodeModels {
     live: Option<Arc<LiveProviderConfig>>,
     trace: Option<JsonlTrace>,
     context_route: crate::context_routes::ContextRoute,
+    history_tools: bool,
+    history_tools_resolver: Option<HistoryToolsResolver>,
 }
 struct ChatResult {
     text: String,
@@ -83,6 +88,8 @@ impl HttpEpisodeModels {
             live: None,
             context_route,
             trace,
+            history_tools: false,
+            history_tools_resolver: None,
         })
     }
     /// Resolve role models and their transport together for each new request.
@@ -100,6 +107,20 @@ impl HttpEpisodeModels {
         config.validate()?;
         self.episode_config = config;
         Ok(self)
+    }
+    pub fn with_history_tools(mut self, enabled: bool) -> Self {
+        self.history_tools = enabled;
+        self.history_tools_resolver = None;
+        self
+    }
+    pub fn with_history_tools_resolver(mut self, resolver: HistoryToolsResolver) -> Self {
+        self.history_tools_resolver = Some(resolver);
+        self
+    }
+    pub(crate) fn history_tools_for(&self, session_id: &str) -> bool {
+        self.history_tools_resolver
+            .as_ref()
+            .map_or(self.history_tools, |resolver| resolver(session_id))
     }
     fn current_models(&self) -> (ModelRoles, Arc<ProviderRegistry>) {
         match &self.live {
@@ -128,9 +149,17 @@ impl HttpEpisodeModels {
                 "model":model,"mode":"fork","reason":reason,"outcome":"error"}),
             );
         }
-        anyhow!(
+        let message = format!(
             "Full-prefix episode summary unavailable ({reason}) for {model}; raw source remains uncovered. Configure summary_input=auto or summary_input=episode to use episode-only input"
-        )
+        );
+        // A fork over the window or byte limit can never fit at this cut, so
+        // `auto` falls back to episode-only input; an explicit `fork` keeps the error.
+        let mut source = bubblepaw_core::ProviderError::new(
+            bubblepaw_core::ProviderErrorKind::Fatal,
+            message.clone(),
+        );
+        source.fork_impossible = matches!(reason, "request_byte_limit" | "context_window_limit");
+        anyhow!(message).context(source)
     }
 }
 /// Preserve decision-error consumers and the complete LLM billing record. The
@@ -318,7 +347,8 @@ impl EpisodeModels for HttpEpisodeModels {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
                 "policy":"explicit", "session_id":input.session_id}));
         }
-        let system = fork_requests::summary_instructions(&input);
+        let system =
+            fork_requests::summary_instructions(&input, self.history_tools_for(&input.session_id));
         let turn = input
             .turn_request
             .as_ref()

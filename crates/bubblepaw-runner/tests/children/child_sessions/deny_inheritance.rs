@@ -140,7 +140,8 @@ async fn recursive_deny_rules_union_at_every_generation_with_pinned_override() -
     }
     for d in 1..3 {
         assert_eq!(
-            mgr.wait(&nodes[d - 1], &nodes[d], Some(5000)).await?["status"],
+            mgr.wait(&nodes[d - 1], &nodes[d], Some(crate::eventually::wait_ms()))
+                .await?["status"],
             "completed"
         );
     }
@@ -212,7 +213,8 @@ async fn real_child_honours_host_hardline_floor() -> Result<()> {
     owner.extensions = off.into_extensions();
     let child = mgr.start(&owner, json!({"task": "hardline", "profile": "floor-off"}))?;
     assert_eq!(
-        mgr.wait(&session.id, sid(&child), Some(5000)).await?["status"],
+        mgr.wait(&session.id, sid(&child), Some(crate::eventually::wait_ms()))
+            .await?["status"],
         "completed"
     );
     assert_eq!(exec_calls.load(Ordering::SeqCst), 1);
@@ -285,7 +287,8 @@ async fn worker_spawn_keeps_host_hardline_floor_against_profile_override() -> Re
     owner.extensions = allow().into_extensions();
     let child = mgr.start_worker(&owner, prof, json!({"task": "hardline"}))?;
     assert_eq!(
-        mgr.wait(&session.id, sid(&child), Some(5000)).await?["status"],
+        mgr.wait(&session.id, sid(&child), Some(crate::eventually::wait_ms()))
+            .await?["status"],
         "completed"
     );
     assert_eq!(exec_calls.load(Ordering::SeqCst), 0);

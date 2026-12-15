@@ -1,5 +1,5 @@
 //! Pure episode planning over canonical history. Nothing here writes coverage or prepares context.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bubblepaw_core::{
     Message, MessageOrigin, Role,
     config_schema::{Node, RESTART},
@@ -12,10 +12,17 @@ use crate::summarization::SummarizingContext;
 
 pub const EPISODE_TARGET_TOKENS: usize = 24_000;
 pub const EPISODE_MAX_TOKENS: usize = 32_000;
+pub const EPISODE_AUTO_MAX_TARGET_TOKENS: usize = 96_000;
 
 #[path = "episode_prompts.rs"]
 mod prompts;
-pub use prompts::{EpisodeSummaryInput, SUMMARY_PROMPT};
+#[path = "episode_tokens.rs"]
+mod tokens;
+pub use prompts::{
+    EpisodeSummaryInput, HISTORY_RETRIEVAL_WITH_TOOLS, HISTORY_RETRIEVAL_WITHOUT_TOOLS,
+    SUMMARY_PROMPT, render_summary_prompt, summary_token_limit,
+};
+pub use tokens::{text_tokens, token_encoder, token_excerpt, turn_summary_cap};
 
 pub(crate) const CHAPTER_DESCRIPTION_TOKENS: usize = 300;
 
@@ -41,9 +48,9 @@ impl Default for EpisodeConfig {
     fn default() -> Self {
         Self {
             summary_input: EpisodeSummaryInput::Auto,
-            source_target_tokens: EPISODE_TARGET_TOKENS,
-            source_max_tokens: EPISODE_MAX_TOKENS,
-            summary_target_tokens: 2_000,
+            source_target_tokens: 0,
+            source_max_tokens: 0,
+            summary_target_tokens: 3_000,
             chapter_budget_percent: 10,
             tool_evidence_tokens: 0,
         }
@@ -80,22 +87,61 @@ impl Default for LcmConfig {
 }
 impl EpisodeConfig {
     pub fn validate(&self) -> Result<()> {
-        for (name, value) in [
-            ("source_target_tokens", self.source_target_tokens),
-            ("source_max_tokens", self.source_max_tokens),
-            ("summary_target_tokens", self.summary_target_tokens),
-        ] {
-            ensure!(value > 0, "{name} must be positive");
-        }
+        ensure!(
+            self.summary_target_tokens > 0,
+            "summary_target_tokens must be positive"
+        );
         ensure!(
             self.chapter_budget_percent <= 100,
             "chapter_budget_percent must be at most 100"
         );
-        ensure!(
-            self.source_max_tokens >= self.source_target_tokens,
-            "source_max_tokens must be at least source_target_tokens"
-        );
+        match (self.source_target_tokens, self.source_max_tokens) {
+            (0, 0) => {}
+            (0, _) => bail!("source_max_tokens requires positive source_target_tokens"),
+            (target, max) => ensure!(
+                max >= target,
+                "source_max_tokens must be at least source_target_tokens"
+            ),
+        }
         Ok(())
+    }
+
+    /// Concrete source bounds when planning without compaction window sizing.
+    pub fn resolved_source_bounds(&self) -> (usize, usize) {
+        if self.source_target_tokens == 0 {
+            (EPISODE_TARGET_TOKENS, EPISODE_MAX_TOKENS)
+        } else {
+            (
+                self.source_target_tokens,
+                self.source_max_tokens.max(self.source_target_tokens),
+            )
+        }
+    }
+
+    /// Window-scaled source bounds for on-demand compaction, preserving explicit positive settings.
+    pub fn for_compaction(
+        &self,
+        current_tokens: usize,
+        apply_target: usize,
+        raw_tail_tokens: usize,
+    ) -> Self {
+        if self.source_target_tokens > 0 {
+            let mut resolved = self.clone();
+            resolved.source_max_tokens = resolved
+                .source_max_tokens
+                .max(resolved.source_target_tokens);
+            return resolved;
+        }
+        let drop = current_tokens.saturating_sub(apply_target);
+        let before_tail = current_tokens.saturating_sub(raw_tail_tokens);
+        let target = drop
+            .min(before_tail.saturating_mul(2) / 3)
+            .clamp(EPISODE_TARGET_TOKENS, EPISODE_AUTO_MAX_TARGET_TOKENS);
+        Self {
+            source_target_tokens: target,
+            source_max_tokens: target.saturating_add(target / 3),
+            ..self.clone()
+        }
     }
 }
 
@@ -284,6 +330,7 @@ pub fn plan_episodes_with_config(
                 .context("Episode token count overflow")?,
         );
     }
+    let (source_target_tokens, source_max_tokens) = config.resolved_source_bounds();
     let mut planner = Planner {
         history,
         source: &source,
@@ -293,7 +340,8 @@ pub fn plan_episodes_with_config(
         start: coverage_end,
         round_start: coverage_end,
         episodes: Vec::new(),
-        config,
+        source_target_tokens,
+        source_max_tokens,
     };
     let mut pending = HashSet::new();
     for (index, message) in history.iter().enumerate() {
@@ -305,7 +353,7 @@ pub fn plan_episodes_with_config(
             if planner.round_start < index {
                 planner.add_round(index);
             }
-            if planner.tokens(planner.start, index) >= config.source_target_tokens {
+            if planner.tokens(planner.start, index) >= source_target_tokens {
                 planner.close(index, EpisodeKind::Turns);
             }
         }
@@ -341,7 +389,8 @@ struct Planner<'a> {
     start: usize,
     round_start: usize,
     episodes: Vec<PlannedEpisode>,
-    config: &'a EpisodeConfig,
+    source_target_tokens: usize,
+    source_max_tokens: usize,
 }
 
 impl Planner<'_> {
@@ -371,13 +420,11 @@ impl Planner<'_> {
     fn add_round(&mut self, end: usize) {
         // Only complete rounds arrive here. Prefer the preceding round boundary
         // to exceeding the maximum; an indivisible large round stays intact.
-        if self.tokens(self.start, end) > self.config.source_max_tokens
-            && self.round_start > self.start
-        {
+        if self.tokens(self.start, end) > self.source_max_tokens && self.round_start > self.start {
             self.close(self.round_start, EpisodeKind::OpenTurnPart);
         }
-        if self.tokens(self.start, end) >= self.config.source_target_tokens {
-            let kind = if self.tokens(self.start, end) > self.config.source_max_tokens {
+        if self.tokens(self.start, end) >= self.source_target_tokens {
+            let kind = if self.tokens(self.start, end) > self.source_max_tokens {
                 EpisodeKind::OversizedRound
             } else {
                 EpisodeKind::OpenTurnPart
@@ -423,65 +470,4 @@ pub fn apply_split(item: &PlannedEpisode, split_message_id: &str) -> Result<Epis
         item.message_range.end,
     );
     Ok(EpisodeSplit { before, remaining })
-}
-
-/// Legacy proportional summary target for callers outside the configured worker.
-/// New episode summaries use `EpisodeConfig::summary_target_tokens`.
-/// Returns the nearest multiple of 100 to source tokens / 16.
-/// Ties round up, with a minimum target of 100 for short subject-split episodes.
-pub fn turn_summary_cap(source_tokens: usize) -> usize {
-    let quotient = source_tokens / 1600;
-    let remainder = source_tokens % 1600;
-    // Divide before rounding so even usize::MAX cannot overflow.
-    (quotient + usize::from(remainder >= 800)).max(1) * 100
-}
-
-/// Deterministic projection budget; original messages and provider reasoning are untouched.
-pub fn text_tokens(text: &str) -> usize {
-    token_encoder().encode_ordinary(text).len()
-}
-pub fn token_encoder() -> &'static tiktoken_rs::CoreBPE {
-    tiktoken_rs::bpe_for_tokenizer(tiktoken_rs::tokenizer::Tokenizer::O200kBase)
-        .expect("Bundled O200k tokenizer")
-}
-pub fn token_excerpt(text: &str, budget: usize) -> String {
-    let encoder = token_encoder();
-    let tokens = encoder.encode_ordinary(text);
-    if tokens.len() <= budget {
-        return text.into();
-    }
-    if budget == 0 {
-        return String::new();
-    }
-    let marker = "\n[excerpt clipped; retrieve original by message/call ID]\n";
-    let marker_tokens = text_tokens(marker);
-    let available = budget.saturating_sub(marker_tokens);
-    let mut head = tokens[..if budget <= marker_tokens {
-        budget
-    } else {
-        available.div_ceil(2)
-    }]
-        .to_vec();
-    let head = loop {
-        if let Ok(text) = encoder.decode(&head) {
-            break text;
-        }
-        head.pop();
-    };
-    if budget <= marker_tokens {
-        return head;
-    }
-    let mut tail = tokens[tokens.len() - available / 2..].to_vec();
-    let tail = loop {
-        if let Ok(text) = encoder.decode(&tail) {
-            break text;
-        }
-        tail.remove(0);
-    };
-    let mut projected = format!("{head}{marker}{tail}");
-    // Token joins can change segmentation. Preserve the strict configured content budget.
-    while text_tokens(&projected) > budget {
-        projected.pop();
-    }
-    projected
 }

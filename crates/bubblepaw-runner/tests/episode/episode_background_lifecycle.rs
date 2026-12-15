@@ -202,10 +202,14 @@ async fn long_hidden_child_assignment_gathers_before_apply_with_shared_single_fl
         .await?
         .request;
     assert!(summary.estimated_tokens(&req) < 500_000);
-    wake(&events, &hidden.id)?;
+    let _ = wake(&events, &hidden.id);
+    tokio::task::yield_now().await;
+    assert!(models.inputs.lock().unwrap().is_empty());
+
+    worker.trigger(&hidden.id, 0, 0);
     tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
     for _ in 0..32 {
-        wake(&events, &hidden.id)?;
+        worker.trigger(&hidden.id, 0, 0);
     }
     let w2 = worker.clone();
     let s2 = hidden.id.clone();
@@ -247,8 +251,8 @@ async fn hidden_worker_waits_for_out_of_order_tool_group_completion() -> Result<
     history[2].tool_call_id = Some(second_id);
     store.append_batch(&history)?;
     let models = Arc::new(ScriptedModels::default());
-    let (bg, events, _, _) = start(&store, models.clone())?;
-    wake(&events, &session.id)?;
+    let (bg, _events, _, worker) = start(&store, models.clone())?;
+    worker.precompute(&session.id).await?;
     bg.shutdown(Duration::from_secs(10)).await;
     assert!(
         models.inputs.lock().unwrap().is_empty() && store.context_episodes(&session.id)?.is_empty()
@@ -262,8 +266,8 @@ async fn hidden_worker_waits_for_out_of_order_tool_group_completion() -> Result<
     );
     first.tool_call_id = Some(history[1].tool_calls[0].id.clone());
     store.append_batch(&[first])?;
-    let (bg, events, _, _) = start(&store, models)?;
-    wake(&events, &session.id)?;
+    let (bg, _events, _, worker) = start(&store, models)?;
+    worker.precompute(&session.id).await?;
     bg.shutdown(Duration::from_secs(10)).await;
     let eps = store.context_episodes(&session.id)?;
     assert!(eps.len() == 1 && eps[0].last_message_id == "late-first-result");
@@ -283,8 +287,8 @@ async fn shutdown_drop_and_retention_abort_in_flight_hidden_summary() -> Result<
         store.append_batch(&long_child_history(&session.id))?;
         let models = Arc::new(ScriptedModels::default());
         models.pause_first.store(true, Ordering::SeqCst);
-        let (bg, events, _, worker) = start(&store, models.clone())?;
-        wake(&events, &session.id)?;
+        let (bg, _events, _, worker) = start(&store, models.clone())?;
+        worker.trigger(&session.id, 0, 0);
         tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
         if drop_host {
             drop(bg);
@@ -311,12 +315,13 @@ async fn shutdown_drop_and_retention_abort_in_flight_hidden_summary() -> Result<
     store.append_batch(&long_child_history(&hidden.id))?;
     let models = Arc::new(ScriptedModels::default());
     models.pause_first.store(true, Ordering::SeqCst);
-    let (bg, events, _, _) = start(&store, models.clone())?;
-    wake(&events, &hidden.id)?;
+    let (bg, events, _, worker) = start(&store, models.clone())?;
+    worker.trigger(&hidden.id, 0, 0);
     tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
     store.delete_session(&hidden.id)?;
     wait_until(|| models.active.load(Ordering::SeqCst) == 0).await;
-    wake(&events, &hidden.id)?;
+    let _ = wake(&events, &hidden.id);
+    worker.trigger(&hidden.id, 0, 0);
     bg.shutdown(Duration::from_secs(10)).await;
     assert!(
         store.list_sessions()?.iter().all(|s| s.id != hidden.id)

@@ -54,7 +54,10 @@ impl Host {
         Ok(())
     }
     async fn wait(&self, owner: &str, child: &str) -> Result<()> {
-        let r = self.agents.wait(owner, child, Some(5000)).await?;
+        let r = self
+            .agents
+            .wait(owner, child, Some(crate::eventually::wait_ms()))
+            .await?;
         let msgs = self.store.messages(child)?;
         ensure!(
             r["status"] == "completed" && msgs.iter().all(|m| !m.is_error),

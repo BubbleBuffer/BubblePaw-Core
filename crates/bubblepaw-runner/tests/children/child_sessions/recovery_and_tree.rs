@@ -64,7 +64,8 @@ async fn restart_marks_unknown_reattaches_and_never_replays() -> Result<()> {
     owner.extensions = allow().into_extensions();
     mgr.send(&owner, json!({"sessionId": child_id, "text": "resume"}))?;
     assert_eq!(
-        mgr.wait(&parent_id, &child_id, Some(5000)).await?["text"],
+        mgr.wait(&parent_id, &child_id, Some(crate::eventually::wait_ms()))
+            .await?["text"],
         "answer:resume"
     );
     assert!(
@@ -107,7 +108,9 @@ async fn eviction_preserves_terminal_states_and_subtree_cancel() -> Result<()> {
     };
     let leaf = f.manager.start(&b_owner, json!({"task": "idle leaf"}))?;
     let lid = sid(&leaf).to_owned();
-    f.manager.wait(&bid, &lid, Some(5000)).await?;
+    f.manager
+        .wait(&bid, &lid, Some(crate::eventually::wait_ms()))
+        .await?;
     f.wait(&f.spawn("evicts leaf")?).await?;
     assert!(f.parent.cancel(&owner));
     let profs = vec![f.manager.profile("read-only").unwrap().clone()];
@@ -125,7 +128,8 @@ async fn eviction_preserves_terminal_states_and_subtree_cancel() -> Result<()> {
         json!({"sessionId": lid, "text": "continue cancelled"}),
     )?;
     assert_eq!(
-        rep.wait(&bid, &lid, Some(5000)).await?["status"],
+        rep.wait(&bid, &lid, Some(crate::eventually::wait_ms()))
+            .await?["status"],
         "completed"
     );
     f.manager.shutdown().await?;

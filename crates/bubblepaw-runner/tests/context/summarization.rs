@@ -1,6 +1,8 @@
 use anyhow::{Result, bail};
 #[path = "summarization/chapter_ids.rs"]
 mod chapter_ids;
+#[path = "summarization/compaction_failure.rs"]
+mod compaction_failure;
 #[path = "summarization/compaction_target.rs"]
 mod compaction_target;
 #[allow(unused_imports)]

@@ -119,36 +119,6 @@ impl SummarizingContext {
     }
 
     pub(super) fn release_episode_capture(&self, session: &str) {
-        let live = self
-            .store
-            .active_session_metadata(session)
-            .is_ok_and(|value| value.is_some());
-        let worker = self.worker.lock().unwrap().upgrade();
-        if live
-            && self.automatic()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-            && let Some(worker) = worker
-        {
-            // Hidden children release their provider as soon as their run ends.
-            // Let the same background worker consume that final warm prefix
-            // before discarding it, without holding up the completed main turn.
-            let marker = self.captures.lock().unwrap().get(session).cloned();
-            worker.trigger(session, 0, 0);
-            let context = self.clone();
-            let session = session.to_owned();
-            runtime.spawn(async move {
-                worker.wait_idle(&session).await;
-                let mut captures = context.captures.lock().unwrap();
-                if captures
-                    .get(&session)
-                    .zip(marker.as_ref())
-                    .is_some_and(|(current, old)| Arc::ptr_eq(current, old))
-                {
-                    captures.remove(&session);
-                }
-            });
-            return;
-        }
         self.forget_episode_capture(session);
     }
 

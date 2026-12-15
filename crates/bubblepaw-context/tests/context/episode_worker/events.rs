@@ -1,5 +1,4 @@
 use super::*;
-use bubblepaw_context::episodes::EpisodeConfig;
 use bubblepaw_core::{ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger};
 
 fn assert_safe_fact(event: &ContextEvent, session: &str) {
@@ -69,7 +68,7 @@ async fn ordinary_gathers_commit_source_size_facts_with_no_added_transactions() 
             format!(
                 "episode reached {} source tokens, target {}",
                 episode.source_tokens,
-                EpisodeConfig::default().source_target_tokens
+                bubblepaw_context::episodes::EPISODE_TARGET_TOKENS
             )
         );
     }

@@ -124,6 +124,25 @@ fn lcm_sizes_are_layered_typed_and_visible_without_round_defaults() {
 }
 
 #[test]
+fn lcm_defaults_use_window_scaled_episodes_and_reject_half_zero_bounds() {
+    let root = tempfile::tempdir().unwrap();
+    let base = EffectiveConfig::load(options(root.path())).unwrap();
+    let episodes = &base.settings().unwrap().lcm.episodes;
+    assert_eq!(episodes.source_target_tokens, 0);
+    assert_eq!(episodes.source_max_tokens, 0);
+    assert_eq!(episodes.summary_target_tokens, 3_000);
+
+    for bad in [
+        vec![override_value("context.lcm.source_max_tokens", "32000")],
+        vec![override_value("context.lcm.source_target_tokens", "24000")],
+    ] {
+        let mut opts = options(root.path());
+        opts.cli = bad;
+        assert!(EffectiveConfig::load(opts).is_err());
+    }
+}
+
+#[test]
 fn approval_deny_layers_validation_and_reload_classification() {
     let root = tempfile::tempdir().unwrap();
     let mut opts = options(root.path());

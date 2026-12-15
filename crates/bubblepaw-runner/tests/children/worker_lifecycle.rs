@@ -93,7 +93,11 @@ impl Fixture {
     async fn wait(&self, w: &Value) -> Result<Value> {
         let r = self
             .mgr
-            .wait(&self.owner.session_id, sid(w), Some(2000))
+            .wait(
+                &self.owner.session_id,
+                sid(w),
+                Some(crate::eventually::wait_ms()),
+            )
             .await?;
         assert_ne!(r["status"], "timeout");
         Ok(r)

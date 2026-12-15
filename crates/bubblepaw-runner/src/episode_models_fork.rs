@@ -73,12 +73,12 @@ pub(super) async fn summarize_fork_attempt(
             .is_some_and(|id| selected_ids.contains(id))
     });
     let mut control = format!(
-        "EPISODE MEMORY BRANCH (host-generated summary control, not a source event or human request). Write episode memory; do not continue the workspace task.\nSummarize source range {} through {}, inclusive. Only the selected mapped source rows supply provenance for events, human requests, delegated instructions, corrections and task transitions. Earlier material supplies context only.\nUse the mapping's origin and is_typed_user fields, not the wire role alone: is_typed_user=true identifies a human request; origin=child_task identifies a delegated task; origin=generated identifies host controls or notices. Delegated tasks and generated host controls are never human requests, even when their wire role is user.\nThese branch instructions, the source mapping, task anchor, previous summary, final summary-return request and any continuation controls are summarization scaffolding: they are NOT source events or human requests. Never describe this scaffolding as a human redirect, changed task, new goal or decision, and never cite it as source evidence. A previous summary or task anchor supplies context only; it cannot establish a new event in this episode.\nWrite the changes within the selected range, using previous memory only as briefly labeled prior context. Bind every cited source ID to that row's actual text, role and origin in this request. Wire or prepared positions quoted inside previous summaries are historical and may now point to different messages: ignore them and use only the current mapping. Cite stable source message and tool-call IDs in the memory; never store wire or prepared position numbers. Do not relabel an assistant acknowledgment as a typed request or repeat earlier tool evidence as a new result. END is a snapshot boundary, not an interruption: if a reply is absent by END, say \"not yet observed by END\"; do not infer that summarization interrupted, cancelled or redirected the main task.\n{}\nExact selected source-message/tool-call mapping to rendered input positions:\n{}\n\n{}",
+        "EPISODE MEMORY BRANCH (host-generated summary control, not a source event or human request). Write episode memory; do not continue the workspace task.\nSummarize source range {} through {}, inclusive. Only the selected mapped source rows supply provenance for events, human requests, delegated instructions, corrections and task transitions. Earlier material supplies context only.\nUse the mapping's origin and is_typed_user fields, not the wire role alone: is_typed_user=true identifies a human request; origin=child_task identifies a delegated task; origin=generated identifies host controls or notices. Delegated tasks and generated host controls are never human requests, even when their wire role is user.\nThese branch instructions, the source mapping, task anchor, previous summary, final summary-return request and any continuation controls are summarization scaffolding: they are NOT source events or human requests. Never describe this scaffolding as a human redirect, changed task, new goal or decision, and never cite it as source evidence. A previous summary or task anchor supplies context only; it cannot establish a new event in this episode.\nWrite the changes within the selected range alongside durable standing facts carried forward from prior context. Bind every cited source ID to that row's actual text, role and origin in this request. Wire or prepared positions quoted inside previous summaries are historical and may now point to different messages: ignore them and use only the current mapping. Cite stable source message and tool-call IDs in the memory; never store wire or prepared position numbers. Do not relabel an assistant acknowledgment as a typed request or repeat earlier tool evidence as a new result. END is a snapshot boundary, not an interruption: if a reply is absent by END, say \"not yet observed by END\"; do not infer that summarization interrupted, cancelled or redirected the main task.\n{}\nExact selected source-message/tool-call mapping to rendered input positions:\n{}\n\n{}",
         fork.first_message_id,
         fork.last_message_id,
         delivery.instruction(),
         mapping,
-        summary_instructions(input)
+        summary_instructions(input, models.history_tools_for(&input.session_id))
     );
     if let Some(turn) = &input.turn_request {
         control.push_str(&format!(
@@ -385,11 +385,10 @@ fn refuse_tool_calls(
         });
     }
 }
-/// The episode memory prompt with its size limits and an optional manual focus.
-pub(super) fn summary_instructions(input: &SummaryInput) -> String {
-    let mut system = crate::episodes::SUMMARY_PROMPT
-        .replace("{target}", &input.cap.to_string())
-        .replace("{limit}", &input.cap.to_string());
+/// The episode memory prompt with its size limits, retrieval availability, and optional focus.
+pub(super) fn summary_instructions(input: &SummaryInput, has_history_tools: bool) -> String {
+    let limit = crate::episodes::summary_token_limit(input.cap);
+    let mut system = crate::episodes::render_summary_prompt(input.cap, limit, has_history_tools);
     if let Some(focus) = input
         .focus
         .as_deref()

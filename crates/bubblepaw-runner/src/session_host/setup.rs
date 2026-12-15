@@ -130,9 +130,13 @@ pub(super) fn init_episode_services(
     )?;
     let summary = crate::with_live_config(summary, model_provider.clone());
     let summary = Arc::new(summary.with_surface_refresh(live_config.surface_refresh()));
+    let history_tools_live = live_config.clone();
     let models = Arc::new(
         HttpEpisodeModels::from_live(episode_config, model_provider.clone(), trace)?
-            .with_episode_config(settings.lcm.episodes.clone())?,
+            .with_episode_config(settings.lcm.episodes.clone())?
+            .with_history_tools_resolver(Arc::new(move |_| {
+                crate::toolsets::has_history_tools(&history_tools_live.main_registry())
+            })),
     );
     let worker = EpisodeWorker::new_with_config(
         store.clone(),

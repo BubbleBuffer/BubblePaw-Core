@@ -172,7 +172,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
 }
 
 #[tokio::test]
-async fn pressure_catch_up_and_idle_child_release_preserve_captures() -> Result<()> {
+async fn pressure_catch_up_preserves_captures_and_release_discards_them() -> Result<()> {
     let mut f = Fixture::new()?;
     let mut config = SummaryConfig {
         threshold_cap: 16_000,
@@ -226,6 +226,7 @@ async fn pressure_catch_up_and_idle_child_release_preserve_captures() -> Result<
     let mut f2 = Fixture::new()?;
     let mut cfg2 = SummaryConfig::default();
     cfg2.lcm.episodes.source_target_tokens = 1;
+    cfg2.lcm.episodes.source_max_tokens = 32_000;
     f2.context = Arc::new(SummarizingContext::new(
         f2.store.clone(),
         f2.provider.clone(),
@@ -247,35 +248,15 @@ async fn pressure_catch_up_and_idle_child_release_preserve_captures() -> Result<
         cfg2.lcm.episodes,
     )?;
     f2.context.set_episode_worker(&w2);
+    // Releasing a session discards its capture; nothing summarizes in the background.
     f2.context.release_session(&f2.session);
     w2.wait_idle(&f2.session).await;
-    assert_eq!(m2.forks.lock().unwrap().len(), 1);
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while f2
-            .context
-            .episode_fork(&f2.session, &s2[0].id, &s2[1].id)
-            .unwrap()
-            .is_some()
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
-    f2.capture(&req2);
-    f2.context.release_session(&f2.session);
-    f2.capture(&req2);
-    w2.wait_idle(&f2.session).await;
-    tokio::task::yield_now().await;
-    assert!(
-        f2.context
-            .episode_fork(&f2.session, &s2[0].id, &s2[1].id)?
-            .is_some()
-    );
-    w2.shutdown_wait().await;
+    assert!(m2.forks.lock().unwrap().is_empty());
     assert!(
         f2.context
             .episode_fork(&f2.session, &s2[0].id, &s2[1].id)?
             .is_none()
     );
+    w2.shutdown_wait().await;
     Ok(())
 }

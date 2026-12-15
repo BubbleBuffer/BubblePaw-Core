@@ -234,6 +234,7 @@ impl SummarizingContext {
         }
         self.capture_episode_request(session, &request, self.provider.clone(), false);
         drop(history);
+        let served = (!manual).then(|| request.clone());
         let mut snapshot = HistorySnapshot::index(&self.store, session)?;
         let saved_frontier = self
             .store
@@ -291,10 +292,15 @@ impl SummarizingContext {
             let worker = worker
                 .as_ref()
                 .context("Manual compaction requires a summary worker")?;
+            let episode_config = config.lcm.episodes.for_compaction(
+                input_before,
+                config.lcm.apply_target(config.threshold()),
+                config.lcm.raw_tail_tokens,
+            );
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => anyhow::bail!("Context summarization cancelled"),
-                result = tokio::time::timeout(config.timeout, worker.compact_until(session, tail_start, focus)) => {
+                result = tokio::time::timeout(config.timeout, worker.compact_until_with_config(session, tail_start, focus, Some(episode_config))) => {
                     result.context("Manual compaction timed out")??;
                 }
             }
@@ -333,8 +339,25 @@ impl SummarizingContext {
             view.frontier
                 .is_some_and(|frontier| saved_frontier.is_none_or(|old| frontier > old))
         };
-        if !manual && let Some(worker) = &worker {
-            (selected, request) = self
+        let extra = pressure.map_or(0, |(tokens, _)| tokens);
+        let mut degraded: Option<String> = None;
+        if !manual
+            && let Some(worker) = &worker
+            && let Some(served) = served
+        {
+            if self.summary_failed_this_turn(session, &served)
+                && self.fits_actual_window(&served, &config, extra)?
+            {
+                // A summary already failed in this user turn: do not retry it
+                // before every model request while the request still fits.
+                return Ok(PreparedContext {
+                    request: served,
+                    notice: None,
+                    usage: None,
+                });
+            }
+            self.forget_summary_failure(session);
+            let gathered = self
                 .gather_to_target(
                     summarization_gather::GatherInput {
                         session,
@@ -347,13 +370,38 @@ impl SummarizingContext {
                         cancellation: &cancellation,
                         saved_frontier,
                     },
-                    selected,
-                    request,
+                    selected.clone(),
+                    request.clone(),
                 )
-                .await?;
+                .await;
+            match gathered {
+                Ok(done) => (selected, request) = done,
+                Err(error) if cancellation.is_cancelled() => return Err(error),
+                Err(error) => {
+                    let input = summarization_degraded::FallbackInput {
+                        session,
+                        snapshot: &snapshot,
+                        legacy: &legacy,
+                        legacy_cutoff,
+                        tail_start,
+                        config: &config,
+                        saved_frontier,
+                        extra,
+                    };
+                    match self.fall_back(input, request, served, error)? {
+                        summarization_degraded::Fallback::Apply(view, next, warning) => {
+                            (selected, request) = (view, next);
+                            degraded = Some(warning);
+                        }
+                        summarization_degraded::Fallback::Serve(prepared) => return Ok(prepared),
+                    }
+                }
+            }
         }
         let after = self.estimated_tokens(&request);
-        if let Some((tokens, _)) = pressure {
+        if degraded.is_none()
+            && let Some((tokens, _)) = pressure
+        {
             ensure!(
                 after <= config.threshold(),
                 "Prepared request including harness reminders exceeds the context budget ({} > {original_threshold} tokens)",
@@ -369,11 +417,12 @@ impl SummarizingContext {
             );
         }
         ensure!(
-            after <= config.threshold(),
+            degraded.is_some() || after <= config.threshold(),
             "Context summarization failed: retained recent input still exceeds the context budget; view was not changed"
         );
         ensure!(
-            bubblepaw_core::prepared_request_bytes(&request)? <= config.max_request_bytes,
+            degraded.is_some()
+                || bubblepaw_core::prepared_request_bytes(&request)? <= config.max_request_bytes,
             "Context summarization failed: prepared request exceeds the byte budget; view was not changed"
         );
         ensure!(
@@ -423,6 +472,16 @@ impl SummarizingContext {
         }
         self.mark_prefix_change(session, "lcm_apply");
         self.register_request(session, &request, checkpoint.as_ref(), &chapters)?;
+        if let Some(warning) = &degraded {
+            self.remember_summary_failure(session, &request);
+            return Ok(PreparedContext {
+                request,
+                notice: Some(format!(
+                    "{warning} Applied the episodes that were already summarized; estimated active context: {after} tokens."
+                )),
+                usage: None,
+            });
+        }
         Ok(PreparedContext {
             request,
             notice: Some(format!(
