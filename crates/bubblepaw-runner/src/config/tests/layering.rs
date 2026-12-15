@@ -218,3 +218,43 @@ fn unknown_set_key_names_exact_path() {
             .contains("context.misspelled")
     );
 }
+
+/// Keys removed from the config schema are ignored in every layer; other
+/// unknown keys keep failing.
+#[test]
+fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
+    let file = "[roles]\nchapter='main'\ndecider='main'\n[context]\nstrategy='classical'\n\
+                [context.classical]\nkeep=1\n[context.lcm]\ndecider_enabled=true\n\
+                chapter_summary_max_tokens=1\nchapter_description_tokens=1\n\
+                chapter_rollover_tokens=1\ndecision_context_tokens=1\nchapter_budget_percent=7\n";
+    let root = tempfile::tempdir().unwrap();
+    let opts = options(root.path());
+    write(&opts.workspace.join(".bubblepaw/config.toml"), file);
+    let config = EffectiveConfig::load(opts).unwrap();
+    assert_eq!(
+        config.value["context"]["lcm"]["chapter_budget_percent"].as_integer(),
+        Some(7)
+    );
+    assert!(config.value["context"].get("strategy").is_none());
+    assert!(config.value["context"].get("classical").is_none());
+    assert!(config.value["roles"].get("chapter").is_none());
+
+    let root = tempfile::tempdir().unwrap();
+    let mut opts = options(root.path());
+    opts.env = vec![("BUBBLEPAW_CONTEXT__STRATEGY".into(), "classical".into())];
+    opts.cli = vec![
+        Override::set("roles.decider='main'").unwrap(),
+        Override::set("context.lcm.chapter_rollover_tokens=1").unwrap(),
+    ];
+    EffectiveConfig::load(opts).unwrap();
+
+    for bad in [
+        "context.lcm.chapter_misspelled=1",
+        "context.classicals.keep=1",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut opts = options(root.path());
+        opts.cli = vec![Override::set(bad).unwrap()];
+        assert!(EffectiveConfig::load(opts).is_err(), "{bad}");
+    }
+}

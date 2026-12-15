@@ -289,30 +289,46 @@ async fn live_research_profile_and_capability_refresh_preserve_frozen_tools() ->
     Ok(())
 }
 
+/// A running child follows the live deny rules in both directions even though
+/// its parent run pinned an allow-all `RunOptions::approval` override.
 #[tokio::test]
-async fn running_child_inherits_live_parent_deny_rule() -> Result<()> {
-    let mut s = setup(BASE_CFG, &[("effect", false)]).await?;
-    let opts = RunOptions {
-        script: Some("return await tools.agent({task:'gated effect',profile:'workspace'});".into()),
-        approval: Some(s.pol.read().unwrap().clone()),
-        ..Default::default()
-    };
-    s.parent.prompt(&s.owner.session_id, "spawn", opts).await?;
-    let child = tokio::time::timeout(Duration::from_secs(5), s.entered.recv())
-        .await?
-        .unwrap();
-    s.pol.write().unwrap().deny.push("effect".into());
-    s.probe.2.notify_one();
-    assert_eq!(
-        s.mgr.wait(&s.owner.session_id, &child, Some(5000)).await?["status"],
-        "completed"
-    );
-    assert!(
-        s.store
-            .messages(&child)?
-            .iter()
-            .any(|m| m.role == Role::Tool && m.is_error && m.text().contains("deny rule effect"))
-    );
-    s.mgr.shutdown().await?;
+async fn running_child_follows_live_deny_additions_and_removals_despite_run_override() -> Result<()>
+{
+    for initially_denied in [false, true] {
+        let mut s = setup(BASE_CFG, &[("effect", false)]).await?;
+        if initially_denied {
+            s.pol.write().unwrap().deny.push("effect".into());
+        }
+        let opts = RunOptions {
+            script: Some(
+                "return await tools.agent({task:'gated effect',profile:'workspace'});".into(),
+            ),
+            approval: Some(ApprovalPolicy {
+                confirm: ApprovalMode::Allow,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        s.parent.prompt(&s.owner.session_id, "spawn", opts).await?;
+        let child = tokio::time::timeout(Duration::from_secs(5), s.entered.recv())
+            .await?
+            .unwrap();
+        if initially_denied {
+            s.pol.write().unwrap().deny.clear();
+        } else {
+            s.pol.write().unwrap().deny.push("effect".into());
+        }
+        s.probe.2.notify_one();
+        assert_eq!(
+            s.mgr.wait(&s.owner.session_id, &child, Some(5000)).await?["status"],
+            "completed"
+        );
+        let denied =
+            s.store.messages(&child)?.iter().any(|m| {
+                m.role == Role::Tool && m.is_error && m.text().contains("deny rule effect")
+            });
+        assert_eq!(denied, !initially_denied);
+        s.mgr.shutdown().await?;
+    }
     Ok(())
 }

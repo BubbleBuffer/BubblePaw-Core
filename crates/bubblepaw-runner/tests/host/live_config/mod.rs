@@ -214,6 +214,32 @@ async fn turn_start_applies_sections_deny_rules_and_invalid_keeps_old_config() {
 }
 
 #[tokio::test]
+async fn removing_a_deny_rule_reloads_and_allows_the_tool_again() {
+    let f = Fixture::new(&config("").replace("[approvals]", "[approvals]\ndeny=['exec']")).await;
+    f.code("denied", "try{await tools.exec({command:'printf x'});throw Error('allowed');}catch(e){if(!String(e).includes('deny rule exec'))throw e;}return 'denied';");
+    f.turn("denied").await;
+    assert_eq!(f.live.approval().deny, ["exec"]);
+
+    f.write(&config(""));
+    let reload = f.live.reload(None).await;
+    assert!(reload.applied && !reload.restart_needed);
+    assert!(f.live.approval().deny.is_empty());
+    f.code(
+        "allowed",
+        "return await tools.exec({command:'printf allowed'});",
+    );
+    f.turn("allowed").await;
+    assert!(
+        f.store
+            .messages(&f.session)
+            .unwrap()
+            .iter()
+            .all(|m| !m.is_error)
+    );
+    f.shutdown().await;
+}
+
+#[tokio::test]
 async fn notified_tool_list_and_skills_freeze_apply_on_turn_start() {
     let tools_file = tempfile::tempdir().unwrap();
     let tf = tools_file.path().join("tools.json");

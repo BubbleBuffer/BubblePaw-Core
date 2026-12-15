@@ -43,8 +43,9 @@ async fn endpoint_serves_host_api_sessions_and_gates_profiles() {
     first.close().await;
     second.close().await;
 
-    let raw = |profile: &str| async {
-        let (r, mut w) = tokio::io::split(connect(&data, WAIT).await.unwrap());
+    let data_ref = &data;
+    let raw = move |profile: &'static str| async move {
+        let (r, mut w) = tokio::io::split(connect(data_ref, WAIT).await.unwrap());
         let mut lines = tokio::io::BufReader::new(r);
         let msg =
             json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile}});

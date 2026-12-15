@@ -5,6 +5,7 @@ mod support;
 
 mod attachment_prune;
 mod catalog_rebuild_race;
+mod imported_sessions;
 mod pending_session_lookup;
 mod root_storage_policy;
 mod schema_version;

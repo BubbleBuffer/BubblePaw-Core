@@ -40,6 +40,13 @@ address, not the executable path. There is no remote certificate/data-path key.
   - Values parse as TOML (lists, tables, numbers, booleans). Anything that does
     not parse is a plain string.
   - Unknown keys are errors, not silently ignored.
+  - Retired keys are the one exception (2026-12-15): `roles.chapter`, `roles.decider`,
+    `context.strategy`, `context.classical.*` and `context.lcm.{decider_enabled,
+    chapter_summary_max_tokens, chapter_description_tokens, chapter_rollover_tokens,
+    decision_context_tokens}` were removed with the branch-first compactor. Old config
+    files, environment variables and `--set` values that still carry them are ignored
+    with one warning naming them, and startup continues. The list is
+    `RETIRED_KEYS` in `crates/bubblepaw-runner/src/config/retired_keys.rs`.
 - Common keys keep short flags (`--model`, `--approver`, `--summary-model`,
   `--auto-approve`, ...). They are aliases for `--set`.
 - `bubblepaw config` prints the effective merged config, naming the layer each

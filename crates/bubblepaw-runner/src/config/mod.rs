@@ -48,6 +48,8 @@ mod resolve;
 mod via;
 use provider_checks::{RawSettings, RoleEntry, RoleTable, endpoints, valid_id, validate_account};
 pub use provider_checks::{selected_main_provider, validate_provider_setup};
+mod retired_keys;
+use retired_keys::strip_retired;
 mod value_paths;
 pub use redact::SettingEntry;
 pub use remote_section::{RemoteMode, RemoteSettings};

@@ -99,6 +99,13 @@ impl EffectiveConfig {
         Ok(result)
     }
     pub(super) fn apply(&mut self, mut entry: Override, source: &str) -> Result<()> {
+        let retired = strip_retired(&mut entry);
+        if !retired.is_empty() {
+            tracing::warn!(
+                "Ignoring retired config keys from {source}: {}; they no longer have any effect and can be deleted",
+                retired.join(", ")
+            );
+        }
         validate_keys(&entry.value, &entry.path)?;
         if entry.path.is_empty() && entry.value.as_table().is_some_and(|table| table.is_empty()) {
             return Ok(());
