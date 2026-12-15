@@ -103,7 +103,9 @@ fn msg_blocks(blocks: &[Value], stop: &str, usage: Option<Value>) -> String {
             }
             "tool_use" => {
                 start["input"] = json!({});
-                vec![json!({"type":"input_json_delta","partial_json":b["input"].to_string()})]
+                vec![
+                    json!({"type":"input_json_delta","partial_json":b["input"].as_str().map_or_else(|| b["input"].to_string(), str::to_owned)}),
+                ]
             }
             _ => vec![],
         };
@@ -237,7 +239,7 @@ async fn length_stop_continues_drops_partial_calls_respects_limit_and_tracks_usa
                 msg_blocks(
                     &[
                         json!({"type":"text","text":"A "}),
-                        json!({"type":"tool_use","id":"toolu_cut","name":"workspace_read","input":{}}),
+                        json!({"type":"tool_use","id":"toolu_cut","name":"workspace_read","input":"{\"path\": \"a"}),
                     ],
                     "max_tokens",
                     Some(json!({"output_tokens":5})),

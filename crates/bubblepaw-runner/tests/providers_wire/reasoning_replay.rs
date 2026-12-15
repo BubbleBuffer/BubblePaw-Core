@@ -269,7 +269,7 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
     let (base, mock, srv) = start(vec![
         resp_reply(&r_item, "R1"),
         msg_reply(&m_think, "M2", false),
-        chat_reply("C3", "C3", false),
+        chat_reply("C3", "t3", false),
         resp_reply(&r_item, "R4"),
         msg_reply(&m_think, "M5", false),
         chat_reply("C6", "C6", false),
