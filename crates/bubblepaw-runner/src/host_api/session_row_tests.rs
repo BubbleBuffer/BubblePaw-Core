@@ -117,6 +117,7 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
     .await?;
     assert_eq!(rows(&hold_ctx, &idle.id).await?["running"], false);
 
+    let gated = store.create_session_with_workspace("approval", root.path())?;
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(Gate))?;
     let provider = crate::provider::ScriptedProvider::with_steps(
@@ -136,12 +137,12 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
         Default::default(),
     ));
     let gate_ctx = HostCtx::new(gate_harness, store.clone(), root.path());
-    let mut events = events::subscribe(&gate_ctx, None, Some(&idle.id))?.receiver;
+    let mut events = events::subscribe(&gate_ctx, None, Some(&gated.id))?.receiver;
     dispatch(
         &gate_ctx,
         Profile::Edit,
         "run.start",
-        json!({"session_id":idle.id,"text":"gate"}),
+        json!({"session_id":gated.id,"text":"gate"}),
     )
     .await?;
     let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -152,17 +153,17 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
         }
     })
     .await??;
-    let row = rows(&gate_ctx, &idle.id).await?;
+    let row = rows(&gate_ctx, &gated.id).await?;
     assert_eq!(
         (&row["needs_you"], &row["waiting_for"], &row["running"]),
         (&json!(true), &json!("approval"), &json!(true))
     );
     // With a question pending as well, the approval is the one reported.
-    store.update_host_state(&idle.id, "row-fixture", "question", |_| {
+    store.update_host_state(&gated.id, "row-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"pending","text":"answer?"}))
     })?;
-    assert_eq!(rows(&gate_ctx, &idle.id).await?["waiting_for"], "approval");
-    store.update_host_state(&idle.id, "row-fixture", "question", |_| {
+    assert_eq!(rows(&gate_ctx, &gated.id).await?["waiting_for"], "approval");
+    store.update_host_state(&gated.id, "row-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"answered","text":"answer?"}))
     })?;
     dispatch(
@@ -176,10 +177,10 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
         &gate_ctx,
         Profile::Read,
         "run.wait",
-        json!({"session_id":idle.id}),
+        json!({"session_id":gated.id}),
     )
     .await?;
-    let row = rows(&gate_ctx, &idle.id).await?;
+    let row = rows(&gate_ctx, &gated.id).await?;
     assert_eq!(
         (&row["needs_you"], &row["waiting_for"], &row["running"]),
         (&json!(false), &Value::Null, &json!(false))

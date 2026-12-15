@@ -295,8 +295,8 @@ mod tests {
         drop(conn);
         let before = std::fs::read(&path_b)?;
         let store = Store::open_data_dir(data.path())?;
-        let (primary, client) = (SessionScope::default(), SessionScope::default());
-        let client = client.fork();
+        let primary = SessionScope::default();
+        let client = primary.fork();
         primary.set_root(&a.id);
         assert!(!primary.contains(&store, &b.id) && !primary.contains(&store, &child.id));
         assert!(
@@ -317,7 +317,8 @@ mod tests {
         let root = mem.create_session("root")?;
         let c = mem.create_session_with_parent("child", Default::default(), Some(&root.id))?;
         let other = mem.create_session("other")?;
-        let (host, peer) = (SessionScope::default(), primary.fork());
+        let host = SessionScope::default();
+        let peer = host.fork();
         host.adopt_idle_root(&root.id);
         host.adopt_idle_root(&other.id);
         assert!(

@@ -117,7 +117,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     assert_eq!(
         read(&scoped, "session.sidebar", json!({}))
@@ -149,7 +149,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     Ok(())
 }
