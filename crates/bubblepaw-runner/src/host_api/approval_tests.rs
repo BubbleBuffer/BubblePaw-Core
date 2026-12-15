@@ -27,89 +27,7 @@ impl bubblepaw_core::Tool for ApprovalWrite {
     }
 }
 
-#[tokio::test]
-async fn edit_profile_can_answer_an_approval_and_denial_prevents_the_write() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let session = store.create_session_with_workspace("approval", root.path())?;
-    let mut registry = ToolRegistry::new();
-    registry.register(Arc::new(ApprovalWrite(root.path().join("unapproved.txt"))))?;
-    let provider = crate::provider::ScriptedProvider::with_steps(
-        vec![crate::provider::ScriptedStep::Calls {
-            calls: vec![ToolCall {
-                id: "write-fixture".into(),
-                name: "approval_write".into(),
-                arguments: json!({}),
-            }],
-        }],
-        "denial handled",
-    );
-    let harness = Arc::new(Harness::new(
-        store.clone(),
-        Arc::new(provider),
-        registry,
-        Default::default(),
-    ));
-    let ctx = HostCtx::new(harness, store, root.path());
-    let mut events = events::subscribe(&ctx, None, Some(&session.id))?.receiver;
-    dispatch(
-        &ctx,
-        Profile::Edit,
-        "run.start",
-        json!({"session_id":session.id,"text":"request a write"}),
-    )
-    .await?;
-    let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let EventKind::ApprovalRequested { approval } = events.recv().await?.kind {
-                return Ok::<_, anyhow::Error>(approval);
-            }
-        }
-    })
-    .await??;
-    let pending = dispatch(
-        &ctx,
-        Profile::Read,
-        "approval.list",
-        json!({"session_id":session.id}),
-    )
-    .await?;
-    assert_eq!(pending[0]["id"], approval.id);
-    let decided=dispatch(&ctx,Profile::Edit,"approval.decide",json!({"approval_id":approval.id,"decision":"deny","reason":"fixture","client":{"id":"fixture","name":"unit test"}})).await?;
-    assert_eq!(decided["state"], "denied");
-    assert_eq!(
-        dispatch(
-            &ctx,
-            Profile::Read,
-            "run.wait",
-            json!({"session_id":session.id})
-        )
-        .await?["status"],
-        "completed"
-    );
-    assert!(!root.path().join("unapproved.txt").exists());
-    assert!(
-        dispatch(
-            &ctx,
-            Profile::Read,
-            "approval.list",
-            json!({"session_id":session.id})
-        )
-        .await?
-        .as_array()
-        .unwrap()
-        .is_empty()
-    );
-    Ok(())
-}
-
-/// Runs one `approval_write` call under a host policy and run options. Returns the
-/// state of the first approval record, the run's final status and whether the tool
-/// wrote its file. A `Pending` approval is denied so the run can finish.
-async fn approval_write_under(
-    host: ApprovalPolicy,
-    run: ApprovalPolicy,
-) -> Result<(Option<ApprovalState>, String, bool)> {
+async fn setup_approval(host: ApprovalPolicy) -> Result<(tempfile::TempDir, String, HostCtx)> {
     let root = tempfile::tempdir()?;
     let store = Store::in_memory()?;
     let session = store.create_session_with_workspace("approval", root.path())?;
@@ -125,23 +43,85 @@ async fn approval_write_under(
         }],
         "policy handled",
     );
-    let config = HarnessConfig {
-        approval: host,
-        ..Default::default()
-    };
     let harness = Arc::new(Harness::new(
         store.clone(),
         Arc::new(provider),
         registry,
-        config,
+        HarnessConfig {
+            approval: host,
+            ..Default::default()
+        },
     ));
     let ctx = HostCtx::new(harness, store, root.path());
-    let mut events = events::subscribe(&ctx, None, Some(&session.id))?.receiver;
+    Ok((root, session.id, ctx))
+}
+
+#[tokio::test]
+async fn edit_profile_can_answer_an_approval_and_denial_prevents_the_write() -> Result<()> {
+    let (root, id, ctx) = setup_approval(ApprovalPolicy::default()).await?;
+    let mut events = events::subscribe(&ctx, None, Some(&id))?.receiver;
     dispatch(
         &ctx,
         Profile::Edit,
         "run.start",
-        json!({"session_id":session.id,"text":"request a write","options":{"approval":run}}),
+        json!({"session_id":id,"text":"request a write"}),
+    )
+    .await?;
+    let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let EventKind::ApprovalRequested { approval } = events.recv().await?.kind {
+                return Ok::<_, anyhow::Error>(approval);
+            }
+        }
+    })
+    .await??;
+    let pending = dispatch(
+        &ctx,
+        Profile::Read,
+        "approval.list",
+        json!({"session_id":id}),
+    )
+    .await?;
+    assert_eq!(pending[0]["id"], approval.id);
+    let decided = dispatch(
+        &ctx,
+        Profile::Edit,
+        "approval.decide",
+        json!({"approval_id":approval.id,"decision":"deny","reason":"fixture","client":{"id":"fixture","name":"unit test"}}),
+    )
+    .await?;
+    assert_eq!(decided["state"], "denied");
+    assert_eq!(
+        dispatch(&ctx, Profile::Read, "run.wait", json!({"session_id":id})).await?["status"],
+        "completed"
+    );
+    assert!(!root.path().join("unapproved.txt").exists());
+    assert!(
+        dispatch(
+            &ctx,
+            Profile::Read,
+            "approval.list",
+            json!({"session_id":id})
+        )
+        .await?
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
+    Ok(())
+}
+
+async fn approval_write_under(
+    host: ApprovalPolicy,
+    run: ApprovalPolicy,
+) -> Result<(Option<ApprovalState>, String, bool)> {
+    let (root, id, ctx) = setup_approval(host).await?;
+    let mut events = events::subscribe(&ctx, None, Some(&id))?.receiver;
+    dispatch(
+        &ctx,
+        Profile::Edit,
+        "run.start",
+        json!({"session_id":id,"text":"request a write","options":{"approval":run}}),
     )
     .await?;
     let mut initial = None;
@@ -176,7 +156,6 @@ async fn run_start_options_only_tighten_host_approval_policy() -> Result<()> {
         tools: BTreeMap::from([("approval_write".to_owned(), ApprovalMode::Allow)]),
         ..Default::default()
     };
-    // (case, host policy, run options, state of the first approval record)
     let cases = [
         (
             "inherited per-tool deny",
@@ -206,7 +185,6 @@ async fn run_start_options_only_tighten_host_approval_policy() -> Result<()> {
             ApprovalState::Denied,
         ),
     ];
-    // Every case runs before any assertion, so one report lists all regressions.
     let mut failures = Vec::new();
     for (name, host, run, expected) in cases {
         let (initial, status, wrote) = approval_write_under(host, run).await?;

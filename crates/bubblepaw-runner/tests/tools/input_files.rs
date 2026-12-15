@@ -6,6 +6,7 @@ use uuid::Uuid;
 fn id() -> String {
     Uuid::new_v4().to_string()
 }
+
 fn files(text: &str) -> Value {
     let part = text.split("\n\n<BubblePawAttachments>\n").nth(1).unwrap();
     serde_json::from_str(part.strip_suffix("\n</BubblePawAttachments>").unwrap()).unwrap()

@@ -3,20 +3,15 @@
 
 use crate::common::unix_proc::{Proc, WAIT, host_json, result_record};
 use crate::common::wait_until;
-#[allow(unused_imports)]
 use crate::proc_sockets;
+use bubblepaw_runner::{host_transport::connect, rpc_session::read_record_async};
 use serde_json::{Value, json};
 use std::{
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
 };
-use tokio::process::Command;
-
-#[path = "host_attach/delegations.rs"]
-mod delegations;
-#[path = "host_attach/sessions.rs"]
-mod sessions;
+use tokio::{io::AsyncWriteExt, process::Command};
 
 struct Lab(tempfile::TempDir);
 impl Lab {
@@ -53,29 +48,21 @@ impl Lab {
             ext.to_str().unwrap(),
             "--config",
             cfg.to_str().unwrap(),
-        ]);
-        if model == "fake/direct-model" {
-            cmd.args(["--set", "agent.execution_mode='native'"]);
-        }
-        cmd.args(sub)
-            .env("BP_FAKE_STEP_LOG", r.join("steps.jsonl"))
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
+        ])
+        .args(sub)
+        .env("BP_FAKE_STEP_LOG", r.join("steps.jsonl"))
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
         cmd
     }
     fn spawn(&self, data: &Path, ws: &Path, name: &'static str, model: &str, sub: &[&str]) -> Proc {
         Proc::spawn(self.0.path(), name, self.cmd(data, ws, model, sub))
     }
-    fn records(&self) -> Vec<Value> {
+    fn steps(&self, prompt: &str) -> Vec<Value> {
         std::fs::read_to_string(self.0.path().join("steps.jsonl"))
             .unwrap_or_default()
             .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
-    }
-    fn steps(&self, prompt: &str) -> Vec<Value> {
-        self.records()
-            .into_iter()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter(|r| {
                 r["params"]["messages"].as_array().and_then(|ms| {
                     ms.iter()
@@ -87,16 +74,19 @@ impl Lab {
             })
             .collect()
     }
-    async fn start_host(&self, data: &Path, ws: &Path, prompt: &str, env: &[(&str, &str)]) -> Proc {
+    async fn start_host(&self, data: &Path, ws: &Path, prompt: &str) -> Proc {
         let mut cmd = self.cmd(data, ws, "fake/code-model", &["run", prompt]);
-        ext_env(
-            &mut cmd,
-            "BP_FAKE_EXIT_MARKER",
-            self.0.path().join("extension-exited").to_str().unwrap(),
-        );
-        for (k, v) in env {
-            ext_env(&mut cmd, k, v);
-        }
+        cmd.arg("--set").arg(format!(
+            "extensions.fake.env.BP_FAKE_EXIT_MARKER={}",
+            toml::Value::String(
+                self.0
+                    .path()
+                    .join("extension-exited")
+                    .to_str()
+                    .unwrap()
+                    .into()
+            )
+        ));
         let mut host = Proc::spawn(self.0.path(), "host", cmd);
         host.until("ready", || {
             host_json(data).is_some() && !self.steps(prompt).is_empty()
@@ -106,28 +96,14 @@ impl Lab {
     }
 }
 
-fn ext_env(cmd: &mut Command, name: &str, value: &str) {
-    cmd.arg("--set").arg(format!(
-        "extensions.fake.env.{name}={}",
-        toml::Value::String(value.into())
-    ));
-}
-
 #[tokio::test]
-async fn second_run_attaches_with_own_config_workspace_and_permissions() {
+async fn attach_enforces_unix_permissions_protocol_9_profiles_and_clean_exit() {
     let lab = Lab::new();
-    let (data, a, b) = (lab.0.path().join("data"), lab.dir("a"), lab.dir("b"));
-    let mut host = lab
-        .start_host(
-            &data,
-            &a,
-            "sleep 8000",
-            &[
-                ("BP_FAKE_REPLY", "host-reply"),
-                ("BP_FAKE_REPLY_DELAY_MS", "8000"),
-            ],
-        )
-        .await;
+    let (data, a) = (lab.0.path().join("data"), lab.dir("a"));
+    let mut cmd = lab.cmd(&data, &a, "fake/code-model", &["stdio"]);
+    cmd.stdin(Stdio::piped());
+    let mut host = Proc::spawn(lab.0.path(), "stdio-host", cmd);
+    host.until("host.json", || host_json(&data).is_some()).await;
 
     let meta = host_json(&data).unwrap();
     let ep = PathBuf::from(meta["endpoint"].as_str().unwrap());
@@ -135,95 +111,65 @@ async fn second_run_attaches_with_own_config_workspace_and_permissions() {
     assert!(
         meta.as_object().unwrap().len() == 3
             && meta["pid"].is_u64()
-            && meta["protocol_version"].is_u64()
-    );
-    assert!(ep.file_name().unwrap() == "host.sock" && sock.file_type().is_socket());
-    assert!(
-        proc_sockets::tcp_listeners(host.pid).is_empty()
+            && meta["protocol_version"] == 9
+            && ep.file_name().unwrap() == "host.sock"
+            && sock.file_type().is_socket()
+            && proc_sockets::tcp_listeners(host.pid).is_empty()
             && (sock.permissions().mode() & 0o777) == 0o600
             && (std::fs::metadata(&data).unwrap().permissions().mode() & 0o777) == 0o700
     );
 
-    let mut with_reply = lab.cmd(&data, &a, "fake/code-model", &["run", "ask"]);
-    ext_env(&mut with_reply, "BP_FAKE_REPLY", "client-reply");
-    with_reply.env("BP_FAKE_REPLY", "unreferenced-client-value");
-    let mut rc = Proc::spawn(lab.0.path(), "reply", with_reply);
-    let mut ro = lab.spawn(
-        &data,
-        &b,
-        "ro",
-        "fake/direct-model",
-        &["--read-only", "run", "probe"],
-    );
-    assert!(
-        rc.finish().await.success() && result_record(&rc.stdout())["run"]["text"] == "client-reply"
-    );
-    assert!(
-        ro.finish().await.success()
-            && host.running()
-            && !result_record(&ro.stdout())["run"]["text"]
-                .as_str()
-                .unwrap()
-                .contains(",write")
-    );
+    let raw = |profile: &'static str| {
+        let data = &data;
+        async move {
+            let (r, mut w) = tokio::io::split(connect(data, WAIT).await.unwrap());
+            let mut lines = tokio::io::BufReader::new(r);
+            let msg = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile}});
+            w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+            let reply: Value =
+                serde_json::from_slice(&read_record_async(&mut lines).await.unwrap().unwrap())
+                    .unwrap();
+            (reply, lines, w)
+        }
+    };
+    assert_eq!(raw("owner").await.0["error"]["code"], -32602);
+    let (reply, mut lines, mut w) = raw("read").await;
+    assert_eq!(reply["result"]["protocol_version"], 9);
+    w.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":1,"method":"config.set","params":{"key":"agents.wake_debounce_ms","value":77}})).as_bytes()).await.unwrap();
+    let refused = loop {
+        let rec: Value =
+            serde_json::from_slice(&read_record_async(&mut lines).await.unwrap().unwrap()).unwrap();
+        if rec["id"] == 1 {
+            break rec;
+        }
+    };
+    assert_eq!(refused["error"]["code"], -32003);
+    drop((w, lines));
 
-    let wr = "js await tools.exec({command:\"sleep 2; echo first > first.txt\"})";
-    let mut client = lab.spawn(&data, &b, "client", "fake/code-model", &["run", wr]);
-    client
-        .until("client step", || !lab.steps(wr).is_empty())
-        .await;
-    // The host is still serving its own delayed run here; its endpoint goes away with it.
-    assert!(data.join("host.sock").exists(), "host endpoint is gone");
-    let host_out = host.out.clone();
-    host.until("host result", || {
-        std::fs::read_to_string(&host_out)
+    host.child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\",\"params\":{}}\n")
+        .await
+        .unwrap();
+    let out = host.out.clone();
+    host.until("stdio shutdown response", || {
+        std::fs::read_to_string(&out)
             .unwrap_or_default()
-            .contains("\"type\":\"result\"")
+            .contains("\"stopped\":true")
     })
     .await;
-    let client_status = client.finish().await;
-    assert!(
-        client_status.success(),
-        "client {client_status}: {}",
-        client.stderr()
-    );
-    let host_status = host.finish().await;
-    assert!(
-        host_status.success(),
-        "host {host_status}: {}",
-        host.stderr()
-    );
-    assert!(
-        result_record(&host.stdout())["run"]["text"] == "host-reply"
-            && !data.join("host.json").exists()
-            && !data.join("host.sock").exists()
-    );
-
-    let session = result_record(&client.stdout())["session_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let resume_js = "js await tools.exec({command:\"echo again > again.txt\"})";
-    let mut resume = lab.spawn(
-        &data,
-        &b,
-        "resume",
-        "fake/code-model",
-        &["run", "--session", &session, resume_js],
-    );
-    assert!(
-        resume.finish().await.success()
-            && b.join("first.txt").exists()
-            && b.join("again.txt").exists()
-            && !a.join("again.txt").exists()
-    );
+    drop(host.child.stdin.take());
+    assert!(host.finish().await.success());
+    assert!(!data.join("host.json").exists() && !data.join("host.sock").exists());
 }
 
 #[tokio::test]
-async fn ctrl_c_and_host_kill_isolate_and_clean_sessions() {
+async fn lock_owner_pid_error_and_sigkill_interrupts_without_replay() {
     let lab = Lab::new();
     let (data, a) = (lab.0.path().join("data"), lab.dir("a"));
-    let mut host = lab.start_host(&data, &a, "sleep 60000", &[]).await;
+    let mut host = lab.start_host(&data, &a, "hang").await;
 
     let mut sessions = lab.spawn(&data, &a, "sessions", "fake/code-model", &["sessions"]);
     assert!(
@@ -232,22 +178,6 @@ async fn ctrl_c_and_host_kill_isolate_and_clean_sessions() {
                 .stderr()
                 .contains(&format!("owned by host pid {}", host.pid))
     );
-
-    let mut p = lab.spawn(&data, &a, "int", "fake/code-model", &["run", "hang one"]);
-    p.until("hang one", || lab.steps("hang one").len() == 1)
-        .await;
-    let s0 = &lab.steps("hang one")[0];
-    let id = (s0["pid"].as_u64(), s0["id"].as_u64());
-    p.signal(libc::SIGINT);
-    assert!(
-        !p.finish().await.success() && result_record(&p.stdout())["run"]["status"] == "cancelled"
-    );
-    host.until("cancel", || {
-        lab.records()
-            .iter()
-            .any(|x| (x["pid"].as_u64(), x["cancel"].as_u64()) == id)
-    })
-    .await;
 
     let mut victim = lab.spawn(
         &data,

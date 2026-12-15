@@ -53,92 +53,70 @@ async fn rows(ctx: &HostCtx, id: &str) -> Result<Value> {
 }
 
 #[tokio::test]
-async fn idle_row_has_its_workspace_and_no_attention_flags() -> Result<()> {
+async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::in_memory()?;
-    let session = store.create_session_with_workspace("idle", root.path())?;
-    let ctx = HostCtx::for_store(store, root.path());
-    let row = rows(&ctx, &session.id).await?;
-    let workspace = row["workspace"].as_str().expect("workspace is a path");
+    let idle = store.create_session_with_workspace("idle", root.path())?;
+    let idle_ctx = HostCtx::for_store(store.clone(), root.path());
+    let row = rows(&idle_ctx, &idle.id).await?;
     assert_eq!(
-        std::fs::canonicalize(workspace)?,
+        std::fs::canonicalize(row["workspace"].as_str().unwrap())?,
         std::fs::canonicalize(root.path())?
     );
-    assert_eq!(row["needs_you"], false);
-    assert_eq!(row["waiting_for"], Value::Null);
-    assert_eq!(row["running"], false);
+    assert_eq!(
+        (&row["needs_you"], &row["waiting_for"], &row["running"]),
+        (&json!(false), &Value::Null, &json!(false))
+    );
     assert!(row["usage"].is_object(), "existing fields stay: {row}");
-    Ok(())
-}
 
-#[tokio::test]
-async fn pending_question_sets_needs_you() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let session = store.create_session_with_workspace("question", root.path())?;
-    let ctx = HostCtx::for_store(store.clone(), root.path());
-    store.update_host_state(&session.id, "row-fixture", "question", |_| {
+    store.update_host_state(&idle.id, "row-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"pending","text":"answer?"}))
     })?;
-    let row = rows(&ctx, &session.id).await?;
-    assert_eq!(row["needs_you"], true);
-    assert_eq!(row["waiting_for"], "question");
-    assert_eq!(row["running"], false);
-    store.update_host_state(&session.id, "row-fixture", "question", |_| {
+    let row = rows(&idle_ctx, &idle.id).await?;
+    assert_eq!(
+        (&row["needs_you"], &row["waiting_for"], &row["running"]),
+        (&json!(true), &json!("question"), &json!(false))
+    );
+    store.update_host_state(&idle.id, "row-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"answered","text":"answer?"}))
     })?;
-    let row = rows(&ctx, &session.id).await?;
-    assert_eq!(row["needs_you"], false);
-    assert_eq!(row["waiting_for"], Value::Null);
-    Ok(())
-}
+    assert_eq!(rows(&idle_ctx, &idle.id).await?["needs_you"], false);
 
-#[tokio::test]
-async fn running_turn_sets_running() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let session = store.create_session_with_workspace("running", root.path())?;
-    let harness = Arc::new(Harness::new(
+    let hold_harness = Arc::new(Harness::new(
         store.clone(),
         Arc::new(Hold),
         Default::default(),
         Default::default(),
     ));
-    let ctx = HostCtx::new(harness, store, root.path());
+    let hold_ctx = HostCtx::new(hold_harness, store.clone(), root.path());
     dispatch(
-        &ctx,
+        &hold_ctx,
         Profile::Edit,
         "run.start",
-        json!({"session_id":session.id,"text":"hold"}),
+        json!({"session_id":idle.id,"text":"hold"}),
     )
     .await?;
-    let row = rows(&ctx, &session.id).await?;
-    assert_eq!(row["running"], true);
-    assert_eq!(row["needs_you"], false);
-    assert_eq!(row["waiting_for"], Value::Null);
+    let row = rows(&hold_ctx, &idle.id).await?;
+    assert_eq!(
+        (&row["running"], &row["needs_you"], &row["waiting_for"]),
+        (&json!(true), &json!(false), &Value::Null)
+    );
     dispatch(
-        &ctx,
+        &hold_ctx,
         Profile::Edit,
         "run.cancel",
-        json!({"session_id":session.id}),
+        json!({"session_id":idle.id}),
     )
     .await?;
     dispatch(
-        &ctx,
+        &hold_ctx,
         Profile::Read,
         "run.wait",
-        json!({"session_id":session.id}),
+        json!({"session_id":idle.id}),
     )
     .await?;
-    assert_eq!(rows(&ctx, &session.id).await?["running"], false);
-    Ok(())
-}
+    assert_eq!(rows(&hold_ctx, &idle.id).await?["running"], false);
 
-#[tokio::test]
-async fn pending_approval_sets_needs_you() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let session = store.create_session_with_workspace("approval", root.path())?;
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(Gate))?;
     let provider = crate::provider::ScriptedProvider::with_steps(
@@ -151,19 +129,19 @@ async fn pending_approval_sets_needs_you() -> Result<()> {
         }],
         "done",
     );
-    let harness = Arc::new(Harness::new(
+    let gate_harness = Arc::new(Harness::new(
         store.clone(),
         Arc::new(provider),
         registry,
         Default::default(),
     ));
-    let ctx = HostCtx::new(harness, store.clone(), root.path());
-    let mut events = events::subscribe(&ctx, None, Some(&session.id))?.receiver;
+    let gate_ctx = HostCtx::new(gate_harness, store.clone(), root.path());
+    let mut events = events::subscribe(&gate_ctx, None, Some(&idle.id))?.receiver;
     dispatch(
-        &ctx,
+        &gate_ctx,
         Profile::Edit,
         "run.start",
-        json!({"session_id":session.id,"text":"gate"}),
+        json!({"session_id":idle.id,"text":"gate"}),
     )
     .await?;
     let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -174,35 +152,37 @@ async fn pending_approval_sets_needs_you() -> Result<()> {
         }
     })
     .await??;
-    let row = rows(&ctx, &session.id).await?;
-    assert_eq!(row["needs_you"], true);
-    assert_eq!(row["waiting_for"], "approval");
-    assert_eq!(row["running"], true);
+    let row = rows(&gate_ctx, &idle.id).await?;
+    assert_eq!(
+        (&row["needs_you"], &row["waiting_for"], &row["running"]),
+        (&json!(true), &json!("approval"), &json!(true))
+    );
     // With a question pending as well, the approval is the one reported.
-    store.update_host_state(&session.id, "row-fixture", "question", |_| {
+    store.update_host_state(&idle.id, "row-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"pending","text":"answer?"}))
     })?;
-    assert_eq!(rows(&ctx, &session.id).await?["waiting_for"], "approval");
-    store.update_host_state(&session.id, "row-fixture", "question", |_| {
+    assert_eq!(rows(&gate_ctx, &idle.id).await?["waiting_for"], "approval");
+    store.update_host_state(&idle.id, "row-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"answered","text":"answer?"}))
     })?;
     dispatch(
-        &ctx,
+        &gate_ctx,
         Profile::Edit,
         "approval.decide",
         json!({"approval_id":approval.id,"decision":"deny","reason":"fixture"}),
     )
     .await?;
     dispatch(
-        &ctx,
+        &gate_ctx,
         Profile::Read,
         "run.wait",
-        json!({"session_id":session.id}),
+        json!({"session_id":idle.id}),
     )
     .await?;
-    let row = rows(&ctx, &session.id).await?;
-    assert_eq!(row["needs_you"], false);
-    assert_eq!(row["waiting_for"], Value::Null);
-    assert_eq!(row["running"], false);
+    let row = rows(&gate_ctx, &idle.id).await?;
+    assert_eq!(
+        (&row["needs_you"], &row["waiting_for"], &row["running"]),
+        (&json!(false), &Value::Null, &json!(false))
+    );
     Ok(())
 }

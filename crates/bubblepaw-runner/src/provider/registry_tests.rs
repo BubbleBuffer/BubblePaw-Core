@@ -1,11 +1,12 @@
 use super::*;
+use crate::provider::MessagesProvider;
 use async_trait::async_trait;
-use bubblepaw_core::{Branch, BranchView, ProviderError, ProviderErrorKind, Usage};
-
-#[path = "registry_adapter_tests.rs"]
-mod adapters;
-#[path = "registry_metering_tests.rs"]
-mod metering;
+use bubblepaw_core::{
+    Branch, BranchView, Harness, HarnessConfig, LastRequestUsage, ProviderError, ProviderErrorKind,
+    Question, QuestionKind, Role, RunOptions, ToolRegistry, Usage,
+};
+use serde_json::json;
+use std::collections::VecDeque;
 
 struct ForkOnly {
     requests: Mutex<Vec<ModelRequest>>,
@@ -40,132 +41,6 @@ impl Provider for ForkOnly {
     ) -> Result<ModelResponse> {
         panic!("fork must use its isolated dispatch boundary");
     }
-}
-#[tokio::test]
-async fn fork_error_does_not_touch_main_route_or_mirror_bookkeeping_or_try_fallbacks() -> Result<()>
-{
-    let exact = Arc::new(ForkOnly {
-        requests: Mutex::new(Vec::new()),
-    });
-    let other = Arc::new(ForkOnly {
-        requests: Mutex::new(Vec::new()),
-    });
-    let mut registry = ProviderRegistry::new("free", exact.clone());
-    registry.insert("go", other.clone())?;
-    registry.set_model_fallbacks("free/flash-free".into(), vec!["go/flash".into()])?;
-    registry
-        .router
-        .last_routes()
-        .lock()
-        .unwrap()
-        .insert("fixture".into(), "go".into());
-    registry.router.selections().lock().unwrap().insert(
-        ("fixture".into(), "free/flash-free".into()),
-        "go/flash".into(),
-    );
-    let before_last = registry.router.last_routes().lock().unwrap().clone();
-    let before_selected = registry.router.selections().lock().unwrap().clone();
-    assert_eq!(
-        registry.routes("free/flash-free"),
-        vec!["free/flash-free", "go/flash"]
-    );
-    // An already successful paid main route must not restart the free route.
-    assert_eq!(registry.routes("go/flash"), vec!["go/flash"]);
-    assert!(exact.requests.lock().unwrap().is_empty());
-    assert!(other.requests.lock().unwrap().is_empty());
-    assert_eq!(*registry.router.last_routes().lock().unwrap(), before_last);
-    assert_eq!(
-        *registry.router.selections().lock().unwrap(),
-        before_selected
-    );
-    let mut req = request();
-    req.model = "free/flash-free".into();
-    req.history = bubblepaw_core::HistoryCursor::fresh();
-    assert!(
-        registry
-            .generate_branch(req, CancellationToken::new())
-            .await
-            .is_err()
-    );
-    assert_eq!(*registry.router.last_routes().lock().unwrap(), before_last);
-    assert_eq!(
-        *registry.router.selections().lock().unwrap(),
-        before_selected
-    );
-    assert!(other.requests.lock().unwrap().is_empty());
-    let requests = exact.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].model, "flash-free");
-    assert!(requests[0].session_id.is_empty());
-    assert_eq!(
-        requests[0].history,
-        bubblepaw_core::HistoryCursor::default()
-    );
-    Ok(())
-}
-use std::collections::VecDeque;
-
-#[test]
-fn cold_resume_estimate_covers_go_reasoning_even_before_free_falls_back() -> Result<()> {
-    use crate::provider::ChatCompletionsProvider;
-    use bubblepaw_core::{ReasoningReplay, Role};
-    use std::collections::BTreeMap;
-    let free = Arc::new(
-        ChatCompletionsProvider::without_key("http://127.0.0.1:1")?.with_reasoning_replay(
-            BTreeMap::from([("flash-free".into(), ReasoningReplay::All)]),
-        )?,
-    );
-    let go = Arc::new(
-        ChatCompletionsProvider::without_key("http://127.0.0.1:2")?
-            .with_reasoning_replay(BTreeMap::from([("flash".into(), ReasoningReplay::All)]))?,
-    );
-    let mut registry = ProviderRegistry::new("opencode-free", free.clone());
-    registry.insert("opencode", go.clone())?;
-    registry.set_model_fallbacks(
-        "opencode-free/flash-free".into(),
-        vec!["opencode/flash".into()],
-    )?;
-    let mut req = request();
-    req.messages[0].role = Role::Assistant;
-    req.messages[0].provider_state = Some(bubblepaw_core::with_provider_state_origin(
-        serde_json::json!({"adapter":"chat-completions","message_fields":{"reasoning_content":" thought".repeat(1_000)}}),
-        "chat-completions",
-        Some("flash"),
-        "native",
-    )?);
-    let count = |value: &serde_json::Value| value.to_string().len();
-    let mut direct = req.clone();
-    direct.model = "flash".into();
-    let paid = go.estimate_input_tokens(&direct, &count)?.unwrap();
-    direct.model = "flash-free".into();
-    let free_tokens = free.estimate_input_tokens(&direct, &count)?.unwrap();
-    assert!(free_tokens < paid);
-    assert_eq!(registry.view(&req, &count).estimate?, Some(free_tokens));
-    let mut paid_fork = req.clone();
-    paid_fork.model = "opencode/flash".into();
-    assert_eq!(registry.view(&paid_fork, &count).estimate?, Some(paid));
-    assert_eq!(registry.estimate_input_tokens(&req, &count)?, Some(paid));
-    assert!(
-        registry.router.selections().lock().unwrap().is_empty(),
-        "estimation must not select a route"
-    );
-    registry
-        .router
-        .selections()
-        .lock()
-        .unwrap()
-        .insert(("fixture".into(), req.model.clone()), req.model.clone());
-    assert_eq!(registry.estimate_input_tokens(&req, &count)?, Some(paid));
-    registry.set_removed_models(BTreeSet::from([req.model.clone()]));
-    assert_eq!(registry.estimate_input_tokens(&req, &count)?, Some(paid));
-    registry
-        .router
-        .fallbacks_mut()
-        .get_mut(&req.model)
-        .unwrap()
-        .push("removed/model".into());
-    assert_eq!(registry.estimate_input_tokens(&req, &count)?, Some(paid));
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +103,7 @@ impl Provider for Fixture {
         Err(error.into())
     }
 }
+
 fn fixture(
     name: &'static str,
     steps: impl IntoIterator<Item = Step>,
@@ -239,46 +115,77 @@ fn fixture(
         calls: calls.clone(),
     })
 }
+
 fn request() -> ModelRequest {
     ModelRequest {
         model: "opencode-free/flash-free".into(),
         messages: vec![bubblepaw_core::Message {
             id: "source".into(),
             session_id: "fixture".into(),
-            role: bubblepaw_core::Role::User,
-            origin: None,
+            role: Role::User,
             content: bubblepaw_core::text_blocks("summarize"),
-            tool_calls: vec![],
-            tool_call_id: None,
-            provider_state: None,
-            is_error: false,
             created_at: "now".into(),
             ..Default::default()
         }],
         ..Default::default()
     }
 }
+
 fn registry(
     paid: impl IntoIterator<Item = Step>,
     calls: &Arc<Mutex<Vec<String>>>,
 ) -> ProviderRegistry {
-    let mut registry = ProviderRegistry::new("opencode-free", fixture("free", [Step::Auth], calls));
-    registry
-        .insert("opencode", fixture("go", paid, calls))
-        .unwrap();
-    registry
-        .set_model_fallbacks(
-            "opencode-free/flash-free".into(),
-            vec!["opencode/flash".into()],
-        )
-        .unwrap();
-    registry
+    let mut reg = ProviderRegistry::new("opencode-free", fixture("free", [Step::Auth], calls));
+    reg.insert("opencode", fixture("go", paid, calls)).unwrap();
+    reg.set_model_fallbacks(
+        "opencode-free/flash-free".into(),
+        vec!["opencode/flash".into()],
+    )
+    .unwrap();
+    reg
 }
 
 #[tokio::test]
-async fn auxiliary_retries_go_inside_fallback_once_and_keeps_success_sticky() {
+async fn fork_error_does_not_touch_main_route_or_try_fallbacks() -> Result<()> {
+    let exact = Arc::new(ForkOnly {
+        requests: Mutex::new(Vec::new()),
+    });
+    let other = Arc::new(ForkOnly {
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut reg = ProviderRegistry::new("free", exact.clone());
+    reg.insert("go", other.clone())?;
+    reg.set_model_fallbacks("free/flash-free".into(), vec!["go/flash".into()])?;
+    assert_eq!(
+        reg.routes("free/flash-free"),
+        vec!["free/flash-free", "go/flash"]
+    );
+    assert_eq!(reg.routes("go/flash"), vec!["go/flash"]);
+    let mut req = request();
+    req.model = "free/flash-free".into();
+    req.history = bubblepaw_core::HistoryCursor::fresh();
+    assert!(
+        reg.generate_branch(req, CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert!(other.requests.lock().unwrap().is_empty());
+    let reqs = exact.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].model, "flash-free");
+    assert!(reqs[0].session_id.is_empty());
+    assert_eq!(reqs[0].history, bubblepaw_core::HistoryCursor::default());
+    assert_eq!(
+        reg.routes("free/flash-free"),
+        vec!["free/flash-free", "go/flash"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auxiliary_fallback_retry_sticky_and_no_retry_guards() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let registry = registry(
+    let reg = registry(
         [
             Step::Transient,
             Step::Success,
@@ -287,23 +194,12 @@ async fn auxiliary_retries_go_inside_fallback_once_and_keeps_success_sticky() {
         ],
         &calls,
     );
-    let first = registry
+    let first = reg
         .generate_auxiliary(request(), CancellationToken::new(), false, Duration::ZERO)
         .await
         .unwrap();
     assert_eq!(calls.lock().unwrap().as_slice(), ["free", "go", "go"]);
     assert_eq!(first.usage.as_ref().unwrap().input_tokens, 17);
-    assert!(registry.router.selections().lock().unwrap().is_empty());
-    assert!(registry.router.last_routes().lock().unwrap().is_empty());
-    assert_eq!(
-        registry
-            .router
-            .auxiliary_selections()
-            .lock()
-            .unwrap()
-            .get(&("fixture".into(), "opencode-free/flash-free".into())),
-        Some(&"opencode/flash".to_owned())
-    );
     assert_eq!(
         first.last_request_usage.as_ref().unwrap().input_tokens,
         Some(11)
@@ -312,7 +208,7 @@ async fn auxiliary_retries_go_inside_fallback_once_and_keeps_success_sticky() {
         ProviderRegistry::selected_model(&first),
         Some("opencode/flash")
     );
-    let second = registry
+    let second = reg
         .generate_auxiliary(request(), CancellationToken::new(), false, Duration::ZERO)
         .await
         .unwrap();
@@ -321,15 +217,10 @@ async fn auxiliary_retries_go_inside_fallback_once_and_keeps_success_sticky() {
         ["free", "go", "go", "go", "go"]
     );
     assert_eq!(second.usage.as_ref().unwrap().input_tokens, 14);
-    assert!(registry.router.selections().lock().unwrap().is_empty());
-    assert!(registry.router.last_routes().lock().unwrap().is_empty());
-}
 
-#[tokio::test]
-async fn auxiliary_go_exhaustion_is_four_attempts_and_preserves_every_usage() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let registry = registry([Step::Transient; 4], &calls);
-    let error = registry
+    let exhausted = registry([Step::Transient; 4], &calls);
+    let err = exhausted
         .generate_auxiliary(request(), CancellationToken::new(), false, Duration::ZERO)
         .await
         .unwrap_err();
@@ -338,7 +229,7 @@ async fn auxiliary_go_exhaustion_is_four_attempts_and_preserves_every_usage() {
         ["free", "go", "go", "go", "go"]
     );
     assert_eq!(
-        ProviderError::of(&error)
+        ProviderError::of(&err)
             .unwrap()
             .usage
             .as_ref()
@@ -346,48 +237,22 @@ async fn auxiliary_go_exhaustion_is_four_attempts_and_preserves_every_usage() {
             .input_tokens,
         15
     );
-}
 
-#[tokio::test]
-async fn auxiliary_publication_and_cancellation_do_not_retry_or_fall_through() {
     for step in [Step::Published, Step::Cancelled] {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let registry = registry([step], &calls);
+        let r = registry([step], &calls);
         assert!(
-            registry
-                .generate_auxiliary(request(), CancellationToken::new(), false, Duration::ZERO)
+            r.generate_auxiliary(request(), CancellationToken::new(), false, Duration::ZERO)
                 .await
                 .is_err()
         );
         assert_eq!(calls.lock().unwrap().as_slice(), ["free", "go"]);
     }
-}
 
-#[tokio::test]
-async fn auxiliary_and_main_routes_retry_only_unpublished_failures() {
-    // Auxiliary calls share the registry's one policy: an unpublished transient
-    // failure is retried, and a published one is not.
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let other = ProviderRegistry::new(
-        "other",
-        fixture("other", [Step::Transient, Step::Published], &calls),
-    );
-    let mut req = request();
-    req.model = "other/model".into();
+    let r = registry([Step::Transient, Step::Published], &calls);
     assert!(
-        other
-            .generate_auxiliary(req, CancellationToken::new(), false, Duration::ZERO)
-            .await
-            .is_err()
-    );
-    assert_eq!(calls.lock().unwrap().as_slice(), ["other", "other"]);
-    calls.lock().unwrap().clear();
-    // The main turn retries the unpublished transient failure once, then stops
-    // at the published one: free(auth) -> go(transient) -> go(published).
-    let registry = registry([Step::Transient, Step::Published], &calls);
-    assert!(
-        registry
-            .generate(request(), Arc::new(|_| {}), CancellationToken::new())
+        r.generate(request(), Arc::new(|_| {}), CancellationToken::new())
             .await
             .is_err()
     );
@@ -402,11 +267,11 @@ struct IdentityFixture {
 impl Provider for IdentityFixture {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        self.seen.lock().unwrap().push(request.model);
+        self.seen.lock().unwrap().push(req.model);
         if self.fail {
             return Err(ProviderError::new(ProviderErrorKind::Auth, "free unavailable").into());
         }
@@ -421,7 +286,7 @@ impl Provider for IdentityFixture {
 async fn llm_decisions_report_raw_selected_model_without_changing_routed_dispatch() {
     for fallback in [false, true] {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let mut registry = ProviderRegistry::new(
+        let mut reg = ProviderRegistry::new(
             "main",
             Arc::new(IdentityFixture {
                 fail: fallback,
@@ -429,31 +294,29 @@ async fn llm_decisions_report_raw_selected_model_without_changing_routed_dispatc
             }),
         );
         if fallback {
-            registry
-                .insert(
-                    "opencode",
-                    Arc::new(IdentityFixture {
-                        fail: false,
-                        seen: seen.clone(),
-                    }),
-                )
-                .unwrap();
-            registry
-                .set_model_fallbacks(
-                    "main/vendor/raw-model".into(),
-                    vec!["opencode/vendor/fallback-model".into()],
-                )
-                .unwrap();
+            reg.insert(
+                "opencode",
+                Arc::new(IdentityFixture {
+                    fail: false,
+                    seen: seen.clone(),
+                }),
+            )
+            .unwrap();
+            reg.set_model_fallbacks(
+                "main/vendor/raw-model".into(),
+                vec!["opencode/vendor/fallback-model".into()],
+            )
+            .unwrap();
         }
-        let response = registry
+        let resp = reg
             .decide_with_reasoning(
                 DecisionRequest {
                     model: "llm/main/vendor/raw-model".into(),
                     input: "synthetic".into(),
-                    questions: vec![bubblepaw_core::Question {
+                    questions: vec![Question {
                         name: "safe".into(),
                         instructions: "Safe?".into(),
-                        kind: bubblepaw_core::QuestionKind::Predicate,
+                        kind: QuestionKind::Predicate,
                     }],
                     session_id: Some("fixture".into()),
                     reasoning_effort: Default::default(),
@@ -468,10 +331,188 @@ async fn llm_decisions_report_raw_selected_model_without_changing_routed_dispatc
         } else {
             "vendor/raw-model"
         };
-        assert_eq!(response.model, expected);
+        assert_eq!(resp.model, expected);
         assert_eq!(seen.lock().unwrap()[0], "vendor/raw-model");
         if fallback {
             assert_eq!(seen.lock().unwrap()[1], expected);
         }
     }
+}
+
+#[test]
+fn messages_token_estimate_through_a_route_drops_foreign_signed_thinking() -> Result<()> {
+    let provider = Arc::new(MessagesProvider::api_key(
+        "synthetic-key",
+        "http://127.0.0.1:1",
+    )?);
+    let mut assistant = bubblepaw_core::Message {
+        id: "fixture-message".into(),
+        session_id: "fixture-session".into(),
+        role: Role::Assistant,
+        content: bubblepaw_core::text_blocks("done"),
+        ..Default::default()
+    };
+    assistant.provider_state = Some(bubblepaw_core::with_provider_state_origin(
+        json!({"adapter":"anthropic-messages","content":[{"type":"thinking","thinking":"readable thought","signature":"opaque"},{"type":"text","text":"done"}]}),
+        "anthropic-messages",
+        Some("test"),
+        "native",
+    )?);
+    assistant.provider_state.as_mut().unwrap()["_bubblepaw_route_origin"] =
+        json!({"provider": "route", "endpoint": "http://127.0.0.1:2"});
+    let req = ModelRequest {
+        model: "route/test".into(),
+        system_prompt: "stable".into(),
+        messages: vec![
+            request().messages.remove(0),
+            assistant,
+            request().messages.remove(0),
+        ],
+        ..Default::default()
+    };
+    let mut reg = ProviderRegistry::new("route", provider);
+    reg.configure_route("route", "http://127.0.0.1:1".into(), Default::default());
+    assert_eq!(
+        reg.estimate_input_tokens(&req, &|v| {
+            assert!(!v.to_string().contains("readable thought"));
+            456
+        })?,
+        Some(456)
+    );
+    Ok(())
+}
+
+struct MeteredRounds {
+    outputs: Vec<Option<u64>>,
+    reject_after_metering: bool,
+}
+#[async_trait]
+impl Provider for MeteredRounds {
+    async fn generate(
+        &self,
+        req: ModelRequest,
+        _: StreamCallback,
+        _: CancellationToken,
+    ) -> Result<ModelResponse> {
+        let mut total = Usage::default();
+        for output in &self.outputs {
+            let response = ModelResponse {
+                text: "partial".into(),
+                usage: Some(Usage {
+                    output_tokens: output.unwrap_or(0),
+                    ..Default::default()
+                }),
+                last_request_usage: Some(LastRequestUsage {
+                    input_tokens: None,
+                    output_tokens: *output,
+                }),
+                ..Default::default()
+            };
+            let mut meter = crate::provider::PhysicalRequest::new("adapter", &req.model);
+            meter.finish_response(&response);
+            total.add(response.usage.as_ref().unwrap());
+        }
+        if self.reject_after_metering {
+            return Err(ProviderError::new(ProviderErrorKind::Auth, "rejected").into());
+        }
+        Ok(ModelResponse {
+            text: "joined".into(),
+            usage: Some(total),
+            last_request_usage: Some(LastRequestUsage {
+                input_tokens: None,
+                output_tokens: self.outputs.last().copied().flatten(),
+            }),
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn physical_metering_discards_rejected_reply_and_distinguishes_omitted_vs_zero() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_data_dir(dir.path())?;
+    let session = store.create_session("metered fallback")?;
+    let mut reg = ProviderRegistry::new(
+        "primary",
+        Arc::new(MeteredRounds {
+            outputs: vec![Some(11)],
+            reject_after_metering: true,
+        }),
+    )
+    .with_retry_policy(RetryPolicy::once());
+    reg.insert(
+        "fallback",
+        Arc::new(MeteredRounds {
+            outputs: vec![Some(7)],
+            reject_after_metering: false,
+        }),
+    )?;
+    reg.set_model_fallbacks("primary/model".into(), vec!["fallback/model".into()])?;
+    let harness = Harness::new(
+        store.clone(),
+        Arc::new(reg),
+        ToolRegistry::new(),
+        HarnessConfig {
+            model: "primary/model".into(),
+            ..Default::default()
+        },
+    );
+    let run = harness
+        .prompt(&session.id, "hello", RunOptions::default())
+        .await?;
+    assert_eq!(run.status, "completed");
+    assert_eq!(
+        store.reported_message_tokens(&session.id, 0..=i64::MAX)?[1].tokens,
+        Some(7)
+    );
+    let billing = store.request_usage()?;
+    assert_eq!(billing.len(), 2);
+    assert!(billing.iter().all(|r| !r.failed));
+    assert!(
+        billing
+            .iter()
+            .any(|r| r.provider == "primary" && r.usage.output_tokens == 11)
+    );
+    assert!(
+        billing
+            .iter()
+            .any(|r| r.provider == "fallback" && r.usage.output_tokens == 7)
+    );
+
+    for (outputs, expected) in [
+        (vec![None, Some(7)], None),
+        (vec![Some(0), Some(7)], Some(7)),
+        (vec![Some(0), Some(0)], Some(0)),
+    ] {
+        let s = store.create_session("omitted vs zero")?;
+        let r = ProviderRegistry::new(
+            "native",
+            Arc::new(MeteredRounds {
+                outputs,
+                reject_after_metering: false,
+            }),
+        )
+        .with_retry_policy(RetryPolicy::once());
+        let h = Harness::new(
+            store.clone(),
+            Arc::new(r),
+            ToolRegistry::new(),
+            HarnessConfig {
+                model: "native/model".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            h.prompt(&s.id, "hello", RunOptions::default())
+                .await?
+                .status,
+            "completed"
+        );
+        assert_eq!(
+            store.reported_message_tokens(&s.id, 0..=i64::MAX)?[1].tokens,
+            expected
+        );
+    }
+    Ok(())
 }

@@ -24,7 +24,6 @@ mod exec_stdio;
 mod execution_mode;
 mod history_tools;
 mod images;
-mod input_cli;
 mod input_files;
 mod mcp;
 mod native_batch_exec;

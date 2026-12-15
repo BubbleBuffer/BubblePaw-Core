@@ -8,8 +8,6 @@ mod episode_fixture;
 mod hook;
 
 mod context_growth;
-mod context_routes;
-mod context_stdio;
 mod discovery_snapshot;
 mod manual_compaction;
 mod reminder_window;

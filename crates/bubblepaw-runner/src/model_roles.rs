@@ -457,7 +457,3 @@ impl DecisionProvider for RoleDecisionProvider {
         Ok(response)
     }
 }
-
-#[cfg(test)]
-#[path = "model_roles_tests.rs"]
-mod tests;

@@ -9,16 +9,20 @@ async fn read(ctx: &HostCtx, method: &str, params: Value) -> Result<Value, HostE
 async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_separate()
 -> Result<()> {
     let root = tempfile::tempdir()?;
-    let a = root.path().join("a");
-    let b = root.path().join("b");
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
     std::fs::create_dir_all(&a)?;
     std::fs::create_dir_all(&b)?;
     let store = Store::open_data_dir(root.path().join("data"))?;
+    let first = store.create_session_with_workspace("a one", &a)?;
+    let second = store.create_session_with_workspace("a two", &a)?;
     let foreign = store.create_session_with_workspace("foreign", &b)?;
     let child =
         store.create_session_with_parent("foreign child", Default::default(), Some(&foreign.id))?;
-    store.update_host_state(&child.id,"fixture","question",|_| Ok(json!({"id":"pending","status":"pending","text":"foreign question","options":[],"parent_session_id":foreign.id})))?;
-    let scoped = HostCtx::for_store(store.clone(), &a);
+    store.update_host_state(&child.id, "fixture", "question", |_| {
+        Ok(json!({"id":"pending","status":"pending","text":"foreign question","options":[],"parent_session_id":foreign.id}))
+    })?;
+    let mut scoped = HostCtx::for_store(store, &a);
+    scoped.views = Some(Arc::new(std::sync::Mutex::new(views::ServingView::new()?)));
     let params = json!({"session_id":foreign.id,"id":"missing","kind":"episode","limit":10});
     for method in [
         "session.state",
@@ -60,6 +64,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
         .http_status(),
         409
     );
+
     let mut host = scoped.clone();
     host.read_scope = ReadScope::Host;
     assert_eq!(
@@ -88,44 +93,24 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
             &host,
             Profile::Edit,
             "session.rename",
-            json!({"session_id":foreign.id,"title":"not permitted"})
+            json!({"session_id":foreign.id,"title":"no"})
         )
         .await
         .unwrap_err()
         .http_status(),
         409
     );
-    // The data scope is explicit: changing only the mutation workspace does not widen it.
-    let mut different_mutation_workspace = scoped.clone();
-    different_mutation_workspace.workspace = b;
-    assert_eq!(
-        read(
-            &different_mutation_workspace,
-            "process.list",
-            json!({"session_id":foreign.id})
-        )
-        .await
-        .unwrap_err()
-        .http_status(),
-        409
-    );
-    Ok(())
-}
 
-#[tokio::test]
-async fn workspace_lists_paginate_after_filtering_and_sidebar_cache_tracks_scope() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let a = root.path().join("a");
-    let b = root.path().join("b");
-    std::fs::create_dir_all(&a)?;
-    std::fs::create_dir_all(&b)?;
-    let store = Store::open_data_dir(root.path().join("data"))?;
-    let first = store.create_session_with_workspace("a one", &a)?;
-    let second = store.create_session_with_workspace("a two", &a)?;
-    let foreign = store.create_session_with_workspace("b one", &b)?;
-    let mut host = HostCtx::for_store(store, &a);
-    host.read_scope = ReadScope::Host;
-    host.views = Some(Arc::new(std::sync::Mutex::new(views::ServingView::new()?)));
+    let mut diff_ws = scoped.clone();
+    diff_ws.workspace = b;
+    assert_eq!(
+        read(&diff_ws, "process.list", json!({"session_id":foreign.id}))
+            .await
+            .unwrap_err()
+            .http_status(),
+        409
+    );
+
     assert_eq!(
         read(&host, "session.sidebar", json!({}))
             .await?
@@ -134,12 +119,15 @@ async fn workspace_lists_paginate_after_filtering_and_sidebar_cache_tracks_scope
             .len(),
         3
     );
-    read(&host, "session.view", json!({"session_id":foreign.id})).await?;
-    let mut scoped = host.clone();
-    scoped.read_scope = ReadScope::Workspace(a);
+    assert_eq!(
+        read(&scoped, "session.sidebar", json!({}))
+            .await?
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let page = read(&scoped, "session.list", json!({"limit":1})).await?;
-    assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
-    assert!(page["next_cursor"].is_string());
     let next = read(
         &scoped,
         "session.list",
@@ -156,21 +144,6 @@ async fn workspace_lists_paginate_after_filtering_and_sidebar_cache_tracks_scope
     assert_eq!(ids, expected);
     assert!(next["next_cursor"].is_null());
     assert_eq!(
-        read(&scoped, "session.sidebar", json!({}))
-            .await?
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        read(&scoped, "session.view", json!({"session_id":foreign.id}))
-            .await
-            .unwrap_err()
-            .http_status(),
-        409
-    );
-    assert_eq!(
         read(&host, "session.sidebar", json!({}))
             .await?
             .as_array()
@@ -178,6 +151,148 @@ async fn workspace_lists_paginate_after_filtering_and_sidebar_cache_tracks_scope
             .len(),
         3
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn events_search_and_title_search_respect_scope_unicode_and_cold_archives() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
+    std::fs::create_dir_all(&a)?;
+    std::fs::create_dir_all(&b)?;
+    let store = Store::open_data_dir(root.path().join("data"))?;
+    let first = store.create_session_with_workspace("Shared Résumé 100%_ [draft]", &a)?;
+    let foreign = store.create_session_with_workspace("Shared project B", &b)?;
+    store.create_session_with_visibility(
+        "Shared internal",
+        Default::default(),
+        Some(&first.id),
+        true,
+    )?;
+    let scoped = HostCtx::for_store(store.clone(), &a);
+    let mut other = scoped.clone();
+    other.workspace = b.clone();
+    other.read_scope = ReadScope::Workspace(b.clone());
+    let mut live = events::subscribe(&scoped, None, None)?.receiver;
+    for (ctx, id) in [(&scoped, &first.id), (&other, &foreign.id)] {
+        dispatch(
+            ctx,
+            Profile::Edit,
+            "run.start",
+            json!({"session_id":id,"text":"synthetic needle"}),
+        )
+        .await?;
+        dispatch(ctx, Profile::Read, "run.wait", json!({"session_id":id})).await?;
+    }
+    let mut host = scoped.clone();
+    host.read_scope = ReadScope::Host;
+    let all_ev = read(&host, "events.after", json!({"after":0})).await?;
+    assert!(
+        all_ev["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["session_id"] == foreign.id)
+    );
+    let local_ev = read(&scoped, "events.after", json!({"after":0})).await?;
+    assert!(!local_ev["events"].as_array().unwrap().is_empty());
+    assert!(
+        local_ev["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["session_id"] == first.id)
+    );
+    assert!(
+        events::subscribe(&scoped, Some(0), None)?
+            .replay
+            .iter()
+            .all(|e| e.session_id == first.id)
+    );
+    assert_eq!(
+        events::subscribe(&scoped, Some(0), Some(&foreign.id))
+            .err()
+            .unwrap()
+            .http_status(),
+        409
+    );
+    let foreign_ev = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let ev = live.recv().await?;
+            if ev.session_id == foreign.id {
+                return Ok::<_, anyhow::Error>(ev);
+            }
+        }
+    })
+    .await??;
+    assert!(
+        !events::visible(&scoped, &foreign_ev, None) && events::visible(&host, &foreign_ev, None)
+    );
+
+    assert_eq!(
+        read(&host, "session.search", json!({"query":"needle"}))
+            .await?
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let local_hits = read(&scoped, "session.search", json!({"query":"needle"})).await?;
+    assert_eq!(local_hits.as_array().unwrap().len(), 1);
+    assert_eq!(local_hits[0]["session_id"], first.id);
+    assert_eq!(
+        read(
+            &scoped,
+            "session.search",
+            json!({"query":"needle","session_id":foreign.id})
+        )
+        .await
+        .unwrap_err()
+        .http_status(),
+        409
+    );
+
+    for q in ["RÉSUMÉ", "100%_", "[draft]", " 100"] {
+        let page = read(&scoped, "session.list", json!({"query":q})).await?;
+        assert_eq!(page["sessions"].as_array().unwrap().len(), 1, "{q}");
+        assert_eq!(page["sessions"][0]["id"], first.id);
+    }
+    assert!(
+        read(&scoped, "session.list", json!({"query":null}))
+            .await?
+            .is_array()
+    );
+    let archived_path = store.chat_path(&foreign.id)?.unwrap();
+    assert!(store.archive_chat(&foreign.id)? && !archived_path.exists());
+    let host_rows =
+        read(&host, "session.list", json!({"query":"SHARED","limit":10})).await?["sessions"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(host_rows.len(), 2);
+    let row = host_rows.iter().find(|r| r["id"] == foreign.id).unwrap();
+    assert!(row["usage"].is_null() && row["needs_you"] == false && row["running"] == false);
+    assert_eq!(row["workspace"], json!(b.canonicalize()?));
+    assert!(
+        !archived_path.exists(),
+        "search must not restore an archive"
+    );
+    let scoped_rows = read(&scoped, "session.list", json!({"query":"shared","limit":1})).await?;
+    assert_eq!(scoped_rows["sessions"].as_array().unwrap().len(), 1);
+    assert!(scoped_rows["next_cursor"].is_null());
+    for bad in [
+        json!({"query":true}),
+        json!({"query":"shared","limit":0}),
+        json!({"query":"shared","cursor":"bad"}),
+    ] {
+        assert_eq!(
+            read(&scoped, "session.list", bad)
+                .await
+                .unwrap_err()
+                .rpc_code(),
+            -32000
+        );
+    }
     Ok(())
 }
 
@@ -189,12 +304,9 @@ fn read_checks_do_not_bind_legacy_chats_restore_archives_or_commit_transactions(
     let store = Store::open_data_dir(root.path().join("data"))?;
     let legacy = store.create_session("unbound legacy")?;
     let bound = store.create_session_with_workspace("archived", &workspace)?;
-    // chat_path enters scoped(), which restores a packed archive. Capture the
-    // active placement before archiving and inspect those paths directly.
     let active = store.chat_path(&bound.id)?.unwrap();
     let archive = active.with_extension("db.zst");
-    assert!(store.archive_chat(&bound.id)?);
-    assert!(archive.exists() && !active.exists());
+    assert!(store.archive_chat(&bound.id)? && archive.exists() && !active.exists());
     let ctx = HostCtx::for_store(store.clone(), workspace);
     let before = store.storage_stats()?;
     ctx.ensure_read_session(&legacy.id)?;

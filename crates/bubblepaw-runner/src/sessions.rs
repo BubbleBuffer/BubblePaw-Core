@@ -80,15 +80,14 @@ pub fn prune_archives(store: &Store, days: Option<u32>) -> Result<Vec<String>> {
 }
 
 #[cfg(test)]
-mod storage_policy_tests {
+mod tests {
     use super::*;
     use bubblepaw_core::{ContextStrategy, RootStoragePolicy, StoreOptions};
 
     #[test]
     fn archived_retention_respects_root_policy_and_only_old_chats_use_host_fallback() -> Result<()>
     {
-        let data = tempfile::tempdir()?;
-        let workspace = tempfile::tempdir()?;
+        let (data, workspace) = (tempfile::tempdir()?, tempfile::tempdir()?);
         let store = Store::open_data_dir(data.path())?;
         let policy = RootStoragePolicy {
             store: StoreOptions {
@@ -117,85 +116,48 @@ mod storage_policy_tests {
             assert!(store.archive_chat(root)?);
         }
         let removed = prune_archives(&store, Some(0))?;
-        assert!(removed.contains(&expire.id));
-        assert!(removed.contains(&old.id));
-        assert!(!removed.contains(&keep.id));
-        assert_eq!(store.list_sessions()?.len(), 1);
-        assert_eq!(store.list_sessions()?[0].id, keep.id);
+        assert!(
+            removed.contains(&expire.id)
+                && removed.contains(&old.id)
+                && !removed.contains(&keep.id)
+        );
+        assert!(store.list_sessions()?.len() == 1 && store.list_sessions()?[0].id == keep.id);
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
-    fn rename_command_accepts_valid_title() {
-        assert_eq!(rename_command("/rename Weekly notes"), Some("Weekly notes"));
-        assert_eq!(
-            rename_command("/rename Rename refactor"),
-            Some("Rename refactor")
-        );
-    }
-
-    #[test]
-    fn rename_command_rejects_lookalike_prefix() {
-        assert_eq!(rename_command("/renamex"), None);
-        assert_eq!(rename_command("/renamed Weekly notes"), None);
-        assert_eq!(rename_command("/rename: Weekly notes"), None);
-        assert_eq!(rename_command("/renam"), None);
-        assert_eq!(rename_command("rename Weekly notes"), None);
-    }
-
-    #[test]
-    fn rename_command_reports_blank_title() {
-        assert_eq!(rename_command("/rename"), Some(""));
-        assert_eq!(rename_command("/rename   "), Some(""));
-        assert_eq!(rename_command("  /rename  "), Some(""));
-        assert!(title(rename_command("/rename   "), "New session").is_err());
-    }
-
-    #[test]
-    fn rename_command_trims_surrounding_whitespace() {
-        assert_eq!(
-            rename_command("  /rename   Weekly notes  "),
-            Some("Weekly notes")
-        );
-        assert_eq!(
-            rename_command("/rename\tWeekly notes\t"),
-            Some("Weekly notes")
-        );
-        assert_eq!(
-            rename_command("/rename\nWeekly notes\n"),
-            Some("Weekly notes")
-        );
-    }
-
-    #[test]
-    fn title_accepts_trimmed_value_and_default() {
+    fn rename_command_and_title_caps() {
+        for (input, expected) in [
+            ("/rename Weekly notes", Some("Weekly notes")),
+            ("  /rename   Weekly notes  ", Some("Weekly notes")),
+            ("/rename\tWeekly notes\t", Some("Weekly notes")),
+            ("/rename\nWeekly notes\n", Some("Weekly notes")),
+            ("/rename", Some("")),
+            ("  /rename  ", Some("")),
+            ("/renamex", None),
+            ("/renamed Weekly notes", None),
+            ("/rename: Weekly notes", None),
+            ("rename Weekly notes", None),
+        ] {
+            assert_eq!(rename_command(input), expected, "{input:?}");
+        }
         assert_eq!(
             title(Some("  Weekly notes  "), "New session").unwrap(),
             "Weekly notes"
         );
-        assert_eq!(title(None, "New session").unwrap(), "New session");
         assert_eq!(title(None, "  New session  ").unwrap(), "New session");
-        assert!(title(Some("   "), "  New session  ").is_err());
-        assert!(title(None, "   ").is_err());
-    }
-
-    #[test]
-    fn title_enforces_byte_limit() {
-        let at_limit = "a".repeat(MAX_TITLE_BYTES);
-        assert_eq!(
-            title(Some(at_limit.as_str()), "New session").unwrap(),
-            at_limit
+        assert!(
+            title(rename_command("/rename   "), "New session").is_err()
+                && title(None, "   ").is_err()
         );
-        let over_limit = "a".repeat(MAX_TITLE_BYTES + 1);
-        assert!(title(Some(over_limit.as_str()), "New session").is_err());
-        // The limit is in bytes: 129 two-byte characters exceed 256 bytes.
+        let at_limit = "a".repeat(MAX_TITLE_BYTES);
+        assert_eq!(title(Some(&at_limit), "New session").unwrap(), at_limit);
+        let over = "a".repeat(MAX_TITLE_BYTES + 1);
         let multibyte = "é".repeat(MAX_TITLE_BYTES / 2 + 1);
         assert!(multibyte.chars().count() <= MAX_TITLE_BYTES);
-        assert!(title(Some(multibyte.as_str()), "New session").is_err());
+        assert!(
+            title(Some(&over), "New session").is_err()
+                && title(Some(&multibyte), "New session").is_err()
+        );
     }
 }

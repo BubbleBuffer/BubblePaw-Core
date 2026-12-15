@@ -5,16 +5,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use bubblepaw_core::{
-    CancellationToken, ModelResponse, ProviderError, ProviderErrorKind, QuotaReading, QuotaSource,
-    Store,
-};
 use bubblepaw_runner::{
     opencode_console::{
         ConsoleClient, ConsoleCredential, OpenCodeUsagePoller, Sleeper, credential_path,
         delete_credential, parse_go_status, read_credential, write_credential,
     },
-    quota::{LimitAction, QuotaHost, classify_limit},
     quota_sources::{UsagePollOutcome, UsagePollStatus},
 };
 use chrono::{DateTime, Duration, Utc};
@@ -26,7 +21,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration as StdDuration,
 };
 
 #[derive(Default)]
@@ -37,6 +31,7 @@ struct Fake {
     go_tokens: Mutex<Vec<String>>,
     go_calls: AtomicUsize,
 }
+
 fn check_headers(h: &HeaderMap) -> String {
     assert!(
         h["user-agent"].to_str().unwrap().starts_with("bubblepaw/") && h["x-org-id"] == "org_1"
@@ -48,6 +43,7 @@ fn check_headers(h: &HeaderMap) -> String {
         .unwrap()
         .to_owned()
 }
+
 async fn serve(fake: Arc<Fake>) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route("/console/auth/device/code", post(|| async {
@@ -77,18 +73,21 @@ fn now() -> DateTime<Utc> {
         .unwrap()
         .with_timezone(&Utc)
 }
-fn go_status(used: &str, resets_at: &str, use_balance: bool) -> Value {
-    json!({"product":"go-plus","useBalance":use_balance,"access":{"startsAt":"2026-10-01T00:00:00Z","endsAt":"2026-11-01T00:00:00Z","meters":{
+
+fn go_status(used: &str, resets_at: &str) -> Value {
+    json!({"product":"go-plus","useBalance":true,"access":{"startsAt":"2026-10-01T00:00:00Z","endsAt":"2026-11-01T00:00:00Z","meters":{
         "fiveHour":{"startsAt":"2026-10-21T10:00:00Z","resetsAt":resets_at,"limitMicroCents":"4800000000","usedMicroCents":used},
         "week":{"startsAt":"2026-10-19T00:00:00Z","resetsAt":"2026-10-26T00:00:00Z","limitMicroCents":"12000000000","usedMicroCents":"3000000000"},
         "month":{"resetsAt":"2026-11-01T00:00:00Z","limitMicroCents":"24000000000","usedMicroCents":"0"}}}})
 }
+
 fn granted(a: &str, r: &str) -> (u16, Value) {
     (
         200,
         json!({"access_token":a,"refresh_token":r,"expires_in":2_592_000,"org_id":"org_1","token_type":"Bearer"}),
     )
 }
+
 fn credential(a: &str, r: &str, exp: DateTime<Utc>) -> ConsoleCredential {
     ConsoleCredential {
         access_token: a.into(),
@@ -97,9 +96,6 @@ fn credential(a: &str, r: &str, exp: DateTime<Utc>) -> ConsoleCredential {
         org_id: "org_1".into(),
     }
 }
-
-#[path = "opencode_console/login.rs"]
-mod login;
 
 struct Setup {
     fake: Arc<Fake>,
@@ -120,6 +116,7 @@ impl Setup {
             .await
     }
 }
+
 async fn setup(stored: Option<ConsoleCredential>) -> Setup {
     let _d = tempfile::tempdir().unwrap();
     let path = credential_path(_d.path(), "opencode").unwrap();
@@ -127,7 +124,7 @@ async fn setup(stored: Option<ConsoleCredential>) -> Setup {
         write_credential(&path, &c).unwrap();
     }
     let fake = Arc::new(Fake::default());
-    *fake.go_body.lock().unwrap() = go_status("53819227", "2026-10-21T15:00:00Z", true);
+    *fake.go_body.lock().unwrap() = go_status("53819227", "2026-10-21T15:00:00Z");
     let (base, srv) = serve(fake.clone()).await;
     let p = OpenCodeUsagePoller::new(
         "opencode",
@@ -144,13 +141,88 @@ async fn setup(stored: Option<ConsoleCredential>) -> Setup {
         path,
     }
 }
+
 fn stored_tokens(path: &Path) -> (String, String) {
     let (c, _) = read_credential(path).unwrap();
     (c.access_token, c.refresh_token)
 }
 
 #[tokio::test]
-async fn polling_freshness_floor_token_refresh_and_backoff_contracts() {
+async fn device_login_credentials_redaction_and_go_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = credential_path(dir.path(), "opencode").unwrap();
+    assert!(path.ends_with("auth/opencode-console-opencode.json"));
+    assert!(credential_path(dir.path(), "../x").is_err());
+    let stored = credential("acc-a", "ref-a", now());
+    write_credential(&path, &stored).unwrap();
+    assert_eq!(read_credential(&path).unwrap().0, stored);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(delete_credential(&path).unwrap() && !delete_credential(&path).unwrap());
+
+    let fake = Arc::new(Fake::default());
+    fake.token_replies.lock().unwrap().extend([
+        (400, json!({"error": "authorization_pending"})),
+        (400, json!({"error": "slow_down"})),
+        granted("acc-secret-1", "ref-secret-1"),
+    ]);
+    let (base, srv) = serve(fake).await;
+    let sleeps = Arc::new(Mutex::new(Vec::new()));
+    let r = sleeps.clone();
+    let sleeper: Sleeper = Arc::new(move |d| {
+        r.lock().unwrap().push(d.as_secs());
+        Box::pin(async {})
+    });
+    let mut out = Vec::new();
+    let cred = ConsoleClient::with_base_url(&base)
+        .unwrap()
+        .device_login(&mut out, &sleeper)
+        .await
+        .unwrap();
+    srv.abort();
+    let out = String::from_utf8(out).unwrap();
+    assert!(cred.access_token == "acc-secret-1" && *sleeps.lock().unwrap() == [5, 5, 10]);
+    assert!(out.contains("/console/device?code=ABCD-EFGH") && !out.contains("acc-secret-1"));
+    assert!(!format!("{cred:?}").contains("acc-secret-1"));
+
+    let fake2 = Arc::new(Fake::default());
+    fake2
+        .token_replies
+        .lock()
+        .unwrap()
+        .push_back((400, json!({"error": "expired_token"})));
+    let (base2, srv2) = serve(fake2).await;
+    let err = ConsoleClient::with_base_url(&base2)
+        .unwrap()
+        .device_login(&mut Vec::new(), &sleeper)
+        .await
+        .unwrap_err();
+    srv2.abort();
+    assert!(format!("{err:#}").contains("bubblepaw login opencode"));
+
+    let bill = json!({"billingMode":"prepaid","balanceMicroCents":"1032160675","availableMicroCents":"1032160675"});
+    let st = go_status("53819227", "2026-10-21T15:00:00Z");
+    let readings = parse_go_status("opencode", "opencode", &st, Some(&bill), now());
+    let wins: Vec<_> = readings.iter().map(|x| x.window.as_str()).collect();
+    assert_eq!(wins, ["five_hour", "week", "month", "credits"]);
+    assert!(
+        (readings[1].used_percent - 25.0).abs() < 1e-9
+            && readings[3].balance.as_deref() == Some("10.32")
+    );
+    assert!(
+        parse_go_status("opencode", "opencode", &json!({"access":{"meters":{}}}), None, now())
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn poller_freshness_floor_refresh_redaction_401_and_backoff() {
     let s0 = setup(None).await;
     assert_eq!(
         s0.poll(0, None, true).await.status,
@@ -237,7 +309,7 @@ async fn polling_freshness_floor_token_refresh_and_backoff_contracts() {
         now() + Duration::days(20),
     )))
     .await;
-    sb.fake.go_codes.lock().unwrap().extend([500, 429]);
+    sb.fake.go_codes.lock().unwrap().push_back(500);
     assert_eq!(
         sb.poll(0, None, true).await.status,
         UsagePollStatus::Backoff

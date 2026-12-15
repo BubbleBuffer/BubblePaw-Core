@@ -8,8 +8,6 @@ pub mod attachments;
 pub mod catalog;
 pub mod config;
 pub mod context;
-#[cfg(test)]
-mod environment_tests;
 pub mod environments;
 mod error;
 pub mod events;
@@ -24,13 +22,9 @@ mod provider_tests;
 pub mod providers;
 pub mod questions;
 #[cfg(test)]
-mod read_scope_event_tests;
-#[cfg(test)]
 mod read_scope_tests;
 pub mod remote_settings;
 pub mod rpc;
-#[cfg(test)]
-mod rpc_tests;
 pub mod runs;
 mod runtime;
 mod services;
@@ -40,8 +34,6 @@ mod session_ops;
 #[cfg(test)]
 mod session_row_tests;
 pub mod sessions;
-#[cfg(test)]
-mod storage_tests;
 #[cfg(test)]
 mod tests;
 pub mod trust;

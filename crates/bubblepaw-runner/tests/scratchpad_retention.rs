@@ -19,9 +19,8 @@ fn set_modified(path: &Path, time: SystemTime) -> Result<()> {
             tv_nsec: duration.subsec_nanos().into(),
         };
         let stamps = [stamp, stamp];
-        // SAFETY: the CString and two timespec values outlive the syscall. The
-        // flag updates the link itself and cannot alter its outside target.
-        let result = unsafe {
+        // SAFETY: CString and timespec array outlive the syscall; NOFOLLOW avoids altering targets.
+        let rc = unsafe {
             libc::utimensat(
                 libc::AT_FDCWD,
                 path.as_ptr(),
@@ -29,7 +28,7 @@ fn set_modified(path: &Path, time: SystemTime) -> Result<()> {
                 libc::AT_SYMLINK_NOFOLLOW,
             )
         };
-        if result != 0 {
+        if rc != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
         return Ok(());
@@ -39,7 +38,6 @@ fn set_modified(path: &Path, time: SystemTime) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // Backup semantics + OPEN_REPARSE_POINT: timestamp junction itself.
         options
             .custom_flags(0x02000000 | 0x00200000)
             .access_mode(0x100);
@@ -71,9 +69,8 @@ fn age_tree(path: &Path) -> Result<()> {
 }
 
 #[test]
-fn retention_requires_old_nested_contents_and_no_live_host_lease() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
+fn workspace_lease_refresh_recent_content_and_cleanup_retention() -> Result<()> {
+    let (data, workspace) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let first = ScratchpadStore::new(data.path())?;
     let lease = first.lease_workspace(workspace.path())?;
     fs::create_dir(lease.path.join("nested"))?;
@@ -82,7 +79,7 @@ fn retention_requires_old_nested_contents_and_no_live_host_lease() -> Result<()>
     let second = ScratchpadStore::new(data.path())?;
     assert_eq!(second.sweep_workspace()?, 0, "live host retains old files");
     drop(first);
-    assert_eq!(second.sweep_workspace()?, 0, "a cloned lease remains live");
+    assert_eq!(second.sweep_workspace()?, 0, "cloned lease remains live");
     let path = lease.path.clone();
     drop(lease);
     set_modified(&path.join("nested/file"), SystemTime::now())?;
@@ -93,66 +90,45 @@ fn retention_requires_old_nested_contents_and_no_live_host_lease() -> Result<()>
     );
     age_tree(&path)?;
     assert_eq!(second.sweep_workspace()?, 1);
-    assert!(!path.exists());
-    assert_eq!(second.sweep_workspace()?, 0);
-    Ok(())
-}
+    assert!(!path.exists() && second.sweep_workspace()? == 0);
 
-#[test]
-fn reacquiring_an_old_workspace_refreshes_last_use_before_sweep() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let path = {
-        let service = ScratchpadStore::new(data.path())?;
-        service.lease_workspace(workspace.path())?.path
-    };
-    fs::write(path.join("script.txt"), "old script")?;
-    age_tree(&path)?;
+    let (data2, ws2) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let p2 = ScratchpadStore::new(data2.path())?
+        .lease_workspace(ws2.path())?
+        .path;
+    fs::write(p2.join("script.txt"), "old script")?;
+    age_tree(&p2)?;
     {
-        let active = ScratchpadStore::new(data.path())?;
-        active.lease_workspace(workspace.path())?;
-        assert!(
-            SystemTime::now().duration_since(fs::metadata(path.join(".last-used"))?.modified()?)?
-                < WORKSPACE_SCRATCH_MAX_AGE,
-            "reacquiring an empty marker must explicitly refresh its timestamp"
-        );
-        assert_eq!(active.sweep_workspace()?, 0);
+        let active = ScratchpadStore::new(data2.path())?;
+        active.lease_workspace(ws2.path())?;
+        let age =
+            SystemTime::now().duration_since(fs::metadata(p2.join(".last-used"))?.modified()?)?;
+        assert!(age < WORKSPACE_SCRATCH_MAX_AGE && active.sweep_workspace()? == 0);
     }
-    let sweeper = ScratchpadStore::new(data.path())?;
-    assert_eq!(sweeper.sweep_workspace()?, 0, "last use survives host exit");
-    assert_eq!(fs::read_to_string(path.join("script.txt"))?, "old script");
-    Ok(())
-}
+    assert_eq!(ScratchpadStore::new(data2.path())?.sweep_workspace()?, 0);
+    assert_eq!(fs::read_to_string(p2.join("script.txt"))?, "old script");
 
-#[test]
-fn cleanup_registration_does_not_prolong_a_workspace_host_lease() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
+    let (data3, ws3) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let store = bubblepaw_core::Store::in_memory()?;
     let session = store.create_session("cleanup lease")?;
-    let path = {
-        let service = ScratchpadStore::new(data.path())?;
-        service
-            .for_session(&store, &session.id, workspace.path())?
-            .workspace
-    };
-    age_tree(&path)?;
-    assert_eq!(ScratchpadStore::new(data.path())?.sweep_workspace()?, 1);
-    assert!(
-        store.session(&session.id).is_ok(),
-        "the Store remains alive while the host lease is gone"
-    );
+    let p3 = ScratchpadStore::new(data3.path())?
+        .for_session(&store, &session.id, ws3.path())?
+        .workspace;
+    age_tree(&p3)?;
+    assert_eq!(ScratchpadStore::new(data3.path())?.sweep_workspace()?, 1);
+    assert!(store.session(&session.id).is_ok());
     Ok(())
 }
 
 fn old_scratch_with_outside_link(link: impl Fn(&Path, &Path)) -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
-    let outside = tempfile::tempdir()?;
-    let path = {
-        let service = ScratchpadStore::new(data.path())?;
-        service.lease_workspace(workspace.path())?.path
-    };
+    let (data, workspace, outside) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
+    let path = ScratchpadStore::new(data.path())?
+        .lease_workspace(workspace.path())?
+        .path;
     fs::create_dir(outside.path().join("nested"))?;
     let sentinel = outside.path().join("nested/sentinel.txt");
     fs::write(&sentinel, "outside must survive")?;
@@ -160,12 +136,9 @@ fn old_scratch_with_outside_link(link: impl Fn(&Path, &Path)) -> Result<()> {
     fs::create_dir(path.join("nested"))?;
     link(&path.join("nested/outside"), outside.path());
     age_tree(&path)?;
-    // The target remains recent: following it during the age scan would retain
-    // scratch incorrectly, while following it during removal would lose data.
     assert_eq!(fs::metadata(&sentinel)?.modified()?, modified);
     assert_eq!(ScratchpadStore::new(data.path())?.sweep_workspace()?, 1);
-    assert!(!path.exists());
-    assert!(outside.path().join("nested").is_dir());
+    assert!(!path.exists() && outside.path().join("nested").is_dir());
     assert_eq!(fs::read_to_string(&sentinel)?, "outside must survive");
     assert_eq!(fs::metadata(sentinel)?.modified()?, modified);
     Ok(())
@@ -211,8 +184,7 @@ impl Drop for ChildGuard {
 
 #[test]
 fn workspace_leases_exclude_sweeping_across_processes() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let workspace = tempfile::tempdir()?;
+    let (data, workspace) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let ready = data.path().join("lease-ready");
     let mut child = ChildGuard(
         Command::new(std::env::current_exe()?)

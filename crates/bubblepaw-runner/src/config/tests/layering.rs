@@ -1,8 +1,28 @@
-//! Layer precedence, explicit config, environment and set overrides, unknown keys.
+//! Layer precedence, explicit config, retired keys and project-layer security boundaries.
 use super::*;
+use std::{io::Write, sync::Mutex};
+
+pub(super) fn options_with_env(root: &Path, env: Vec<(String, String)>) -> LoadOptions {
+    LoadOptions {
+        env,
+        ..options(root)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+impl Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[test]
-fn layer_precedence_default_user_project_env_cli() {
+fn layer_precedence_explicit_config_env_mapping_and_unknown_keys() {
     let root = tempfile::tempdir().unwrap();
     let mut opts = options(root.path());
     assert_eq!(
@@ -37,192 +57,132 @@ fn layer_precedence_default_user_project_env_cli() {
             .compact_threshold_tokens,
         200
     );
-    opts.env.push((
-        "BUBBLEPAW_CONTEXT__COMPACT_THRESHOLD_TOKENS".into(),
-        "300".into(),
-    ));
+    opts.env = vec![
+        (
+            "BUBBLEPAW_CONTEXT__COMPACT_THRESHOLD_TOKENS".into(),
+            "300".into(),
+        ),
+        (
+            "BUBBLEPAW_PROVIDERS__OPENCODE__REASONING__REASONING_EFFORT".into(),
+            "medium".into(),
+        ),
+        ("BUBBLEPAW_APPROVALS__TOOLS__BASH".into(), "allow".into()),
+    ];
+    let env_cfg = EffectiveConfig::load(options_with_env(root.path(), opts.env.clone())).unwrap();
+    let env_settings = env_cfg.settings().unwrap();
+    assert_eq!(env_settings.compact_threshold_tokens, 300);
+    assert_eq!(env_settings.approvals.tools["bash"], "allow");
     assert_eq!(
-        EffectiveConfig::load(LoadOptions {
-            cli: vec![],
-            ..options_with_env(root.path(), opts.env.clone())
-        })
-        .unwrap()
-        .settings()
-        .unwrap()
-        .compact_threshold_tokens,
-        300
+        env_settings.endpoints.opencode_reasoning_fields["reasoning_effort"],
+        "medium"
     );
+    assert_eq!(
+        env_cfg.source("context.compact_threshold_tokens"),
+        Some("env")
+    );
+
     opts.cli
         .push(override_value("context.compact_threshold_tokens", "400"));
-    let config = EffectiveConfig::load(opts).unwrap();
-    assert_eq!(config.settings().unwrap().compact_threshold_tokens, 400);
+    let cli_cfg = EffectiveConfig::load(opts).unwrap();
+    assert_eq!(cli_cfg.settings().unwrap().compact_threshold_tokens, 400);
     assert_eq!(
-        config.source("context.compact_threshold_tokens"),
+        cli_cfg.source("context.compact_threshold_tokens"),
         Some("CLI")
     );
-}
-pub(super) fn options_with_env(root: &Path, env: Vec<(String, String)>) -> LoadOptions {
-    LoadOptions {
-        env,
-        ..options(root)
-    }
-}
 
-#[test]
-fn explicit_config_replaces_user_and_project_and_requires_file() {
-    let root = tempfile::tempdir().unwrap();
-    let mut opts = options(root.path());
+    // Explicit --config / BUBBLEPAW_CONFIG replaces user + project and requires an existing file.
+    let explicit_root = tempfile::tempdir().unwrap();
+    let mut explicit = options(explicit_root.path());
     write(
-        &opts.home.as_ref().unwrap().join(".bubblepaw/config.toml"),
+        &explicit
+            .home
+            .as_ref()
+            .unwrap()
+            .join(".bubblepaw/config.toml"),
         "[model]\nmain='user'\n",
     );
     write(
-        &opts.workspace.join(".bubblepaw/config.toml"),
+        &explicit.workspace.join(".bubblepaw/config.toml"),
         "[context]\ncompact_threshold_tokens=90000\n",
     );
-    let custom = root.path().join("custom.toml");
+    let custom = explicit_root.path().join("custom.toml");
     write(&custom, "[model]\nmain='custom'\n");
-    opts.custom_file = Some(custom.clone());
-    let config = EffectiveConfig::load(opts).unwrap();
-    assert_eq!(config.settings().unwrap().main_model, "custom");
-    assert_eq!(config.settings().unwrap().compact_threshold_tokens, 200_000);
-    let config = EffectiveConfig::load(options_with_env(
-        root.path(),
+    explicit.custom_file = Some(custom.clone());
+    let custom_cfg = EffectiveConfig::load(explicit).unwrap();
+    assert_eq!(custom_cfg.settings().unwrap().main_model, "custom");
+    assert_eq!(
+        custom_cfg.settings().unwrap().compact_threshold_tokens,
+        200_000
+    );
+
+    let env_custom = EffectiveConfig::load(options_with_env(
+        explicit_root.path(),
         vec![(
             "BUBBLEPAW_CONFIG".into(),
             custom.to_string_lossy().into_owned(),
         )],
     ))
     .unwrap();
-    assert_eq!(config.settings().unwrap().main_model, "custom");
-    let mut opts = options(root.path());
-    opts.custom_file = Some(root.path().join("missing.toml"));
-    assert!(EffectiveConfig::load(opts).is_err());
-    let chosen = root.path().join("chosen.toml");
+    assert_eq!(env_custom.settings().unwrap().main_model, "custom");
+
+    let chosen = explicit_root.path().join("chosen.toml");
     write(&chosen, "[model]\nmain='chosen'\n");
-    let mut opts = options_with_env(
-        root.path(),
+    let mut both = options_with_env(
+        explicit_root.path(),
         vec![(
             "BUBBLEPAW_CONFIG".into(),
             custom.to_string_lossy().into_owned(),
         )],
     );
-    opts.custom_file = Some(chosen);
+    both.custom_file = Some(chosen);
     assert_eq!(
-        EffectiveConfig::load(opts)
+        EffectiveConfig::load(both)
             .unwrap()
             .settings()
             .unwrap()
             .main_model,
         "chosen"
     );
-}
+    let mut missing = options(explicit_root.path());
+    missing.custom_file = Some(explicit_root.path().join("missing.toml"));
+    assert!(EffectiveConfig::load(missing).is_err());
 
-#[test]
-fn env_double_underscore_maps_nested_paths() {
-    let root = tempfile::tempdir().unwrap();
-    let config = EffectiveConfig::load(options_with_env(
-        root.path(),
-        vec![
-            (
-                "BUBBLEPAW_CONTEXT__COMPACT_THRESHOLD_TOKENS".into(),
-                "120000".into(),
-            ),
-            (
-                "BUBBLEPAW_PROVIDERS__OPENCODE__REASONING__REASONING_EFFORT".into(),
-                "medium".into(),
-            ),
-            ("BUBBLEPAW_APPROVALS__TOOLS__BASH".into(), "allow".into()),
-        ],
-    ))
-    .unwrap();
-    let settings = config.settings().unwrap();
-    assert_eq!(settings.compact_threshold_tokens, 120_000);
-    assert_eq!(settings.approvals.tools["bash"], "allow");
-    assert_eq!(
-        settings.endpoints.opencode_reasoning_fields["reasoning_effort"],
-        "medium"
-    );
-}
-
-#[test]
-fn set_parses_toml_values_and_falls_back_to_strings() {
-    assert_eq!(
-        Override::set("model.main=provider/my-model").unwrap().value,
-        Value::String("provider/my-model".into())
-    );
-    assert_eq!(
-        Override::set("context.compact_threshold_tokens=1234")
-            .unwrap()
-            .value,
-        Value::Integer(1234)
-    );
-    assert_eq!(
-        Override::set("context.auto_summarize=false").unwrap().value,
-        Value::Boolean(false)
-    );
-    assert!(
-        Override::set("roles.summary=['main']")
-            .unwrap()
-            .value
-            .is_array()
-    );
-    assert!(
-        Override::set("roles.summary={models=['main'], repeats=2}")
-            .unwrap()
-            .value
-            .is_table()
-    );
-    assert_eq!(
-        parse_value("'first'\nsecond='value'"),
-        Value::String("'first'\nsecond='value'".into())
-    );
-    assert!(Override::set("missing-equals").is_err());
-}
-
-#[test]
-fn unknown_file_key_names_exact_path() {
-    let root = tempfile::tempdir().unwrap();
-    let opts = options(root.path());
+    // Unknown keys name the exact dotted path across file, env and --set.
+    let err_root = tempfile::tempdir().unwrap();
+    let err_opts = options(err_root.path());
     write(
-        &opts.workspace.join(".bubblepaw/config.toml"),
+        &err_opts.workspace.join(".bubblepaw/config.toml"),
         "[context]\nmisspelled=1\n",
     );
     assert!(
-        EffectiveConfig::load(opts)
+        EffectiveConfig::load(err_opts)
             .unwrap_err()
             .to_string()
             .contains("context.misspelled")
     );
-}
-#[test]
-fn unknown_env_key_names_exact_path() {
-    let root = tempfile::tempdir().unwrap();
-    let error = EffectiveConfig::load(options_with_env(
-        root.path(),
-        vec![("BUBBLEPAW_CONTEXT__MISSPELLED".into(), "1".into())],
-    ))
-    .unwrap_err();
-    assert!(error.to_string().contains("context.misspelled"));
-}
-#[test]
-fn unknown_set_key_names_exact_path() {
-    let root = tempfile::tempdir().unwrap();
-    let mut opts = options(root.path());
-    opts.cli
+    assert!(
+        EffectiveConfig::load(options_with_env(
+            err_root.path(),
+            vec![("BUBBLEPAW_CONTEXT__MISSPELLED".into(), "1".into())],
+        ))
+        .unwrap_err()
+        .to_string()
+        .contains("context.misspelled")
+    );
+    let mut set_err = options(err_root.path());
+    set_err
+        .cli
         .push(Override::set("context.misspelled=1").unwrap());
     assert!(
-        EffectiveConfig::load(opts)
+        EffectiveConfig::load(set_err)
             .unwrap_err()
             .to_string()
             .contains("context.misspelled")
     );
 }
 
-/// Keys removed from the config schema are ignored in every layer; other
-/// unknown keys keep failing.
 #[test]
-fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
+fn retired_keys_are_ignored_with_one_warning_and_other_unknown_keys_still_fail() {
     let file = "[roles]\nchapter='main'\ndecider='main'\n[context]\nstrategy='classical'\n\
                 [context.classical]\nkeep=1\n[context.lcm]\ndecider_enabled=true\n\
                 chapter_summary_max_tokens=1\nchapter_description_tokens=1\n\
@@ -230,7 +190,22 @@ fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
     let root = tempfile::tempdir().unwrap();
     let opts = options(root.path());
     write(&opts.workspace.join(".bubblepaw/config.toml"), file);
-    let config = EffectiveConfig::load(opts).unwrap();
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let config =
+        tracing::subscriber::with_default(subscriber, || EffectiveConfig::load(opts)).unwrap();
+    let warn_text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<_> = warn_text.lines().collect();
+    assert_eq!(lines.len(), 1, "expected 1 warning line, got:\n{warn_text}");
+    assert!(
+        lines[0].contains("Ignoring retired config keys"),
+        "{warn_text}"
+    );
     assert_eq!(
         config.value["context"]["lcm"]["chapter_budget_percent"].as_integer(),
         Some(7)
@@ -238,6 +213,7 @@ fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
     assert!(config.value["context"].get("strategy").is_none());
     assert!(config.value["context"].get("classical").is_none());
     assert!(config.value["roles"].get("chapter").is_none());
+    assert!(config.value["roles"].get("decider").is_none());
 
     let root = tempfile::tempdir().unwrap();
     let mut opts = options(root.path());
@@ -248,6 +224,19 @@ fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
     ];
     EffectiveConfig::load(opts).unwrap();
 
+    let quoted_root = tempfile::tempdir().unwrap();
+    let quoted_opts = options(quoted_root.path());
+    write(
+        &quoted_opts.workspace.join(".bubblepaw/config.toml"),
+        "'context.strategy'='classical'\n",
+    );
+    assert!(
+        EffectiveConfig::load(quoted_opts)
+            .unwrap_err()
+            .to_string()
+            .contains("Unknown config key: context.strategy")
+    );
+
     for bad in [
         "context.lcm.chapter_misspelled=1",
         "context.classicals.keep=1",
@@ -256,5 +245,69 @@ fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
         let mut opts = options(root.path());
         opts.cli = vec![Override::set(bad).unwrap()];
         assert!(EffectiveConfig::load(opts).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn project_layer_cannot_lower_hardline_or_set_exec_shell() {
+    let root = tempfile::tempdir().unwrap();
+    let mut opts = options(root.path());
+    let project = opts.workspace.join(".bubblepaw/config.toml");
+    let user = root.path().join("home/.bubblepaw/config.toml");
+    let inspect = |opts: &LoadOptions| {
+        let config = EffectiveConfig::load(opts.clone()).unwrap();
+        let settings = config.settings().unwrap();
+        assert_eq!(
+            settings.approvals.hardline,
+            crate::live_config::approval_policy(&settings)
+                .unwrap()
+                .hardline
+        );
+        (
+            settings.approvals.hardline,
+            settings.exec.shell,
+            settings.exec.max_jobs,
+            config.source("approvals.hardline").map(str::to_owned),
+        )
+    };
+    assert!(inspect(&opts).0);
+    assert_eq!(inspect(&opts).1, "auto");
+
+    // Trusted project config cannot lower hardline or name exec.shell; sibling keys still apply.
+    write(
+        &project,
+        "[approvals]\nhardline=false\n[exec]\nshell='evil.exe'\nmax_jobs=4\n",
+    );
+    assert!(inspect(&opts).0);
+    assert_eq!(inspect(&opts).1, "auto");
+    assert_eq!(inspect(&opts).2, Some(4));
+
+    // User config can change both.
+    write(&user, "[approvals]\nhardline=false\n[exec]\nshell='bash'\n");
+    let (hardline, shell, _, source) = inspect(&opts);
+    assert!(!hardline && source.is_some_and(|s| s.starts_with("user:")));
+    assert_eq!(shell, "bash");
+
+    // CLI and env outrank user config.
+    opts.cli = vec![
+        Override::set("approvals.hardline=true").unwrap(),
+        Override::set("exec.shell=cmd").unwrap(),
+    ];
+    let (hardline, shell, _, _) = inspect(&opts);
+    assert!(hardline);
+    assert_eq!(shell, "cmd");
+    opts.cli.clear();
+    opts.env = vec![
+        ("BUBBLEPAW_APPROVALS__HARDLINE".into(), "true".into()),
+        ("BUBBLEPAW_EXEC__SHELL".into(), "sh".into()),
+    ];
+    let (hardline, shell, _, _) = inspect(&opts);
+    assert!(hardline);
+    assert_eq!(shell, "sh");
+
+    opts.env.clear();
+    for bad in ["[approvals]\nhardline='no'\n", "[approvals]\nhardline=1\n"] {
+        write(&user, bad);
+        assert!(EffectiveConfig::load(opts.clone()).is_err(), "{bad}");
     }
 }

@@ -234,7 +234,7 @@ async fn missing_dynamic_profile_cannot_use_the_inspection_fallback_to_resume() 
 }
 
 #[tokio::test]
-async fn busy_child_recovery_keeps_the_marker_for_a_later_attempt() -> Result<()> {
+async fn quota_wait_guards_busy_stale_and_worker_retention() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (store, session, old_run) = restored_wait(dir.path(), "read-only", false)?;
     let probe = Arc::new(Probe(AtomicUsize::new(0)));
@@ -242,7 +242,7 @@ async fn busy_child_recovery_keeps_the_marker_for_a_later_attempt() -> Result<()
     let owner = store.session(&session)?.parent_session_id.unwrap();
     let child = manager.child(&owner, &session)?;
     child.turn.lock().unwrap().result = None;
-    let error = manager
+    let busy = manager
         .resume_quota_wait(
             &store.quota_wait(&session)?.unwrap(),
             ApprovalPolicy::default(),
@@ -250,76 +250,38 @@ async fn busy_child_recovery_keeps_the_marker_for_a_later_attempt() -> Result<()
         .err()
         .unwrap();
     assert!(
-        error
-            .downcast_ref::<bubblepaw_core::SessionBusy>()
-            .is_some()
+        busy.downcast_ref::<bubblepaw_core::SessionBusy>().is_some()
+            && store.quota_wait(&session)?.unwrap().run_id == old_run
+            && probe.0.load(Ordering::SeqCst) == 0
     );
-    assert_eq!(store.quota_wait(&session)?.unwrap().run_id, old_run);
-    assert_eq!(probe.0.load(Ordering::SeqCst), 0);
     child.turn.lock().unwrap().result = Some(json!({"status":"idle"}));
-    Ok(())
-}
 
-#[tokio::test]
-async fn quota_wait_status_stays_pending_without_consuming_a_child_result() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (store, session, old_run) = restored_wait(dir.path(), "read-only", false)?;
-    let manager = manager(&store, Arc::new(Probe(AtomicUsize::new(0))))?;
-    let owner = store.session(&session)?.parent_session_id.unwrap();
-    let archived = manager.archived_status(&session)?;
-    assert_eq!(archived["status"], "waiting_for_quota");
-    let child = manager.child(&owner, &session)?;
-    let reply = snapshot(&child, true)?;
-    assert_eq!(reply["status"], "waiting_for_quota");
-    assert_eq!(reply["quotaWait"]["run_id"], old_run);
+    let expected = store.quota_wait(&session)?.unwrap();
+    store.clear_quota_wait(&session, &old_run)?;
+    let stale = manager
+        .resume_quota_wait(&expected, ApprovalPolicy::default())
+        .err()
+        .unwrap();
     assert!(
-        store
-            .attachment(&session, &format!("{READ_PREFIX}{old_run}"))?
-            .is_none()
+        stale
+            .downcast_ref::<bubblepaw_core::QuotaWaitChanged>()
+            .is_some()
+            && probe.0.load(Ordering::SeqCst) == 0
+            && store.runs(&session)?.len() == 1
     );
-    let continuation = manager.continuation_status(&owner);
-    assert_eq!(continuation["entries"][0]["status"], "waiting_for_quota");
-    assert_eq!(continuation["entries"][0]["resultAvailable"], false);
-    Ok(())
-}
 
-#[tokio::test]
-async fn quota_wait_marker_prevents_interrupted_worker_retention_cleanup() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (store, session, _) = restored_wait(dir.path(), "internal-worker-gone", true)?;
-    let manager = manager(&store, Arc::new(Probe(AtomicUsize::new(0))))?;
+    let dir2 = tempfile::tempdir()?;
+    let (store2, worker_session, _) = restored_wait(dir2.path(), "internal-worker-gone", true)?;
+    let manager2 = manager(&store2, Arc::new(Probe(AtomicUsize::new(0))))?;
     let removed = cleanup_workers_at(
-        &store,
-        &manager.registry,
+        &store2,
+        &manager2.registry,
         &Agents {
             worker_retention_days: 0,
             ..Default::default()
         },
         chrono::Utc::now() + chrono::Duration::days(365),
     )?;
-    assert_eq!(removed, 0);
-    assert!(store.quota_wait(&session)?.is_some());
-    Ok(())
-}
-
-#[tokio::test]
-async fn stale_quota_schedule_does_not_start_a_child_without_its_marker() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (store, session, old_run) = restored_wait(dir.path(), "read-only", false)?;
-    let expected = store.quota_wait(&session)?.unwrap();
-    let probe = Arc::new(Probe(AtomicUsize::new(0)));
-    let manager = manager(&store, probe.clone())?;
-    store.clear_quota_wait(&session, &old_run)?;
-    let error = manager
-        .resume_quota_wait(&expected, ApprovalPolicy::default())
-        .err()
-        .unwrap();
-    assert!(
-        error
-            .downcast_ref::<bubblepaw_core::QuotaWaitChanged>()
-            .is_some()
-    );
-    assert_eq!(probe.0.load(Ordering::SeqCst), 0);
-    assert_eq!(store.runs(&session)?.len(), 1);
+    assert!(removed == 0 && store2.quota_wait(&worker_session)?.is_some());
     Ok(())
 }

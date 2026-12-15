@@ -1,8 +1,25 @@
-//! Section owners, toolsets, and MCP deferral: runtime edits reach subscribers without restart.
+//! Section owners, toolsets, MCP deferral and `config.set` RPC/comment preservation.
 use super::*;
+use bubblepaw_runner::{
+    config::LoadOptions,
+    config_set::Applied,
+    host_api::{HostCtx, Profile, dispatch, rpc},
+    provider_setup::ProviderSetup,
+};
 
-#[path = "config_set.rs"]
-mod config_set;
+fn setup(f: &Fixture) -> ProviderSetup {
+    let opts = LoadOptions {
+        workspace: f._root.path().to_owned(),
+        home: None,
+        custom_file: Some(f.file.clone()),
+        env: vec![],
+        cli: vec![],
+    };
+    ProviderSetup::new(opts, f.providers.startup_config())
+        .unwrap()
+        .with_live(f.providers.clone())
+        .with_host_config(f.live.clone())
+}
 
 #[tokio::test]
 async fn live_restart_sections_and_toolsets_follow_ownership() {
@@ -13,24 +30,22 @@ async fn live_restart_sections_and_toolsets_follow_ownership() {
     let (mut sub, mut ctx, mut mcp) = (f.providers.subscribe(), hub.context(), hub.mcp());
 
     let edited = config(extra).replace("demo/first", "alternate/second")
-        + "[providers.alternate]\nkind='scripted'\n[context]\nwindow_tokens=64000\n[mcp.servers.later]\ncommand='unused'\nenabled=false\n[web]\nuser_agent='probe'\n";
+        + "[providers.alternate]\nkind='scripted'\n[context]\nwindow_tokens=64000\n\
+           [mcp.servers.later]\ncommand='unused'\nenabled=false\n[web]\nuser_agent='probe'\n";
     f.write(&edited);
     let r = f.live.reload(None).await;
     assert!(
         r.applied
             && !r.restart_needed
             && sub.borrow_and_update().settings.main_model == "alternate/second"
-    );
-    assert!(
-        ctx.borrow_and_update().window_tokens == Some(64000)
+            && ctx.borrow_and_update().window_tokens == Some(64000)
             && mcp.borrow_and_update().servers.contains_key("later")
             && hub.web().user_agent == "probe"
     );
 
-    let setup = config_set::setup(&f);
+    let ps = setup(&f);
     assert!(
-        !setup
-            .config_set("agent.toolset", Some(&json!("looker")))
+        !ps.config_set("agent.toolset", Some(&json!("looker")))
             .await
             .unwrap()
             .reload
@@ -45,8 +60,7 @@ async fn live_restart_sections_and_toolsets_follow_ownership() {
             && f.live.registry().get("exec").is_some()
     );
     assert!(
-        setup
-            .config_set("agent.toolset", Some(&json!("missing")))
+        ps.config_set("agent.toolset", Some(&json!("missing")))
             .await
             .is_err()
     );
@@ -55,17 +69,11 @@ async fn live_restart_sections_and_toolsets_follow_ownership() {
         "[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['echo','pid']\n"
     )));
     f.live.reload(None).await;
-    let reg = f.live.registry();
-    assert!(
-        reg.is_deferred("mcp__late__echo")
-            && !reg
-                .with_execution_mode(ExecutionMode::Native)
-                .definitions()
-                .iter()
-                .any(|t| t.name.starts_with("mcp__"))
-    );
+    assert!(f.live.registry().is_deferred("mcp__late__echo"));
 
-    f.write(&config(&format!("[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['echo','pid']\ndefer=false\n")));
+    f.write(&config(&format!(
+        "[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['echo','pid']\ndefer=false\n"
+    )));
     let report = f.live.reload(None).await;
     let reg = f.live.registry();
     assert!(
@@ -76,21 +84,115 @@ async fn live_restart_sections_and_toolsets_follow_ownership() {
                 .definitions()
                 .iter()
                 .any(|t| t.name == "mcp__late__echo")
-    );
-    assert!(
-        report
-            .changed
-            .iter()
-            .any(|c| c.contains("visibility settings updated"))
+            && report
+                .changed
+                .iter()
+                .any(|c| c.contains("visibility settings updated"))
             && !report.changed.iter().any(|c| c.contains("restarted"))
     );
+    f.shutdown().await;
+}
 
-    f.write(&config(&format!("[mcp.servers.late]\ncommand={cmd}\napproval='none'\ninclude_tools=['*']\nexclude_tools=['echo']\n")));
-    f.code("filtered", "const n=(await tools.$list()).map(t=>t.name); if(n.includes('mcp__late__echo')||!n.includes('mcp__late__fail')) throw Error('filter'); return await tools.mcp__late__pid({});");
-    f.turn("filtered").await;
-    assert!(
-        f.live.registry().get("mcp__late__echo").is_none()
-            && f.notices().iter().any(|n| n.contains("− mcp__late__echo"))
+#[tokio::test]
+async fn config_set_preserves_comments_classifies_restart_and_reports_rpc_errors() {
+    let cmd = toml::Value::String(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp").into());
+    let text = config(&format!(
+        "# top\n[agents]\nwake_debounce_ms = 13 # trailing\nauto_wake = false\n\
+         [toolsets.looker]\ntools=['category:files']\n\
+         [mcp.servers.late]\ncommand={cmd}\napproval='none'\n"
+    ));
+    let f = Fixture::new(&text).await;
+    let ps = setup(&f);
+
+    let live = ps
+        .config_set("agents.wake_debounce_ms", Some(&json!(77)))
+        .await
+        .unwrap();
+    assert_eq!(live.applied, Applied::Live);
+    assert_eq!(
+        std::fs::read_to_string(&f.file).unwrap(),
+        text.replace("= 13", "= 77")
     );
+    ps.config_set("agents.wake_debounce_ms", None)
+        .await
+        .unwrap();
+    let rem = std::fs::read_to_string(&f.file).unwrap();
+    assert!(!rem.contains("wake_debounce_ms") && rem.contains("# top"));
+
+    assert_eq!(
+        ps.config_set("agent.toolset", Some(&json!("looker")))
+            .await
+            .unwrap()
+            .applied,
+        Applied::Live
+    );
+    let restart = ps
+        .config_set("storage.archive_after_days", Some(&json!(42)))
+        .await
+        .unwrap();
+    assert_eq!(restart.applied, Applied::RestartRequired);
+    assert_eq!(
+        restart.reload.unwrap().restart_keys,
+        ["storage.archive_after_days"]
+    );
+    assert!(
+        ps.config_set("mcp.servers.late", None)
+            .await
+            .unwrap()
+            .reload
+            .is_some_and(|r| r.applied)
+            && f.mcp.servers().is_empty()
+    );
+
+    let mut ctx = HostCtx::for_store(f.store.clone(), f._root.path().to_owned());
+    (ctx.providers, ctx.live_config, ctx.provider_config) =
+        (Some(ps), Some(f.live.clone()), Some(f.providers.clone()));
+    assert_eq!(
+        dispatch(
+            &ctx,
+            Profile::Full,
+            "config.set",
+            json!({"key": "agents.auto_wake", "value": false})
+        )
+        .await
+        .unwrap()["applied"],
+        "live"
+    );
+    let got = dispatch(&ctx, Profile::Read, "config.get", json!({}))
+        .await
+        .unwrap();
+    let find = |k: &str| {
+        got["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["key"] == k)
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        find("agents.auto_wake")["value"] == false
+            && find("storage.archive_after_days")["pending_restart"] == true
+    );
+
+    for (key, val, code, data) in [
+        (
+            "agents.max_depth",
+            json!("x"),
+            -32011,
+            Some(json!({"key": "agents.max_depth"})),
+        ),
+        (
+            "mcp.servers.late",
+            json!({"url": "http://example.com/mcp"}),
+            -32012,
+            Some(json!({"key": "mcp.servers.late.url"})),
+        ),
+        ("no.such", json!(1), -32010, None),
+    ] {
+        let req = json!({"jsonrpc":"2.0","id":1,"method":"config.set","params":{"key": key, "value": val}});
+        let res = rpc::handle(&ctx, Profile::Full, req).await.unwrap();
+        assert!(res["error"]["code"] == code && res["error"].get("data") == data.as_ref());
+    }
     f.shutdown().await;
 }

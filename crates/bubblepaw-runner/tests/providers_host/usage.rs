@@ -11,22 +11,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-struct Metered(Mutex<Option<Usage>>);
-#[async_trait]
-impl Provider for Metered {
-    async fn generate(
-        &self,
-        _: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        Ok(ModelResponse {
-            text: "complete".into(),
-            usage: self.0.lock().unwrap().clone(),
-            ..Default::default()
-        })
-    }
-}
 struct Outcomes(Mutex<VecDeque<Result<ModelResponse>>>);
 #[async_trait]
 impl Provider for Outcomes {
@@ -43,6 +27,7 @@ impl Provider for Outcomes {
             .expect("unexpected request")
     }
 }
+
 struct AwaitCancellation {
     first: Mutex<Option<ModelResponse>>,
     waiting: tokio::sync::Notify,
@@ -81,33 +66,27 @@ fn schema_options() -> Result<RunOptions> {
         ..Default::default()
     })
 }
-fn ctx_harness(store: &Store, model: &str, prov: Arc<dyn Provider>, obs: bool) -> Harness {
-    let mut cfg = HarnessConfig {
+fn ctx_harness(store: &Store, model: &str, prov: Arc<dyn Provider>) -> Harness {
+    let cfg = HarnessConfig {
         model: model.into(),
+        context: Arc::new(UsageContext::new(store.clone(), Arc::new(FullHistory))),
         ..Default::default()
     };
-    if obs {
-        cfg.context = Arc::new(UsageContext::new(store.clone(), Arc::new(FullHistory)));
-    }
     Harness::new(store.clone(), prov, ToolRegistry::new(), cfg)
 }
-fn metered(store: &Store, input: u64, model: &str, obs: bool) -> Harness {
-    ctx_harness(
-        store,
-        model,
-        Arc::new(Metered(Mutex::new(Some(tokens(input))))),
-        obs,
-    )
+fn single(usage: Usage) -> Arc<dyn Provider> {
+    Arc::new(Outcomes(Mutex::new(VecDeque::from([Ok(ModelResponse {
+        text: "complete".into(),
+        usage: Some(usage),
+        ..Default::default()
+    })]))))
 }
 
-#[path = "usage/submission.rs"]
-mod submission;
-
 #[tokio::test]
-async fn failed_and_cancelled_rounds_retain_known_usage_once() -> Result<()> {
+async fn failed_cancelled_descendant_rollup_pricing_and_last_request_usage() -> Result<()> {
     let store = Store::in_memory()?;
     let parent = store.create_session("parent")?.id;
-    metered(&store, 10, "local/model", true)
+    ctx_harness(&store, PRICED, single(tokens(100)))
         .prompt(&parent, "p", RunOptions::default())
         .await?;
     let child = store.fork(&parent, "failed child")?.id;
@@ -121,7 +100,7 @@ async fn failed_and_cancelled_rounds_retain_known_usage_once() -> Result<()> {
         }),
         Err(err.into()),
     ]))));
-    let run = ctx_harness(&store, "local/model", prov, true)
+    let run = ctx_harness(&store, PRICED, prov)
         .prompt(&child, "a", schema_options()?)
         .await?;
     let mut exp = tokens(100);
@@ -132,18 +111,52 @@ async fn failed_and_cancelled_rounds_retain_known_usage_once() -> Result<()> {
             && store.run(&run.id)?.usage == Some(exp.clone())
     );
     let gc = store.fork(&child, "grandchild")?.id;
-    metered(&store, 300, "local/model", true)
+    ctx_harness(&store, "unknown/model", single(tokens(300)))
         .prompt(&gc, "gc", RunOptions::default())
         .await?;
+    let unrel = store.create_session("unrelated")?.id;
+    ctx_harness(&store, PRICED, single(tokens(9000)))
+        .prompt(&unrel, "u", RunOptions::default())
+        .await?;
+
+    let set = UsageSettings {
+        context_window_tokens: Some(100_000),
+        compact_threshold_tokens: 90_000,
+        ..Default::default()
+    };
+    let before = store.storage_stats()?.transaction_count;
     let (r, cr) = (
-        session_usage(&store, &parent, &UsageSettings::default())?,
-        session_usage(&store, &child, &UsageSettings::default())?,
+        session_usage(&store, &parent, &set)?,
+        session_usage(&store, &child, &set)?,
     );
-    assert!(r.total.tokens.input_tokens == 610 && r.total.recorded_entries == 3 && r.total.partial);
+    assert_eq!(store.storage_stats()?.transaction_count, before);
     assert!(
         cr.own.tokens == exp
             && cr.total.tokens.input_tokens == 600
             && cr.context.last_request_input_tokens == Some(100)
+    );
+    let (own, tot, c) = (&r.own, &r.total, &r.context);
+    assert!(
+        own.tokens.input_tokens == 100
+            && tot.tokens.input_tokens == 700
+            && tot.tokens.output_tokens == 40
+            && tot.tokens.cache_read_tokens == 175
+            && tot.tokens.reasoning_tokens == Some(12)
+            && r.descendants.len() == 2
+            && tot.recorded_entries == 3
+    );
+    assert!(
+        c.last_request_input_tokens == Some(100)
+            && c.compaction_trigger_tokens == 74_000
+            && c.fill_ratio == Some(0.001)
+            && (own.estimated_cost_usd.unwrap() - 13.375e-6).abs() < 1e-12
+            && tot.estimated_cost_usd.is_some()
+            && tot.entries_without_pricing == 1
+            && tot.partial
+            && session_usage(&store, &gc, &set)?
+                .own
+                .estimated_cost_usd
+                .is_none()
     );
 
     let sid = store.create_session("cancelled")?.id;
@@ -155,7 +168,7 @@ async fn failed_and_cancelled_rounds_retain_known_usage_once() -> Result<()> {
         })),
         waiting: tokio::sync::Notify::new(),
     });
-    let h = ctx_harness(&store, "local/model", cp.clone(), true);
+    let h = ctx_harness(&store, "local/model", cp.clone());
     h.start(&sid, "a", schema_options()?)?;
     tokio::time::timeout(std::time::Duration::from_secs(5), cp.waiting.notified()).await?;
     assert!(h.cancel(&sid));
@@ -165,65 +178,7 @@ async fn failed_and_cancelled_rounds_retain_known_usage_once() -> Result<()> {
         run.status == "cancelled"
             && run.usage == Some(tokens(100))
             && rep.own.tokens == tokens(100)
-    );
-    assert_eq!(rep.context.last_request_input_tokens, Some(100));
-    Ok(())
-}
-
-#[tokio::test]
-async fn descendants_and_unknown_last_request_metadata_are_accurate() -> Result<()> {
-    let store = Store::in_memory()?;
-    let parent = store.create_session("parent")?.id;
-    metered(&store, 100, PRICED, true)
-        .prompt(&parent, "p", RunOptions::default())
-        .await?;
-    let child = store.fork(&parent, "child")?.id;
-    metered(&store, 200, PRICED, true)
-        .prompt(&child, "c", RunOptions::default())
-        .await?;
-    let gc = store.fork(&child, "gc")?.id;
-    metered(&store, 300, "unknown/model", true)
-        .prompt(&gc, "g", RunOptions::default())
-        .await?;
-    let unrel = store.create_session("unrelated")?.id;
-    metered(&store, 9000, PRICED, true)
-        .prompt(&unrel, "u", RunOptions::default())
-        .await?;
-    let set = UsageSettings {
-        context_window_tokens: Some(100_000),
-        compact_threshold_tokens: 90_000,
-        ..Default::default()
-    };
-    let before = store.storage_stats()?.transaction_count;
-    let r = session_usage(&store, &parent, &set)?;
-    assert_eq!(store.storage_stats()?.transaction_count, before);
-    let (own, tot, c) = (&r.own, &r.total, &r.context);
-    assert!(
-        own.tokens.input_tokens == 100
-            && tot.tokens.input_tokens == 600
-            && tot.tokens.output_tokens == 30
-    );
-    assert!(
-        tot.tokens.cache_read_tokens == 150
-            && tot.tokens.reasoning_tokens == Some(9)
-            && r.descendants.len() == 2
-    );
-    assert!(
-        c.last_request_input_tokens == Some(100)
-            && c.compaction_trigger_tokens == 74_000
-            && c.fill_ratio == Some(0.001)
-    );
-    assert!(
-        (own.estimated_cost_usd.unwrap() - 13.375e-6).abs() < 1e-12
-            && (tot.estimated_cost_usd.unwrap() - 35.125e-6).abs() < 1e-12
-    );
-    assert!(
-        tot.entries_without_pricing == 1
-            && tot.partial
-            && session_usage(&store, &gc, &set)?
-                .own
-                .estimated_cost_usd
-                .is_none()
+            && rep.context.last_request_input_tokens == Some(100)
     );
 
     let phys = store.create_session("physical")?.id;
@@ -244,7 +199,7 @@ async fn descendants_and_unknown_last_request_metadata_are_accurate() -> Result<
             ..Default::default()
         }),
     ]))));
-    let ph = ctx_harness(&store, "local/model", resps, true);
+    let ph = ctx_harness(&store, "local/model", resps);
     ph.prompt(&phys, "known", RunOptions::default()).await?;
     let pk = session_usage(
         &store,

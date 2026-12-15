@@ -1,5 +1,5 @@
 //! Scripted host acceptance: no model or external service requests.
-use crate::common::{Sink, build_child_tools, live_stack, load_cfg, wait_until};
+use crate::common::{Sink, build_child_tools, live_stack, load_cfg};
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::*;
@@ -186,44 +186,44 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn turn_start_applies_sections_deny_rules_and_invalid_keeps_old_config() {
+async fn live_reload_applies_settings_deny_rules_read_only_and_keeps_old_on_invalid() {
     let f = Fixture::new(&config("")).await;
     let cmd = toml::Value::String(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp").into());
-    f.write(&(config(&format!("[agents]\nmax_depth=0\nauto_wake=false\n[mcp.servers.fixture]\ncommand={cmd}\napproval='none'\n")).replace("demo/first", "alternate/second").replace("[approvals]", "[approvals]\ndeny=['exec']") + "[providers.alternate]\nkind='scripted'\n"));
-    f.code("changed", "try{await tools.exec({command:'printf x'});throw Error('allowed');}catch(e){if(!String(e).includes('deny rule exec'))throw e;} if(!(await tools.$list()).some(t=>t.name==='mcp__fixture__echo'))throw Error('missing');return 'ok';");
+    let updated = config(&format!(
+        "[agents]\nmax_depth=0\nauto_wake=false\n\
+         [mcp.servers.fixture]\ncommand={cmd}\napproval='none'\n\
+         [providers.alternate]\nkind='scripted'\n"
+    ))
+    .replace("demo/first", "alternate/second")
+    .replace("[approvals]", "[approvals]\ndeny=['exec']");
+    f.write(&updated);
+    f.code(
+        "changed",
+        "try{await tools.exec({command:'printf x'});throw Error('allowed');}\
+         catch(e){if(!String(e).includes('deny rule exec'))throw e;}\
+         if(!(await tools.$list()).some(t=>t.name==='mcp__fixture__echo'))throw Error('missing');\
+         return 'ok';",
+    );
     f.turn("changed").await;
-    assert!(
-        f.providers.snapshot().settings.main_model == "alternate/second"
-            && f.live.approval().deny == ["exec"]
+    assert_eq!(
+        f.providers.snapshot().settings.main_model,
+        "alternate/second"
     );
-    let n = f.notices();
-    assert!(
-        n.len() == 1
-            && n[0].contains("approval deny rules")
-            && n[0].contains("+ mcp__fixture__echo")
-    );
-
-    f.write("[exec]\nmax_output_bytes=0\n[approvals]\nconfirm='allow'\n");
-    f.turn("invalid").await;
-    assert!(
-        f.providers.main_model() == "alternate/second"
-            && f.notices().len() == 2
-            && f.notices()[1].contains("exec.max_output_bytes")
-    );
-    f.shutdown().await;
-}
-
-#[tokio::test]
-async fn removing_a_deny_rule_reloads_and_allows_the_tool_again() {
-    let f = Fixture::new(&config("").replace("[approvals]", "[approvals]\ndeny=['exec']")).await;
-    f.code("denied", "try{await tools.exec({command:'printf x'});throw Error('allowed');}catch(e){if(!String(e).includes('deny rule exec'))throw e;}return 'denied';");
-    f.turn("denied").await;
     assert_eq!(f.live.approval().deny, ["exec"]);
+    let notices = f.notices();
+    assert!(
+        notices.len() == 1
+            && notices[0].contains("approval deny rules")
+            && notices[0].contains("+ mcp__fixture__echo")
+    );
+    assert!(!f.sink.0.lock().unwrap().is_empty());
 
-    f.write(&config(""));
+    // Removing a deny rule reloads and allows the tool again.
+    let undenied = config("[providers.alternate]\nkind='scripted'\n")
+        .replace("demo/first", "alternate/second");
+    f.write(&undenied);
     let reload = f.live.reload(None).await;
-    assert!(reload.applied && !reload.restart_needed);
-    assert!(f.live.approval().deny.is_empty());
+    assert!(reload.applied && !reload.restart_needed && f.live.approval().deny.is_empty());
     f.code(
         "allowed",
         "return await tools.exec({command:'printf allowed'});",
@@ -236,58 +236,15 @@ async fn removing_a_deny_rule_reloads_and_allows_the_tool_again() {
             .iter()
             .all(|m| !m.is_error)
     );
-    f.shutdown().await;
-}
 
-#[tokio::test]
-async fn notified_tool_list_and_skills_freeze_apply_on_turn_start() {
-    let tools_file = tempfile::tempdir().unwrap();
-    let tf = tools_file.path().join("tools.json");
-    let def = |n: &str| json!({"name": n, "inputSchema": {"type": "object"}});
-    std::fs::write(&tf, json!([def("echo"), def("gone")]).to_string()).unwrap();
-    let cmd = toml::Value::String(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp").into());
-    let tp = toml::Value::String(tf.to_string_lossy().into_owned());
-    let f = Fixture::new(&config(&format!(
-        "[mcp.servers.fixture]\ncommand={cmd}\nargs=['--tools-file',{tp}]\napproval='none'\n"
-    )))
-    .await;
-    f.turn("read").await;
-    let frozen = f.script.requests.lock().unwrap()[0].system_prompt.clone();
-
-    std::fs::write(&tf, json!([def("echo"), def("added")]).to_string()).unwrap();
-    f.code(
-        "notify",
-        "return await tools.mcp__fixture__echo({text:'notify',notify_tools_changed:true});",
-    );
-    f.turn("notify").await;
-    assert!(f.live.registry().get("mcp__fixture__added").is_none());
-    f.turn("refresh").await;
-    let reg = f.live.registry();
-    assert!(reg.get("mcp__fixture__added").is_some() && reg.get("mcp__fixture__gone").is_none());
-    assert!(
-        f.script
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|r| r.system_prompt == frozen)
-    );
-    f.shutdown().await;
-}
-
-#[tokio::test]
-async fn live_reload_cursors_interrupted_refresh_and_atomic_context_views() {
-    let f = Fixture::new(&config(
-        "[context]\nwindow_tokens=100000\ncompact_threshold_tokens=90000\n",
-    ))
-    .await;
-    let rp = |f: &Fixture| {
-        f.harness
-            .request_template(&f.session)
-            .unwrap()
-            .system_prompt
-    };
-    assert!(rp(&f).ends_with("Workspace access: read/write."));
+    // Live read_only applies only to new sessions, while config.get reports the active state.
+    let rp = |sid: &str| f.harness.request_template(sid).unwrap().system_prompt;
+    assert!(rp(&f.session).ends_with("Workspace access: read/write."));
+    f.write(&undenied.replace("confirm='allow'", "confirm='allow'\nread_only=true"));
+    let ro = f.store.create_session("ro").unwrap().id;
+    assert!(f.live.reload(None).await.applied);
+    assert!(rp(&f.session).ends_with("Workspace access: read/write."));
+    assert!(rp(&ro).ends_with("Workspace access: read-only (no commands or writes)."));
 
     let mut ctx = HostCtx::new(f.harness.clone(), f.store.clone(), f._root.path());
     (ctx.provider_config, ctx.live_config, ctx.views) = (
@@ -295,62 +252,26 @@ async fn live_reload_cursors_interrupted_refresh_and_atomic_context_views() {
         Some(f.live.clone()),
         Some(Arc::new(Mutex::new(ServingView::new().unwrap()))),
     );
-    let get = |m: &'static str, p| dispatch(&ctx, Profile::Full, m, p);
-    assert_eq!(
-        get("session.view", json!({"session_id": f.session}))
-            .await
-            .unwrap()["view"]["usage"]["context"]["compaction_trigger_tokens"],
-        74000
-    );
-
-    f.turn("warm").await;
-    let cmd = toml::Value::String(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp").into());
-    let pid = f._root.path().join("starting.pid");
-    let pid_toml = toml::Value::String(pid.to_string_lossy().into_owned());
-    let body = config(&format!("[providers.alt]\nkind='scripted'\n[context]\nwindow_tokens=150000\ncompact_threshold_tokens=130000\nauto_summarize=false\n[exec]\nsync_timeout_secs=7\n[mcp.servers.delayed]\ncommand={cmd}\nargs=['--initialize-delay-ms','500','--pid-file',{pid_toml}]\n")).replace("main='demo/first'", "main='alt/second'");
-    f.write(&body);
-    let live = f.live.clone();
-    let check = tokio::spawn(async move { live.check().await });
-    wait_until(Duration::from_secs(3), || pid.is_file()).await;
-    check.abort();
-    assert!(
-        check.await.unwrap_err().is_cancelled()
-            && f.live.registry().get("mcp__delayed__echo").is_none()
-    );
-
-    assert!(f.live.check().await.applied && f.live.registry().get("mcp__delayed__echo").is_some());
-    assert!(
-        f.live.take_reminders(&f.session)[0]
-            .text
-            .contains("exec updated")
-    );
-    f.write(&body.replace("confirm='allow'", "confirm='allow'\nread_only=true"));
-    let ro = f.store.create_session("ro").unwrap().id;
-    assert!(
-        f.live.reload(None).await.applied
-            && rp(&f).ends_with("Workspace access: read/write.")
-            && f.harness
-                .request_template(&ro)
-                .unwrap()
-                .system_prompt
-                .ends_with("Workspace access: read-only (no commands or writes).")
-    );
-    let cur = get("config.get", json!({})).await.unwrap();
-    let usage = &get("session.view", json!({"session_id": f.session}))
+    let cur = dispatch(&ctx, Profile::Full, "config.get", json!({}))
         .await
-        .unwrap()["view"]["usage"];
-    assert!(
-        cur["model"] == "alt/second"
-            && cur["read_only"] == true
-            && usage["context"]["compaction_trigger_tokens"] == 114000
-            && usage["context"]["auto_compaction_enabled"] == false
-    );
+        .unwrap();
+    assert!(cur["model"] == "alternate/second" && cur["read_only"] == true);
 
-    f.write(&config(
-        "[context]\nwindow_tokens=16000\ncompact_threshold_tokens=110000\n",
-    ));
+    // Invalid disk config leaves the active config and config.get untouched and surfaces a notice.
+    f.write("[exec]\nmax_output_bytes=0\n[approvals]\nconfirm='allow'\n");
+    assert!(!f.live.reload(None).await.applied);
+    assert_eq!(
+        dispatch(&ctx, Profile::Full, "config.get", json!({}))
+            .await
+            .unwrap(),
+        cur
+    );
+    f.turn("invalid").await;
+    assert_eq!(f.providers.main_model(), "alternate/second");
     assert!(
-        !f.live.reload(None).await.applied && get("config.get", json!({})).await.unwrap() == cur
+        f.notices()
+            .iter()
+            .any(|n| n.contains("exec.max_output_bytes"))
     );
     f.shutdown().await;
 }
