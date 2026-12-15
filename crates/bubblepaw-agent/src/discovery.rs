@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_matches_name_description_and_mcp_server_with_full_schemas() {
+    fn discovery_ranks_matches_respects_snapshot_and_original_server_identity() {
         let definitions = vec![
             definition("read", "Read a workspace file."),
             definition("mcp__calendar__events", "Find upcoming appointments."),
@@ -226,18 +226,16 @@ mod tests {
         let selected = search_tool_definitions(&definitions, "select:read,hidden", None);
         assert_eq!(selected["tools"].as_array().unwrap().len(), 1);
         assert_eq!(selected["unknown"], json!(["hidden"]));
-    }
 
-    #[test]
-    fn discovery_uses_only_supplied_snapshot_and_breaks_ties_by_name() {
-        let definitions = vec![
+        // Alphabetical tie-breaking, limit, snapshot isolation, summary extraction.
+        let tied = vec![
             definition("zebra", "Read files."),
             definition("alpha", "Read files."),
         ];
-        let result = search_tool_definitions(&definitions, "files", Some(1));
-        assert_eq!(result["tools"][0]["name"], "alpha");
+        let limited = search_tool_definitions(&tied, "files", Some(1));
+        assert_eq!(limited["tools"][0]["name"], "alpha");
         assert!(
-            search_tool_definitions(&definitions, "hidden", None)["tools"]
+            search_tool_definitions(&tied, "hidden", None)["tools"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -246,18 +244,21 @@ mod tests {
             tool_definition_summary("Read files. More detail.\nOther line"),
             "Read files."
         );
-    }
 
-    #[test]
-    fn discovery_matches_original_server_identity_without_guessing_from_name() {
-        let definitions = vec![definition("mcp__short__events", "Upcoming appointments.")];
+        // Original server identity matching without guessing from sanitized wire names.
+        let aliased = vec![definition("mcp__short__events", "Upcoming appointments.")];
         let server = "Family calendar / Europe (original server identity)";
         let found =
-            search_tool_definitions_with_servers(&definitions, "Europe", None, |_| Some(server));
-        assert_eq!(found["tools"][0]["server"], server);
-        assert_eq!(found["tools"][0]["name"], "mcp__short__events");
+            search_tool_definitions_with_servers(&aliased, "Europe", None, |_| Some(server));
+        assert_eq!(
+            (
+                found["tools"][0]["server"].as_str(),
+                found["tools"][0]["name"].as_str()
+            ),
+            (Some(server), Some("mcp__short__events"))
+        );
         assert!(
-            search_tool_definitions(&definitions, "Europe", None)["tools"]
+            search_tool_definitions(&aliased, "Europe", None)["tools"]
                 .as_array()
                 .unwrap()
                 .is_empty()

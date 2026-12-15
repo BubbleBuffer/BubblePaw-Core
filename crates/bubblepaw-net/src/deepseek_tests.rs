@@ -65,7 +65,16 @@ fn backend(base: &str, key: &str) -> SearchBackend {
 }
 
 #[tokio::test]
-async fn post_contract_normalization_cache_and_key_partition() {
+async fn deepseek_contract_defaults_cache_and_key_partition() {
+    assert!(matches!(
+        SearchBackend::default(),
+        SearchBackend::DeepSeek { .. }
+    ));
+    let default_cfg: WebConfig = serde_json::from_str("{}").unwrap();
+    assert!(
+        matches!(default_cfg.search.as_slice(), [SearchBackend::DeepSeek { base_url, .. }, SearchBackend::DuckDuckGo] if base_url == DEEPSEEK_SEARCH_BASE_URL)
+    );
+
     let (base, log, server) = fixture().await;
     let config = WebConfig {
         search: vec![backend(&base, "synthetic-private-key")],
@@ -75,10 +84,20 @@ async fn post_contract_normalization_cache_and_key_partition() {
     let reply = client.search_served("  Public   Query ", 1).await.unwrap();
     assert_eq!(reply.backend, "deepseek");
     assert_eq!(reply.results.len(), 1);
-    assert_eq!(reply.results[0].title, "DeepSeek fixture");
-    assert_eq!(reply.results[0].url, "https://example.org/deepseek");
-    assert_eq!(reply.results[0].snippet, "Supporting snippet");
-    assert_eq!(reply.results[0].published_at.as_deref(), Some("2026-10-18"));
+    assert_eq!(
+        (
+            reply.results[0].title.as_str(),
+            reply.results[0].url.as_str(),
+            reply.results[0].snippet.as_str(),
+            reply.results[0].published_at.as_deref()
+        ),
+        (
+            "DeepSeek fixture",
+            "https://example.org/deepseek",
+            "Supporting snippet",
+            Some("2026-10-18")
+        )
+    );
     let cached = client.search("public query", 20).await.unwrap();
     assert_eq!(cached.len(), 2);
     assert_eq!(cached[1].snippet, "");
@@ -100,14 +119,13 @@ async fn post_contract_normalization_cache_and_key_partition() {
         .await
         .unwrap();
     assert_eq!(log.lock().unwrap().len(), 2);
-    let identity = search_identity(&rotated.search[0]);
-    assert!(!identity.contains("rotated-private-key"));
+    assert!(!search_identity(&rotated.search[0]).contains("rotated-private-key"));
     assert!(!format!("{rotated:?}").contains("rotated-private-key"));
     server.abort();
 }
 
 #[tokio::test]
-async fn rate_limit_cooldown_missing_key_and_fallback() {
+async fn deepseek_fallback_cooldown_and_secret_redaction() {
     let (base, log, server) = fixture().await;
     let fallback = SearchBackend::SearxNg { url: base.clone() };
     let config = WebConfig {
@@ -115,35 +133,22 @@ async fn rate_limit_cooldown_missing_key_and_fallback() {
         ..Default::default()
     };
     let client = NetClient::new(&config).unwrap();
-    assert!(
-        client
-            .search_served("balance", 1)
-            .await
-            .unwrap()
-            .backend
-            .starts_with("searxng:")
-    );
-    assert!(
-        client
-            .search_served("limited", 1)
-            .await
-            .unwrap()
-            .backend
-            .starts_with("searxng:")
-    );
-    assert!(
-        client
-            .search_served("another query", 1)
-            .await
-            .unwrap()
-            .backend
-            .starts_with("searxng:")
-    );
+    for q in ["balance", "limited", "another query"] {
+        assert!(
+            client
+                .search_served(q, 1)
+                .await
+                .unwrap()
+                .backend
+                .starts_with("searxng:")
+        );
+    }
     assert_eq!(
         log.lock().unwrap().len(),
         2,
         "Retry-After suppresses the next DeepSeek request"
     );
+
     let missing = WebConfig {
         search: vec![backend(&base, ""), fallback],
         ..Default::default()
@@ -158,24 +163,20 @@ async fn rate_limit_cooldown_missing_key_and_fallback() {
             .starts_with("searxng:")
     );
     assert_eq!(log.lock().unwrap().len(), 2);
-    server.abort();
-}
 
-#[tokio::test]
-async fn failures_and_redirects_do_not_expose_key_or_response_body() {
-    let (base, log, server) = fixture().await;
-    let config = WebConfig {
+    // Failures and redirects never expose the API key or response body, and invalid header rejects newline.
+    let no_cache = WebConfig {
         search: vec![backend(&base, "synthetic-private-key")],
         cache_ttl_secs: 0,
         ..Default::default()
     };
-    let client = NetClient::new(&config).unwrap();
+    let direct = NetClient::new(&no_cache).unwrap();
     for query in ["error", "redirect", "malformed", "balance"] {
-        let error = client.search(query, 1).await.unwrap_err().to_string();
+        let error = direct.search(query, 1).await.unwrap_err().to_string();
         assert!(!error.contains("synthetic-private-key"));
         assert!(error.contains("deepseek"));
     }
-    assert_eq!(log.lock().unwrap().len(), 4);
+    assert_eq!(log.lock().unwrap().len(), 6);
     let invalid = WebConfig {
         search: vec![backend(&base, "private\nkey")],
         ..Default::default()
@@ -187,16 +188,4 @@ async fn failures_and_redirects_do_not_expose_key_or_response_body() {
         "invalid DeepSeek API key header"
     );
     server.abort();
-}
-
-#[test]
-fn defaults_choose_deepseek_then_duckduckgo() {
-    assert!(matches!(
-        SearchBackend::default(),
-        SearchBackend::DeepSeek { .. }
-    ));
-    let config: WebConfig = serde_json::from_str("{}").unwrap();
-    assert!(
-        matches!(config.search.as_slice(), [SearchBackend::DeepSeek { base_url, .. }, SearchBackend::DuckDuckGo] if base_url == DEEPSEEK_SEARCH_BASE_URL)
-    );
 }

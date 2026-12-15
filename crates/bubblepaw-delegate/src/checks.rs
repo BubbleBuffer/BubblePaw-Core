@@ -258,13 +258,23 @@ pub async fn run_all_with_environment(
 mod tests {
     use super::*;
 
-    #[test]
-    fn tail_is_bounded_on_a_char_boundary() {
+    #[tokio::test]
+    async fn tail_and_read_tail_bound_output_on_char_boundaries() {
         let text = "é".repeat(3000);
         let out = tail(text.as_bytes(), 101);
-        assert!(out.starts_with('['));
-        assert!(out.len() < 140);
+        assert!(out.starts_with('[') && out.len() < 140);
         assert_eq!(tail(b"short\n", 100), "short");
+
+        let payload = "0123456789abcdefghij\n".repeat(5_000).into_bytes();
+        let kept = read_tail(Some(std::io::Cursor::new(payload))).await;
+        assert!(kept.len() <= TAIL_BYTES);
+        let bounded = tail(&kept, TAIL_BYTES);
+        assert!(
+            bounded.len() <= TAIL_BYTES + 64,
+            "kept {} tail bytes",
+            bounded.len()
+        );
+        assert!(bounded.ends_with("0123456789abcdefghij"), "{bounded}");
     }
 
     #[tokio::test]
@@ -277,24 +287,6 @@ mod tests {
         assert_eq!(failed.exit_code, Some(3));
         assert!(failed.line().starts_with("fail (exit 3)"));
         assert!(!failed.timed_out);
-    }
-
-    #[tokio::test]
-    async fn several_megabytes_of_output_keep_only_a_bounded_tail() {
-        let dir = tempfile::tempdir().unwrap();
-        #[cfg(windows)]
-        let noisy = "1..200000 | ForEach-Object { '0123456789abcdefghij' }";
-        #[cfg(not(windows))]
-        let noisy = "awk 'BEGIN { for (i = 0; i < 200000; i++) print \"0123456789abcdefghij\" }'";
-        let result = run(dir.path(), noisy).await;
-        assert!(result.passed(), "{result:?}");
-        // Only one bounded tail per stream is retained, not the whole output.
-        assert!(
-            result.tail.len() <= TAIL_BYTES + 64,
-            "kept {} tail bytes",
-            result.tail.len()
-        );
-        assert!(result.tail.ends_with("0123456789abcdefghij"), "{result:?}");
     }
 
     #[tokio::test]

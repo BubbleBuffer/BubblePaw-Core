@@ -41,6 +41,7 @@ async fn open_configured_embeds_the_cli_host_and_attaches_when_owned() -> Result
         ["demo/second", "demo/first"]
     );
     let owner = Client::open_configured(config).await?;
+    assert!(!owner.is_attached());
     assert!(
         owner.host().is_none(),
         "a configured host is not a built one"
@@ -55,6 +56,7 @@ async fn open_configured_embeds_the_cli_host_and_attaches_when_owned() -> Result
     assert_eq!(providers["main"], "demo/first");
 
     let second = Client::open_configured(HostConfig::load(options(root.path()))?).await?;
+    assert!(second.is_attached());
     assert_eq!(second.call("providers.list", json!({})).await?, providers);
     assert_eq!(second.call("config.get", json!({})).await?, config_get);
 
@@ -74,6 +76,7 @@ async fn open_configured_embeds_the_cli_host_and_attaches_when_owned() -> Result
 
     // Once the owner has stopped, the store is free to embed again.
     let reopened = Client::embedded_configured(HostConfig::load(options(root.path()))?).await?;
+    assert!(!reopened.is_attached());
     reopened.close().await?;
     Ok(())
 }

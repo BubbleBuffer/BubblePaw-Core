@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn seeded_routing_explores_its_share_uniformly_within_the_class() {
+    fn routing_explores_class_uniformly_and_never_explores_named_or_followups() {
         let class = assignment("{ class = \"small\" }", "");
         let mut rng = Rng::seeded(7);
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
@@ -165,7 +165,6 @@ mod tests {
             counts["a/two"].abs_diff(counts["a/three"]) < 120,
             "{counts:?}"
         );
-        // The same seed reproduces the same choices.
         let a: Vec<_> = (0..50)
             .scan(Rng::seeded(3), |rng, _| {
                 Some(choose_with(&class, &settings(), 0.5, rng).unwrap())
@@ -177,11 +176,7 @@ mod tests {
             })
             .collect();
         assert_eq!(a, b);
-    }
 
-    #[test]
-    fn named_and_follow_up_routes_are_never_explored() {
-        let mut rng = Rng::seeded(1);
         let named = assignment("{ model = \"x/y\" }", "");
         let escalated = assignment(
             "{ class = \"small\" }",

@@ -1,11 +1,10 @@
 use super::*;
 
 #[test]
-fn tools_defer_by_default_and_core_policy_needs_no_new_transport() {
+fn tool_deferral_filters_and_glob_matching() {
     let deferred: McpServerSettings =
         serde_json::from_value(serde_json::json!({"command": "fixture"})).unwrap();
-    assert!(deferred.defer);
-    assert!(McpServerSettings::default().defer);
+    assert!(deferred.defer && McpServerSettings::default().defer);
     let core: McpServerSettings = serde_json::from_value(serde_json::json!({
         "command": "fixture", "defer": false
     }))
@@ -13,12 +12,8 @@ fn tools_defer_by_default_and_core_policy_needs_no_new_transport() {
     assert!(!core.defer);
     assert!(deferred.same_connection_settings(&core));
     assert_ne!(deferred, core);
-    let encoded = serde_json::to_value(core).unwrap();
-    assert_eq!(encoded["defer"], false);
-}
+    assert_eq!(serde_json::to_value(&core).unwrap()["defer"], false);
 
-#[test]
-fn tool_filters_distinguish_omitted_and_empty_include() {
     let mut settings: McpServerSettings = serde_json::from_value(serde_json::json!({
         "command": "fixture", "include_tools": ["read_*"], "exclude_tools": ["*_secret"]
     }))
@@ -46,10 +41,7 @@ fn tool_filters_distinguish_omitted_and_empty_include() {
             .get("include_tools")
             .is_none()
     );
-}
 
-#[test]
-fn tool_globs_match_raw_whole_names_with_only_star_special() {
     for (pattern, name, expected) in [
         ("read", "read", true),
         ("read", "read_note", false),
@@ -83,7 +75,34 @@ fn http(url: &str) -> McpServerSettings {
 }
 
 #[test]
-fn http_url_rules_match_provider_setup() {
+fn transport_exclusivity_and_http_url_rules() {
+    assert!(McpServerSettings::default().validate(&[]).is_err());
+    let mut stdio = McpServerSettings {
+        command: "server".into(),
+        ..Default::default()
+    };
+    assert!(stdio.validate(&[]).is_ok());
+    stdio
+        .headers_from
+        .insert("authorization".into(), "HOST_TOKEN".into());
+    assert!(stdio.validate(&[]).is_err());
+
+    let mut config = http("https://example.com/mcp");
+    config.command = "server".into();
+    assert!(config.validate(&[]).is_err());
+    config.command.clear();
+    config.args.push("arg".into());
+    assert!(config.validate(&[]).is_err());
+    config.args.clear();
+    config.cwd = Some(".".into());
+    assert!(config.validate(&[]).is_err());
+    config.cwd = None;
+    config.env.insert("LOG_LEVEL".into(), "warn".into());
+    assert!(config.validate(&[]).is_err());
+    config.env.clear();
+    config.env_from.insert("TOKEN".into(), "HOST_TOKEN".into());
+    assert!(config.validate(&[]).is_err());
+
     for url in [
         "https://example.com/mcp",
         "http://localhost/mcp",
@@ -111,37 +130,7 @@ fn http_url_rules_match_provider_setup() {
 }
 
 #[test]
-fn transports_are_exclusive_and_stdio_defaults_remain_valid() {
-    assert!(McpServerSettings::default().validate(&[]).is_err());
-    let stdio = McpServerSettings {
-        command: "server".into(),
-        ..Default::default()
-    };
-    assert!(stdio.validate(&[]).is_ok());
-    let mut config = http("https://example.com/mcp");
-    config.command = "server".into();
-    assert!(config.validate(&[]).is_err());
-    config.command.clear();
-    config.args.push("arg".into());
-    assert!(config.validate(&[]).is_err());
-    config.args.clear();
-    config.cwd = Some(".".into());
-    assert!(config.validate(&[]).is_err());
-    config.cwd = None;
-    config.env.insert("LOG_LEVEL".into(), "warn".into());
-    assert!(config.validate(&[]).is_err());
-    config.env.clear();
-    config.env_from.insert("TOKEN".into(), "HOST_TOKEN".into());
-    assert!(config.validate(&[]).is_err());
-    let mut stdio = stdio;
-    stdio
-        .headers_from
-        .insert("authorization".into(), "HOST_TOKEN".into());
-    assert!(stdio.validate(&[]).is_err());
-}
-
-#[test]
-fn http_headers_require_env_names_and_reserve_protocol_headers() {
+fn http_headers_env_validation_and_debug_redaction() {
     let mut config = http("https://example.com/mcp");
     for name in ["MCP_API_KEY", "MCP_KEY", "MCP_TOKEN"] {
         config
@@ -198,16 +187,13 @@ fn http_headers_require_env_names_and_reserve_protocol_headers() {
         .headers_from
         .insert("authorization".into(), "MCP_TOKEN".into());
     assert!(config.validate(&[]).is_err());
-}
 
-#[test]
-fn debug_omits_invalid_secret_references_and_url() {
-    let mut config = http("https://user:synthetic-secret@example.com/mcp");
-    config
+    let mut debug_cfg = http("https://user:synthetic-secret@example.com/mcp");
+    debug_cfg
         .headers_from
         .insert("Authorization".into(), "Bearer synthetic-secret".into());
-    config
+    debug_cfg
         .env_from
         .insert("CHILD".into(), "Bearer synthetic-secret".into());
-    assert!(!format!("{config:?}").contains("synthetic-secret"));
+    assert!(!format!("{debug_cfg:?}").contains("synthetic-secret"));
 }

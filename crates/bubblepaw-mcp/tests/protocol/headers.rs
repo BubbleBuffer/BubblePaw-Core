@@ -160,13 +160,12 @@ fn secret_file(root: &Path) -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn a_stored_header_is_sent_wins_over_headers_from_and_removal_stops_it() {
+async fn stored_headers_override_persist_clean_up_and_enforce_boundaries() {
     let fake = Fake::spawn().await;
     let root = tempfile::tempdir().unwrap();
     let host = start(&settings(&fake.url, false), root.path()).await;
     let mut receiver = host.subscribe();
     assert!(headers(&host).is_empty());
-    // Only the headers_from value went out so far.
     let before = fake.count();
     assert!(before > 0);
     assert!(
@@ -175,7 +174,7 @@ async fn a_stored_header_is_sent_wins_over_headers_from_and_removal_stops_it() {
             .all(|v| v.as_deref() == Some(FROM_ENV))
     );
 
-    // A stored value reconnects the server and wins for that header.
+    // Stored header overrides headers_from, case-variants replace, extra headers coexist.
     host.set_header("fixture", HEADER, Some(STORED))
         .await
         .unwrap();
@@ -186,10 +185,12 @@ async fn a_stored_header_is_sent_wins_over_headers_from_and_removal_stops_it() {
             .iter()
             .all(|v| v.as_deref() == Some(STORED))
     );
-    let file = std::fs::read_to_string(secret_file(root.path())).unwrap();
-    assert!(file.contains(STORED));
+    assert!(
+        std::fs::read_to_string(secret_file(root.path()))
+            .unwrap()
+            .contains(STORED)
+    );
 
-    // Setting again with another letter case replaces the value, not adds one.
     let second = fake.count();
     host.set_header("fixture", "x-api-key", Some(OTHER))
         .await
@@ -201,7 +202,6 @@ async fn a_stored_header_is_sent_wins_over_headers_from_and_removal_stops_it() {
             .all(|v| v.as_deref() == Some(OTHER))
     );
 
-    // A second, unrelated stored header is sent too.
     let third = fake.count();
     host.set_header("fixture", "X-Other", Some(STORED))
         .await
@@ -213,13 +213,12 @@ async fn a_stored_header_is_sent_wins_over_headers_from_and_removal_stops_it() {
             .all(|v| v.as_deref() == Some(STORED))
     );
 
-    // Nothing visible carries a value: status, notifications, error text.
+    // Nothing visible carries a value: status, notifications, warnings, validation errors.
     let mut visible = vec![serde_json::to_string(&host.servers()).unwrap()];
     while let Ok(status) = receiver.try_recv() {
         visible.push(serde_json::to_string(&status).unwrap());
     }
     visible.push(host.warnings().join("\n"));
-    let mut errors = Vec::new();
     for (server, header, value) in [
         ("missing", HEADER, Some(STORED)),
         ("fixture", "bad header", Some(STORED)),
@@ -228,87 +227,81 @@ async fn a_stored_header_is_sent_wins_over_headers_from_and_removal_stops_it() {
         ("fixture", HEADER, Some("")),
     ] {
         let error = host.set_header(server, header, value).await.unwrap_err();
-        errors.push(format!("{error:#}"));
+        visible.push(format!("{error:#}"));
     }
-    visible.extend(errors);
     for text in &visible {
         for value in [FROM_ENV, STORED, OTHER, "line\nbreak", "break-synthetic"] {
             assert!(!text.contains(value), "{value:?} leaked into {text}");
         }
     }
 
-    // Removal drops it: the next connection sends the headers_from value again.
+    // Stored headers survive restart and disable; removal restores headers_from and deletes file.
+    host.shutdown(Duration::ZERO).await;
+    let restart_from = fake.count();
+    let restarted = start(&settings(&fake.url, false), root.path()).await;
+    assert_eq!(headers(&restarted), [HEADER, "X-Other"]);
+    assert!(
+        fake.values(HEADER, restart_from)
+            .iter()
+            .all(|v| v.as_deref() == Some(OTHER))
+    );
+    let mut disabled = settings(&fake.url, false);
+    disabled.servers.get_mut("fixture").unwrap().enabled = false;
+    restarted.reload(&disabled, None).await.unwrap();
+    assert!(secret_file(root.path()).exists());
+    restarted
+        .reload(&settings(&fake.url, false), None)
+        .await
+        .unwrap();
     let fourth = fake.count();
-    host.set_header("fixture", HEADER, None).await.unwrap();
-    assert_eq!(headers(&host), ["X-Other"]);
+    restarted.set_header("fixture", HEADER, None).await.unwrap();
+    assert_eq!(headers(&restarted), ["X-Other"]);
     assert!(
         fake.values(HEADER, fourth)
             .iter()
             .all(|v| v.as_deref() == Some(FROM_ENV))
     );
-    host.set_header("fixture", "x-other", None).await.unwrap();
-    assert!(headers(&host).is_empty());
-    assert!(!secret_file(root.path()).exists());
-    // Removing what is not stored is fine.
-    host.set_header("fixture", "X-Other", None).await.unwrap();
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn stored_headers_survive_a_restart_and_removing_the_server_deletes_the_file() {
-    let fake = Fake::spawn().await;
-    let root = tempfile::tempdir().unwrap();
-    let host = start(&settings(&fake.url, false), root.path()).await;
-    host.set_header("fixture", HEADER, Some(STORED))
+    restarted
+        .set_header("fixture", "x-other", None)
         .await
         .unwrap();
-    host.shutdown(Duration::ZERO).await;
+    assert!(headers(&restarted).is_empty() && !secret_file(root.path()).exists());
+    restarted
+        .set_header("fixture", "X-Other", None)
+        .await
+        .unwrap();
 
-    // A new host adopts the file: names listed, value sent.
-    let before = fake.count();
-    let host = start(&settings(&fake.url, false), root.path()).await;
-    assert_eq!(headers(&host), [HEADER]);
-    assert!(
-        fake.values(HEADER, before)
-            .iter()
-            .all(|v| v.as_deref() == Some(STORED))
-    );
-
-    // Disabling keeps the secret; removing the entry deletes it.
-    let mut disabled = settings(&fake.url, false);
-    disabled.servers.get_mut("fixture").unwrap().enabled = false;
-    host.reload(&disabled, None).await.unwrap();
+    // Removing the server deletes the secret file.
+    restarted
+        .set_header("fixture", HEADER, Some(STORED))
+        .await
+        .unwrap();
     assert!(secret_file(root.path()).exists());
-    host.reload(&McpSettings::default(), None).await.unwrap();
-    assert!(!secret_file(root.path()).exists());
-    assert!(host.servers().is_empty());
-    host.shutdown(Duration::ZERO).await;
-}
+    restarted
+        .reload(&McpSettings::default(), None)
+        .await
+        .unwrap();
+    assert!(!secret_file(root.path()).exists() && restarted.servers().is_empty());
+    restarted.shutdown(Duration::ZERO).await;
 
-#[tokio::test]
-async fn header_secrets_keep_oauth_tokens_and_refuse_authorization_with_oauth() {
-    let fake = Fake::spawn().await;
-    let root = tempfile::tempdir().unwrap();
-    let host = start(&settings(&fake.url, true), root.path()).await;
-    let error = host
+    // OAuth refuses Authorization header secrets without leaking, while keeping other headers.
+    let oauth_root = tempfile::tempdir().unwrap();
+    let oauth_host = start(&settings(&fake.url, true), oauth_root.path()).await;
+    let err = oauth_host
         .set_header("fixture", "Authorization", Some(STORED))
         .await
         .unwrap_err();
-    assert!(!format!("{error:#}").contains(STORED));
-    assert!(!secret_file(root.path()).exists());
-    // Another header is fine next to OAuth; the server is simply not signed in.
-    host.set_header("fixture", HEADER, Some(STORED))
+    assert!(!format!("{err:#}").contains(STORED) && !secret_file(oauth_root.path()).exists());
+    oauth_host
+        .set_header("fixture", HEADER, Some(STORED))
         .await
         .unwrap();
-    assert_eq!(headers(&host), [HEADER]);
-    host.shutdown(Duration::ZERO).await;
-}
+    assert_eq!(headers(&oauth_host), [HEADER]);
+    oauth_host.shutdown(Duration::ZERO).await;
 
-#[tokio::test]
-async fn stdio_servers_take_no_header_secrets() {
-    let root = tempfile::tempdir().unwrap();
-    let mut settings = McpSettings::default();
-    settings.servers.insert(
+    // Stdio servers reject header secrets.
+    let mut stdio_cfg = McpSettings::default();
+    stdio_cfg.servers.insert(
         "fixture".into(),
         McpServerSettings {
             command: "unused".into(),
@@ -316,11 +309,11 @@ async fn stdio_servers_take_no_header_secrets() {
             ..Default::default()
         },
     );
-    let host = start(&settings, root.path()).await;
-    let error = host
+    let stdio_host = start(&stdio_cfg, oauth_root.path()).await;
+    let stdio_err = stdio_host
         .set_header("fixture", HEADER, Some(STORED))
         .await
         .unwrap_err();
-    assert!(format!("{error:#}").contains("not an HTTP server"));
-    host.shutdown(Duration::ZERO).await;
+    assert!(format!("{stdio_err:#}").contains("not an HTTP server"));
+    stdio_host.shutdown(Duration::ZERO).await;
 }

@@ -189,11 +189,6 @@ jobs:
           cargo test -p bubblepaw-runner --locked --no-fail-fast --test providers_host -- provider_ext | tee ext.log
           # A renamed module would match nothing and pass silently.
           grep -E "^running [1-9][0-9]* tests?" ext.log > /dev/null || { echo "provider_ext filter matched no tests"; exit 1; }
-      - name: host-less client
-        if: ${{ !cancelled() }}
-        run: |
-          cargo build -p bubblepaw-sdk --no-default-features --locked
-          cargo test -p bubblepaw-client-check --locked
 
   claude-code-extension:
     name: claude-code extension

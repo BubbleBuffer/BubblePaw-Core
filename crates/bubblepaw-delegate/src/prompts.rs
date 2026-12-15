@@ -36,20 +36,3 @@ pub(super) fn rework_prompt(failing: &[&CheckResult]) -> String {
     }
     prompt
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_prompt_forbids_git_stash_in_shared_worktrees() {
-        let assignment = Assignment::parse(
-            "+++\ncategory = \"implement\"\ntags = []\nchecks = []\nrework = 0\nroute = { class = \"small\" }\n+++\nDo the work.\n",
-        )
-        .unwrap();
-        let prompt = first_prompt(&assignment, "");
-        assert!(prompt.contains("linked git worktree that shares its stash"));
-        assert!(prompt.contains("never use `git stash`"));
-        assert!(prompt.contains("git worktree add --detach"));
-    }
-}

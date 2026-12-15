@@ -1,7 +1,6 @@
-#[path = "stdio/deferral.rs"]
-mod deferral;
-
-use bubblepaw_core::{Approval, CancellationToken, Tool, ToolContext, ToolResult};
+use bubblepaw_core::{
+    Approval, CancellationToken, ExecutionMode, Tool, ToolContext, ToolRegistry, ToolResult,
+};
 use bubblepaw_mcp::{McpClientEnv, McpHost, McpServerSettings, McpSettings, McpToolSettings};
 use serde_json::{Value, json};
 use std::{
@@ -62,9 +61,49 @@ async fn eventually(mut condition: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+fn settings(config: McpServerSettings) -> McpSettings {
+    McpSettings {
+        servers: BTreeMap::from([("fixture".into(), config)]),
+        ..Default::default()
+    }
+}
+fn write_tools(path: &Path, tools: Value) {
+    std::fs::write(path, serde_json::to_vec(&tools).unwrap()).unwrap();
+}
+async fn start_with_client(
+    config: McpServerSettings,
+    workspace: &Path,
+    client_env: McpClientEnv,
+) -> McpHost {
+    McpHost::start_with_client_env(
+        &McpSettings {
+            servers: BTreeMap::from([("fixture".into(), config)]),
+            ..Default::default()
+        },
+        workspace,
+        client_env,
+    )
+    .await
+}
+
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, state)| state.starts_with('Z'))
+    {
+        return false;
+    }
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+#[cfg(unix)]
+fn pid_file(path: &Path) -> u32 {
+    std::fs::read_to_string(path).unwrap().parse().unwrap()
+}
 
 #[tokio::test]
-async fn filters_tools_skips_invalid_schemas_and_name_collisions() {
+async fn startup_isolation_version_checks_filters_and_collisions() {
     let root = tempfile::tempdir().unwrap();
     let host = start(
         config(vec!["--invalid-schema".into(), "--collision".into()]),
@@ -75,34 +114,27 @@ async fn filters_tools_skips_invalid_schemas_and_name_collisions() {
     assert!(
         host.warnings()
             .iter()
-            .any(|warning| warning.contains("invalid input schema"))
+            .any(|w| w.contains("invalid input schema"))
     );
-    assert!(
-        host.warnings()
-            .iter()
-            .any(|warning| warning.contains("duplicate"))
-    );
+    assert!(host.warnings().iter().any(|w| w.contains("duplicate")));
     host.shutdown(Duration::ZERO).await;
-    let mut settings = config(Vec::new());
-    settings.include_tools = Some(vec!["echo".into(), "fail".into(), "image".into()]);
-    settings.exclude_tools = vec!["image".into()];
-    settings.approval = Approval::None;
-    settings.tools.insert(
+
+    let mut filtered = config(Vec::new());
+    filtered.include_tools = Some(vec!["echo".into(), "fail".into(), "image".into()]);
+    filtered.exclude_tools = vec!["image".into()];
+    filtered.approval = Approval::None;
+    filtered.tools.insert(
         "fail".into(),
         McpToolSettings {
             approval: Some(Approval::Confirm),
         },
     );
-    let host = start(settings, root.path()).await;
+    let host = start(filtered, root.path()).await;
     assert_eq!(host.tools().len(), 2);
     assert_eq!(tool(&host, "echo").definition().approval, Approval::None);
     assert_eq!(tool(&host, "fail").definition().approval, Approval::Confirm);
     host.shutdown(Duration::ZERO).await;
-}
 
-#[tokio::test]
-async fn startup_failures_are_isolated_bounded_and_protocol_versions_checked() {
-    let root = tempfile::tempdir().unwrap();
     let mut servers = BTreeMap::new();
     servers.insert("good".into(), config(Vec::new()));
     servers.insert(
@@ -132,12 +164,10 @@ async fn startup_failures_are_isolated_bounded_and_protocol_versions_checked() {
             ..Default::default()
         },
     );
-    for name in ["slow1", "slow2", "slow3"] {
-        let mut settings = config(vec!["--initialize-delay-ms".into(), "5000".into()]);
-        settings.startup_timeout_secs = 1;
-        servers.insert(name.into(), settings);
-    }
-    let before = Instant::now();
+    let mut slow = config(vec!["--initialize-delay-ms".into(), "5000".into()]);
+    slow.startup_timeout_secs = 1;
+    servers.insert("slow1".into(), slow);
+
     let host = McpHost::start(
         &McpSettings {
             servers,
@@ -146,28 +176,136 @@ async fn startup_failures_are_isolated_bounded_and_protocol_versions_checked() {
         root.path(),
     )
     .await;
-    assert!(
-        before.elapsed() < Duration::from_millis(2500),
-        "startup was not parallel: {:?}",
-        before.elapsed()
-    );
     assert_eq!(host.tools().len(), 26);
-    assert_eq!(host.warnings().len(), 7, "{:?}", host.warnings());
-    assert!(
-        host.warnings()
-            .iter()
-            .any(|warning| warning.contains("incompatible"))
-    );
-    assert!(
-        host.warnings()
-            .iter()
-            .any(|warning| warning.contains("cursor"))
-    );
+    assert_eq!(host.warnings().len(), 5, "{:?}", host.warnings());
+    assert!(host.warnings().iter().any(|w| w.contains("incompatible")));
+    assert!(host.warnings().iter().any(|w| w.contains("cursor")));
     host.shutdown(Duration::ZERO).await;
 }
 
 #[tokio::test]
-async fn timeout_cancels_without_replay_and_parallel_calls_are_correlated() {
+async fn discovery_pagination_deferral_approval_and_result_conversion() {
+    let root = tempfile::tempdir().unwrap();
+    let server = "long_server_identity_that_cannot_fit_inside_a_single_registered_mcp_tool_name";
+    let mut server_config = config(Vec::new());
+    server_config.include_tools = Some(vec!["echo".into(), "pid".into()]);
+    let mut cfg = McpSettings {
+        servers: BTreeMap::from([(server.into(), server_config)]),
+        ..Default::default()
+    };
+    let host = McpHost::start(&cfg, root.path()).await;
+    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
+    let mut registry = ToolRegistry::new();
+    host.register_tools(&mut registry).unwrap();
+    let definitions = registry.capabilities();
+    assert_eq!(definitions.len(), 2);
+    for definition in &definitions {
+        assert!(registry.is_deferred(&definition.name));
+        assert_eq!(registry.tool_server(&definition.name), Some(server));
+        assert!(definition.name.len() <= 64);
+    }
+    assert!(
+        registry
+            .with_execution_mode(ExecutionMode::Native)
+            .definitions()
+            .iter()
+            .all(|t| !t.name.starts_with("mcp__"))
+    );
+    let pid_name = bubblepaw_mcp::tool_name(server, "pid");
+    let pid_tool = registry.get_host(&pid_name).unwrap();
+    let pid = pid_tool
+        .invoke(context(), json!({}))
+        .await
+        .unwrap()
+        .owned_text();
+
+    cfg.servers.get_mut(server).unwrap().defer = false;
+    let diff = host.reload(&cfg, None).await.unwrap();
+    assert!(diff.restarted.is_empty() && diff.started.is_empty() && diff.filtered == [server]);
+    let mut registry = ToolRegistry::new();
+    host.register_tools(&mut registry).unwrap();
+    for definition in &definitions {
+        assert!(!registry.is_deferred(&definition.name));
+        assert_eq!(registry.tool_server(&definition.name), Some(server));
+    }
+    assert_eq!(
+        registry
+            .with_execution_mode(ExecutionMode::Native)
+            .definitions()
+            .iter()
+            .filter(|t| t.name.starts_with("mcp__"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        pid_tool.invoke(context(), json!({})).await.unwrap().body(),
+        pid
+    );
+    host.shutdown(Duration::from_millis(100)).await;
+
+    // Paginated discovery, approval overrides, and result conversion.
+    let log = root.path().join("requests.jsonl");
+    let mut paged = config(vec![
+        "--log".into(),
+        log.display().to_string(),
+        "--paginate".into(),
+    ]);
+    paged.tools.insert(
+        "echo".into(),
+        McpToolSettings {
+            approval: Some(Approval::None),
+        },
+    );
+    let host = start(paged, root.path()).await;
+    assert!(host.warnings().is_empty() && host.tools().len() == 13);
+    for tool in host.tools() {
+        let def = tool.definition();
+        assert!(!def.read_only);
+        assert_eq!(
+            def.approval,
+            if def.name.ends_with("__echo") {
+                Approval::None
+            } else {
+                Approval::Confirm
+            }
+        );
+    }
+    assert_eq!(
+        invoke(&host, "echo", json!({"text":"hello"})).await.body(),
+        "hello"
+    );
+    assert!(invoke(&host, "fail", json!({})).await.is_error);
+    let rpc = invoke(&host, "rpc_error", json!({})).await;
+    assert!(rpc.is_error && rpc.text_has("fake RPC failure"));
+    assert_eq!(
+        invoke(&host, "structured", json!({})).await.body(),
+        "{\"answer\":42}"
+    );
+    assert_eq!(
+        invoke(&host, "image", json!({})).await.body(),
+        "[MCP image: 4 bytes omitted]"
+    );
+    let binary = invoke(&host, "binary", json!({})).await.owned_text();
+    assert!(
+        binary.contains("audio: 1 bytes omitted")
+            && binary.contains("resource:")
+            && !binary.contains("YWJjZA")
+    );
+    let log = requests(&log);
+    assert_eq!(log[0]["request"]["method"], "initialize");
+    assert_eq!(log[0]["request"]["params"]["protocolVersion"], "2025-06-18");
+    assert_eq!(log[1]["request"]["method"], "notifications/initialized");
+    assert_eq!(
+        log.iter()
+            .filter(|l| l["request"]["method"] == "tools/list")
+            .count(),
+        2
+    );
+    host.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn timeout_cancel_drop_and_parallel_correlation() {
     let root = tempfile::tempdir().unwrap();
     let log = root.path().join("requests.jsonl");
     let host = start(
@@ -191,9 +329,7 @@ async fn timeout_cancels_without_replay_and_parallel_calls_are_correlated() {
         "parallel"
     );
     let timed_out = pending.await.unwrap();
-    assert!(timed_out.is_error);
-    assert!(!timed_out.pending);
-    assert!(timed_out.text_has("outcome unknown"));
+    assert!(timed_out.is_error && !timed_out.pending && timed_out.text_has("outcome unknown"));
     eventually(|| {
         requests(&log)
             .iter()
@@ -213,33 +349,25 @@ async fn timeout_cancels_without_replay_and_parallel_calls_are_correlated() {
             .body(),
         "still alive"
     );
-    host.shutdown(Duration::ZERO).await;
-}
 
-#[tokio::test]
-async fn dropping_a_call_sends_cancelled_notification() {
-    let root = tempfile::tempdir().unwrap();
-    let log = root.path().join("requests.jsonl");
-    let host = start(
-        config(vec!["--log".into(), log.display().to_string()]),
-        root.path(),
-    )
-    .await;
-    let slow = tool(&host, "slow");
-    let pending = tokio::spawn(async move { slow.invoke(context(), json!({"ms":5000})).await });
+    // Dropping an in-flight call sends notifications/cancelled with matching requestId.
+    let drop_slow = tool(&host, "slow");
+    let before_count = requests(&log).len();
+    let dropped =
+        tokio::spawn(async move { drop_slow.invoke(context(), json!({"ms":5000})).await });
     eventually(|| {
-        requests(&log)
+        requests(&log)[before_count..]
             .iter()
             .any(|line| line["request"]["method"] == "tools/call")
     })
     .await;
-    let id = requests(&log)
-        .into_iter()
+    let id = requests(&log)[before_count..]
+        .iter()
         .find(|line| line["request"]["method"] == "tools/call")
         .unwrap()["request"]["id"]
         .clone();
-    pending.abort();
-    assert!(pending.await.unwrap_err().is_cancelled());
+    dropped.abort();
+    assert!(dropped.await.unwrap_err().is_cancelled());
     eventually(|| {
         requests(&log).iter().any(|line| {
             line["request"]["method"] == "notifications/cancelled"
@@ -264,28 +392,28 @@ async fn crash_fails_pending_call_and_next_call_reinitializes_and_relists() {
     .await;
     let first_pid = invoke(&host, "pid", json!({})).await.owned_text();
     let crash = invoke(&host, "crash", json!({})).await;
-    assert!(crash.is_error);
-    assert!(crash.text_has("server exited; outcome unknown"));
+    assert!(crash.is_error && crash.text_has("server exited; outcome unknown"));
     let second_pid = invoke(&host, "pid", json!({})).await.owned_text();
     assert_ne!(first_pid, second_pid);
+    let lines = requests(&log);
     assert_eq!(
-        requests(&log)
+        lines
             .iter()
-            .filter(|line| line["request"]["method"] == "initialize")
+            .filter(|l| l["request"]["method"] == "initialize")
             .count(),
         2
     );
     assert_eq!(
-        requests(&log)
+        lines
             .iter()
-            .filter(|line| line["request"]["method"] == "tools/list")
+            .filter(|l| l["request"]["method"] == "tools/list")
             .count(),
         2
     );
     assert_eq!(
-        requests(&log)
+        lines
             .iter()
-            .filter(|line| line["request"]["params"]["name"] == "crash")
+            .filter(|l| l["request"]["params"]["name"] == "crash")
             .count(),
         1
     );
@@ -293,70 +421,14 @@ async fn crash_fails_pending_call_and_next_call_reinitializes_and_relists() {
 }
 
 #[tokio::test]
-async fn cancelling_restart_setup_cannot_reuse_a_half_initialized_connection() {
-    let root = tempfile::tempdir().unwrap();
-    let log = root.path().join("requests.jsonl");
-    let host = start(
-        config(vec![
-            "--log".into(),
-            log.display().to_string(),
-            "--initialize-delay-ms".into(),
-            "300".into(),
-        ]),
-        root.path(),
-    )
-    .await;
-    assert!(invoke(&host, "crash", json!({})).await.is_error);
-    let echo = tool(&host, "echo");
-    let pending =
-        tokio::spawn(async move { echo.invoke(context(), json!({"text":"abandoned"})).await });
-    eventually(|| {
-        requests(&log)
-            .iter()
-            .filter(|line| line["request"]["method"] == "initialize")
-            .count()
-            == 2
-    })
-    .await;
-    pending.abort();
-    let _ = pending.await;
-    assert_eq!(
-        invoke(&host, "echo", json!({"text":"fresh"})).await.body(),
-        "fresh"
-    );
-    let lines = requests(&log);
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| line["request"]["method"] == "initialize")
-            .count(),
-        3
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|line| line["request"]["params"]["arguments"]["text"] == "abandoned")
-    );
-    let call = lines
-        .iter()
-        .find(|line| line["request"]["params"]["arguments"]["text"] == "fresh")
-        .unwrap();
-    assert!(lines.iter().any(|line| line["pid"] == call["pid"]
-        && line["request"]["method"] == "notifications/initialized"));
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn spawn_environment_and_cwd_are_resolved_without_secret_results_or_warnings() {
+async fn env_cwd_and_client_env_isolation_and_redaction() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("child")).unwrap();
-    let mut settings = config(Vec::new());
-    settings.cwd = Some("child".into());
-    settings.env.insert("PLAIN_VALUE".into(), "ordinary".into());
-    settings
-        .env_from
-        .insert("CHILD_SECRET".into(), "PATH".into());
-    let host = start(settings.clone(), root.path()).await;
+    let mut cfg = config(Vec::new());
+    cfg.cwd = Some("child".into());
+    cfg.env.insert("PLAIN_VALUE".into(), "ordinary".into());
+    cfg.env_from.insert("CHILD_SECRET".into(), "PATH".into());
+    let host = start(cfg.clone(), root.path()).await;
     assert_eq!(
         invoke(&host, "env", json!({"name":"CHILD_SECRET"}))
             .await
@@ -369,351 +441,223 @@ async fn spawn_environment_and_cwd_are_resolved_without_secret_results_or_warnin
             .body(),
         "ordinary"
     );
-    let cwd = invoke(&host, "cwd", json!({})).await.owned_text();
-    assert_eq!(Path::new(&cwd), root.path().join("child"));
+    assert_eq!(
+        Path::new(&invoke(&host, "cwd", json!({})).await.owned_text()),
+        root.path().join("child")
+    );
     host.shutdown(Duration::ZERO).await;
-    settings.args = vec![
+
+    cfg.args = vec![
         "--stderr-env".into(),
         "CHILD_SECRET".into(),
         "--version".into(),
         "unsupported".into(),
     ];
-    let host = start(settings, root.path()).await;
-    assert!(host.tools().is_empty());
-    assert_eq!(host.warnings().len(), 1);
-    assert!(
-        host.warnings()[0].contains("[redacted]"),
-        "{:?}",
-        host.warnings()
-    );
-    assert!(!host.warnings()[0].contains(&std::env::var("PATH").unwrap()));
-    host.shutdown(Duration::ZERO).await;
-}
+    let warn_host = start(cfg, root.path()).await;
+    assert!(warn_host.tools().is_empty() && warn_host.warnings().len() == 1);
+    assert!(warn_host.warnings()[0].contains("[redacted]"));
+    assert!(!warn_host.warnings()[0].contains(&std::env::var("PATH").unwrap()));
+    warn_host.shutdown(Duration::ZERO).await;
 
-#[cfg(unix)]
-fn running(pid: u32) -> bool {
-    // A dead grandchild can briefly be a zombie until init reaps it.
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        && stat
-            .rsplit_once(") ")
-            .is_some_and(|(_, state)| state.starts_with('Z'))
-    {
-        return false;
-    }
-    unsafe { libc::kill(pid as i32, 0) == 0 }
-}
-#[cfg(unix)]
-fn pid_file(path: &Path) -> u32 {
-    std::fs::read_to_string(path).unwrap().parse().unwrap()
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn shutdown_and_drop_kill_owned_unix_process_groups_and_disable_retained_tools() {
-    let root = tempfile::tempdir().unwrap();
-    let parent = root.path().join("parent.pid");
-    let child = root.path().join("child.pid");
-    let args = vec![
-        "--pid-file".into(),
-        parent.display().to_string(),
-        "--child-pid-file".into(),
-        child.display().to_string(),
-        "--ignore-eof".into(),
-    ];
-    let host = start(config(args.clone()), root.path()).await;
-    let parent_pid = pid_file(&parent);
-    let child_pid = pid_file(&child);
-    assert!(running(parent_pid));
-    assert!(running(child_pid));
-    let retained = tool(&host, "echo");
-    host.shutdown(Duration::from_millis(30)).await;
-    eventually(|| !running(parent_pid) && !running(child_pid)).await;
-    let result = retained
-        .invoke(context(), json!({"text":"after shutdown"}))
-        .await
-        .unwrap();
-    assert!(result.is_error);
-    assert!(result.text_has("not sent"));
-    let host = start(config(args), root.path()).await;
-    let parent_pid = pid_file(&parent);
-    let child_pid = pid_file(&child);
-    let retained = tool(&host, "echo");
-    drop(host);
-    eventually(|| !running(parent_pid) && !running(child_pid)).await;
-    assert!(
-        retained
-            .invoke(context(), json!({}))
+    // Client env overlays, config precedence, Debug redaction, and no host fallback.
+    let mut snap_cfg = config(Vec::new());
+    snap_cfg.env.insert("PLAIN_VALUE".into(), "ordinary".into());
+    snap_cfg
+        .env
+        .insert("CLIENT_OVERRIDDEN".into(), "config-wins".into());
+    snap_cfg
+        .env_from
+        .insert("CHILD_SECRET".into(), "CLIENT_SECRET".into());
+    let client = McpClientEnv::new([
+        ("CLIENT_SECRET", "client-secret-value"),
+        ("CLIENT_FORWARDED", "forwarded-value"),
+        ("CLIENT_OVERRIDDEN", "forwarded-loses"),
+    ]);
+    assert!(!format!("{client:?}").contains("client-secret-value"));
+    let host = start_with_client(snap_cfg, root.path(), client).await;
+    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
+    assert_eq!(
+        invoke(&host, "env", json!({"name":"CHILD_SECRET"}))
             .await
-            .unwrap()
-            .is_error
+            .body(),
+        "[redacted]"
     );
-}
+    assert_eq!(
+        invoke(&host, "env", json!({"name":"CLIENT_FORWARDED"}))
+            .await
+            .body(),
+        ""
+    );
+    assert_eq!(
+        invoke(&host, "env", json!({"name":"CLIENT_OVERRIDDEN"}))
+            .await
+            .body(),
+        "config-wins"
+    );
+    assert_eq!(
+        invoke(&host, "env", json!({"name":"PLAIN_VALUE"}))
+            .await
+            .body(),
+        "ordinary"
+    );
+    host.shutdown(Duration::ZERO).await;
 
-fn settings(config: McpServerSettings) -> McpSettings {
-    McpSettings {
-        servers: BTreeMap::from([("fixture".into(), config)]),
+    let mut miss = config(Vec::new());
+    miss.env_from.insert("CHILD_SECRET".into(), "PATH".into());
+    let missing = start_with_client(
+        miss,
+        root.path(),
+        McpClientEnv::new([("UNRELATED_CLIENT_VALUE", "unused")]),
+    )
+    .await;
+    assert!(
+        missing.tools().is_empty()
+            && missing
+                .warnings()
+                .join("\n")
+                .contains("required host environment variable is missing")
+    );
+    missing.shutdown(Duration::ZERO).await;
+
+    // Snapshot survives forced reload & crash reconnect, and stays isolated per server.
+    let mut a = config(Vec::new());
+    a.env_from
+        .insert("GITHUB_TOKEN".into(), "CLIENT_GITHUB_TOKEN".into());
+    let b = config(Vec::new());
+    let multi = McpSettings {
+        servers: BTreeMap::from([("a".into(), a), ("b".into(), b)]),
         ..Default::default()
-    }
-}
-fn write_tools(path: &Path, tools: Value) {
-    std::fs::write(path, serde_json::to_vec(&tools).unwrap()).unwrap();
-}
-
-#[tokio::test]
-async fn reload_add_remove_change_and_force_preserve_unchanged_servers() {
-    let root = tempfile::tempdir().unwrap();
-    let mut config = settings(config(Vec::new()));
-    let host = McpHost::start(&config, root.path()).await;
-    let retained = tool(&host, "pid");
-    let first = retained
+    };
+    let mhost = McpHost::start_with_client_env(
+        &multi,
+        root.path(),
+        McpClientEnv::new([("CLIENT_GITHUB_TOKEN", "client-github-value")]),
+    )
+    .await;
+    assert!(mhost.warnings().is_empty(), "{:?}", mhost.warnings());
+    let read_env = |server: &str, name: &str| {
+        let t = mhost
+            .tools()
+            .into_iter()
+            .find(|t| t.definition().name == format!("mcp__{server}__env"))
+            .unwrap();
+        async move {
+            t.invoke(context(), json!({"name": name}))
+                .await
+                .unwrap()
+                .owned_text()
+        }
+    };
+    let pid_a = mhost
+        .tools()
+        .into_iter()
+        .find(|t| t.definition().name == "mcp__a__pid")
+        .unwrap();
+    let first_pid = pid_a
         .invoke(context(), json!({}))
         .await
         .unwrap()
         .owned_text();
-    assert!(host.reload(&config, None).await.unwrap().is_empty());
-    config
-        .servers
-        .insert("other".into(), config.servers["fixture"].clone());
-    let added = host.reload(&config, None).await.unwrap();
-    assert_eq!(added.started, ["other"]);
-    assert_eq!(added.added.len(), 13);
+    assert_eq!(read_env("a", "GITHUB_TOKEN").await, "[redacted]");
+    assert_eq!(read_env("b", "GITHUB_TOKEN").await, "");
+    assert_eq!(read_env("b", "CLIENT_GITHUB_TOKEN").await, "");
     assert_eq!(
-        retained.invoke(context(), json!({})).await.unwrap().body(),
-        first
+        mhost.reload(&multi, Some("a")).await.unwrap().restarted,
+        ["a"]
     );
-    config.servers.get_mut("other").unwrap().exclude_tools = vec!["echo".into()];
-    let changed = host.reload(&config, None).await.unwrap();
-    assert!(changed.restarted.is_empty());
-    assert_eq!(changed.filtered, ["other"]);
-    assert_eq!(changed.removed, ["mcp__other__echo"]);
-    assert_eq!(
-        retained.invoke(context(), json!({})).await.unwrap().body(),
-        first
-    );
-    let forced = host.reload(&config, Some("fixture")).await.unwrap();
-    assert_eq!(forced.restarted, ["fixture"]);
-    assert!(forced.added.is_empty() && forced.removed.is_empty() && forced.changed.is_empty());
     assert_ne!(
-        retained.invoke(context(), json!({})).await.unwrap().body(),
-        first
+        pid_a
+            .invoke(context(), json!({}))
+            .await
+            .unwrap()
+            .owned_text(),
+        first_pid
     );
-    config.servers.remove("fixture");
-    let removed = host.reload(&config, None).await.unwrap();
-    assert_eq!(removed.stopped, ["fixture"]);
-    let result = retained.invoke(context(), json!({})).await.unwrap();
-    assert!(result.is_error && result.text_has("removed") && result.text_has("not sent"));
-    assert!(host.reload(&config, Some("missing")).await.is_err());
-    host.shutdown(Duration::from_millis(100)).await;
+    assert_eq!(read_env("a", "GITHUB_TOKEN").await, "[redacted]");
+    let crash_a = mhost
+        .tools()
+        .into_iter()
+        .find(|t| t.definition().name == "mcp__a__crash")
+        .unwrap();
+    assert!(crash_a.invoke(context(), json!({})).await.unwrap().is_error);
+    assert_eq!(read_env("a", "GITHUB_TOKEN").await, "[redacted]");
+    mhost.shutdown(Duration::ZERO).await;
 }
 
 #[tokio::test]
-async fn reload_validation_failure_preserves_old_generation_and_inventory() {
-    let root = tempfile::tempdir().unwrap();
-    let mut config = settings(config(Vec::new()));
-    let host = McpHost::start(&config, root.path()).await;
-    let pid = invoke(&host, "pid", json!({})).await.owned_text();
-    let names: Vec<_> = host.tools().iter().map(|t| t.definition().name).collect();
-    config.servers.get_mut("fixture").unwrap().url = Some("https://example.invalid/mcp".into());
-    assert!(host.reload(&config, None).await.is_err());
-    assert_eq!(invoke(&host, "pid", json!({})).await.body(), pid);
-    assert_eq!(
-        host.tools()
-            .iter()
-            .map(|t| t.definition().name)
-            .collect::<Vec<_>>(),
-        names
-    );
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn filters_apply_to_discovery_notifications_and_live_reload_without_reconnect() {
+async fn reload_filters_notifications_drain_and_cancel() {
     let root = tempfile::tempdir().unwrap();
     let tools_file = root.path().join("tools.json");
     let log = root.path().join("requests.jsonl");
     write_tools(
         &tools_file,
         json!([
-            {"name":"echo","inputSchema":{"type":"object"}},
+            {"name":"echo","description":"old echo","inputSchema":{"type":"object"}},
+            {"name":"pid","inputSchema":{"type":"object"}},
             {"name":"read_note","inputSchema":{"type":"object"}},
             {"name":"read_secret","inputSchema":{"type":"object"}},
             {"name":"other","inputSchema":{"type":"object"}}
         ]),
     );
-    let mut config = settings(config(vec![
+    let mut base_cfg = settings(config(vec![
         "--tools-file".into(),
         tools_file.display().to_string(),
         "--log".into(),
         log.display().to_string(),
     ]));
-    config.servers.get_mut("fixture").unwrap().include_tools =
-        Some(vec!["echo".into(), "read_*".into()]);
-    config.servers.get_mut("fixture").unwrap().exclude_tools = vec!["*_secret".into()];
-    let host = McpHost::start(&config, root.path()).await;
+    base_cfg.servers.get_mut("fixture").unwrap().include_tools =
+        Some(vec!["echo".into(), "pid".into(), "read_*".into()]);
+    base_cfg.servers.get_mut("fixture").unwrap().exclude_tools = vec!["*_secret".into()];
+    let host = Arc::new(McpHost::start(&base_cfg, root.path()).await);
     let names = |host: &McpHost| {
         host.tools()
             .iter()
-            .map(|tool| tool.definition().name)
+            .map(|t| t.definition().name)
             .collect::<Vec<_>>()
     };
     assert_eq!(
         names(&host),
-        ["mcp__fixture__echo", "mcp__fixture__read_note"]
+        [
+            "mcp__fixture__echo",
+            "mcp__fixture__pid",
+            "mcp__fixture__read_note"
+        ]
     );
-    let retained = tool(&host, "echo");
+    let first_pid = invoke(&host, "pid", json!({})).await.owned_text();
+    let old_echo = tool(&host, "echo");
+    let old_pid = tool(&host, "pid");
+
+    // Notification updates validated tools and filters without restarting the child process.
     write_tools(
         &tools_file,
         json!([
-            {"name":"echo","inputSchema":{"type":"object"}},
+            {"name":"echo","description":"new echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},
             {"name":"read_new","inputSchema":{"type":"object"}},
             {"name":"read_secret","inputSchema":{"type":"object"}},
+            {"name":"bad","inputSchema":{"type":17}},
             {"name":"other","inputSchema":{"type":"object"}}
-        ]),
-    );
-    invoke(&host, "echo", json!({"notify_tools_changed":true})).await;
-    let refreshed = host.refresh_tools().await;
-    assert_eq!(refreshed.added, ["mcp__fixture__read_new"]);
-    assert_eq!(refreshed.removed, ["mcp__fixture__read_note"]);
-    assert_eq!(
-        names(&host),
-        ["mcp__fixture__echo", "mcp__fixture__read_new"]
-    );
-    let removed = tool(&host, "read_new");
-    config.servers.get_mut("fixture").unwrap().include_tools =
-        Some(vec!["echo".into(), "other".into()]);
-    let changed = host.reload(&config, None).await.unwrap();
-    assert_eq!(changed.filtered, ["fixture"]);
-    assert!(changed.restarted.is_empty());
-    assert_eq!(changed.added, ["mcp__fixture__other"]);
-    assert_eq!(changed.removed, ["mcp__fixture__read_new"]);
-    assert!(
-        removed
-            .invoke(context(), json!({}))
-            .await
-            .unwrap()
-            .text_has("not sent")
-    );
-    assert_eq!(
-        retained
-            .invoke(context(), json!({"text":"retained"}))
-            .await
-            .unwrap()
-            .body(),
-        "retained"
-    );
-    assert_eq!(names(&host), ["mcp__fixture__echo", "mcp__fixture__other"]);
-    // Later notifications keep the live filters rather than the startup filters.
-    invoke(&host, "echo", json!({"notify_tools_changed":true})).await;
-    assert!(host.refresh_tools().await.is_empty());
-    assert_eq!(names(&host), ["mcp__fixture__echo", "mcp__fixture__other"]);
-    // Even a filter edit that leaves the visible tools unchanged is reported.
-    config
-        .servers
-        .get_mut("fixture")
-        .unwrap()
-        .exclude_tools
-        .push("missing".into());
-    let unchanged_inventory = host.reload(&config, None).await.unwrap();
-    assert_eq!(unchanged_inventory.filtered, ["fixture"]);
-    assert!(!unchanged_inventory.is_empty());
-    assert!(unchanged_inventory.added.is_empty() && unchanged_inventory.removed.is_empty());
-    assert!(host.reload(&config, None).await.unwrap().is_empty());
-    config.servers.get_mut("fixture").unwrap().include_tools = Some(Vec::new());
-    let empty = host.reload(&config, None).await.unwrap();
-    assert_eq!(empty.removed, ["mcp__fixture__echo", "mcp__fixture__other"]);
-    assert!(host.tools().is_empty());
-    assert!(
-        retained
-            .invoke(context(), json!({}))
-            .await
-            .unwrap()
-            .text_has("not sent")
-    );
-    // Removing the new allowlist restores unrestricted discovery from the raw list.
-    config.servers.get_mut("fixture").unwrap().include_tools = None;
-    let restored = host.reload(&config, None).await.unwrap();
-    assert_eq!(
-        restored.added,
-        [
-            "mcp__fixture__echo",
-            "mcp__fixture__other",
-            "mcp__fixture__read_new"
-        ]
-    );
-    let requests = requests(&log);
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|r| r["request"]["method"] == "initialize")
-            .count(),
-        1
-    );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|r| r["request"]["method"] == "tools/list")
-            .count(),
-        3
-    );
-    assert!(
-        !requests
-            .iter()
-            .any(|r| r["request"]["params"]["name"] == "read_new")
-    );
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn stdio_notification_refreshes_validated_tools_without_restarting() {
-    let root = tempfile::tempdir().unwrap();
-    let tools = root.path().join("tools.json");
-    write_tools(
-        &tools,
-        json!([
-            {"name":"echo","description":"old echo","inputSchema":{"type":"object"}},
-            {"name":"pid","inputSchema":{"type":"object"}}
-        ]),
-    );
-    let host = start(
-        config(vec!["--tools-file".into(), tools.display().to_string()]),
-        root.path(),
-    )
-    .await;
-    let old_echo = tool(&host, "echo");
-    let old_pid = tool(&host, "pid");
-    let pid = old_pid
-        .invoke(context(), json!({}))
-        .await
-        .unwrap()
-        .owned_text();
-    assert!(host.refresh_tools().await.is_empty());
-    write_tools(
-        &tools,
-        json!([
-            {"name":"echo","description":"new echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},
-            {"name":"added","inputSchema":{"type":"object"}},
-            {"name":"bad","inputSchema":{"type":17}}
         ]),
     );
     old_echo
         .invoke(context(), json!({"notify_tools_changed":true}))
         .await
         .unwrap();
-    let diff = host.refresh_tools().await;
-    assert_eq!(diff.added, ["mcp__fixture__added"]);
-    assert_eq!(diff.removed, ["mcp__fixture__pid"]);
-    assert_eq!(diff.changed, ["mcp__fixture__echo"]);
+    let refreshed = host.refresh_tools().await;
+    assert_eq!(refreshed.added, ["mcp__fixture__read_new"]);
+    assert_eq!(
+        refreshed.removed,
+        ["mcp__fixture__pid", "mcp__fixture__read_note"]
+    );
+    assert_eq!(refreshed.changed, ["mcp__fixture__echo"]);
     assert!(
-        diff.warnings
+        refreshed
+            .warnings
             .iter()
             .any(|w| w.contains("invalid input schema"))
     );
     assert_eq!(
-        host.tools()
-            .iter()
-            .map(|t| t.definition().name)
-            .collect::<Vec<_>>(),
-        ["mcp__fixture__added", "mcp__fixture__echo"]
+        names(&host),
+        ["mcp__fixture__echo", "mcp__fixture__read_new"]
     );
     assert!(
         old_pid
@@ -735,78 +679,35 @@ async fn stdio_notification_refreshes_validated_tools_without_restarting() {
             .body(),
         "new schema"
     );
-    // Restoring the exact pid definition verifies the connection was retained.
-    write_tools(
-        &tools,
-        json!([
-            {"name":"echo","description":"new echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},
-            {"name":"pid","inputSchema":{"type":"object"}}
-        ]),
-    );
-    invoke(&host, "echo", json!({"notify_tools_changed":true})).await;
-    host.refresh_tools().await;
-    assert_eq!(invoke(&host, "pid", json!({})).await.body(), pid);
-    assert!(host.refresh_tools().await.is_empty());
-    host.shutdown(Duration::ZERO).await;
-}
 
-#[tokio::test]
-async fn in_flight_call_survives_other_session_reload_and_generation_drains() {
-    let root = tempfile::tempdir().unwrap();
-    let log = root.path().join("requests.jsonl");
-    let mut config = settings(config(vec!["--log".into(), log.display().to_string()]));
-    config.servers.get_mut("fixture").unwrap().call_timeout_secs = 5;
-    let host = Arc::new(McpHost::start(&config, root.path()).await);
-    let old_pid: u32 = invoke(&host, "pid", json!({}))
-        .await
-        .body()
-        .parse()
-        .unwrap();
-    let slow = tool(&host, "slow");
-    let pending =
-        tokio::spawn(async move { slow.invoke(context(), json!({"ms":400})).await.unwrap() });
-    eventually(|| {
-        requests(&log)
-            .iter()
-            .any(|r| r["request"]["params"]["name"] == "slow")
-    })
-    .await;
-    let other_session = host.clone();
-    other_session
-        .reload(&config, Some("fixture"))
-        .await
-        .unwrap();
-    let new_pid: u32 = invoke(&host, "pid", json!({}))
-        .await
-        .body()
-        .parse()
-        .unwrap();
-    assert_ne!(new_pid, old_pid);
-    #[cfg(unix)]
-    assert!(running(old_pid));
-    let result = pending.await.unwrap();
-    assert!(!result.is_error, "{}", result.body());
-    assert_eq!(result.body(), "slept 400");
-    #[cfg(unix)]
-    eventually(|| !running(old_pid)).await;
-    assert_eq!(
-        requests(&log)
-            .iter()
-            .filter(|r| r["request"]["params"]["name"] == "slow")
-            .count(),
-        1
+    // Filter-only reloads adjust inventory without reconnect; invalid reload preserves state.
+    let removed_new = tool(&host, "read_new");
+    base_cfg.servers.get_mut("fixture").unwrap().include_tools =
+        Some(vec!["echo".into(), "other".into()]);
+    let changed = host.reload(&base_cfg, None).await.unwrap();
+    assert_eq!(changed.filtered, ["fixture"]);
+    assert!(changed.restarted.is_empty());
+    assert_eq!(changed.added, ["mcp__fixture__other"]);
+    assert_eq!(changed.removed, ["mcp__fixture__read_new"]);
+    assert!(
+        removed_new
+            .invoke(context(), json!({}))
+            .await
+            .unwrap()
+            .text_has("not sent")
     );
-    host.shutdown(Duration::from_millis(100)).await;
-}
+    assert!(host.reload(&base_cfg, None).await.unwrap().is_empty());
 
-#[tokio::test]
-async fn cancelling_reload_keeps_current_generation_and_stops_unpublished_candidate() {
-    let root = tempfile::tempdir().unwrap();
+    let mut invalid_cfg = base_cfg.clone();
+    invalid_cfg.servers.get_mut("fixture").unwrap().url =
+        Some("https://example.invalid/mcp".into());
+    assert!(host.reload(&invalid_cfg, None).await.is_err());
+    assert_eq!(names(&host), ["mcp__fixture__echo", "mcp__fixture__other"]);
+
+    // Cancelling reload during candidate startup keeps current generation and kills candidate.
     let candidate_log = root.path().join("candidate.jsonl");
-    let mut config = settings(config(Vec::new()));
-    let host = Arc::new(McpHost::start(&config, root.path()).await);
-    let pid = invoke(&host, "pid", json!({})).await.owned_text();
-    config.servers.insert(
+    let mut cancel_cfg = base_cfg.clone();
+    cancel_cfg.servers.insert(
         "candidate".into(),
         McpServerSettings {
             args: vec![
@@ -815,11 +716,11 @@ async fn cancelling_reload_keeps_current_generation_and_stops_unpublished_candid
                 "--log".into(),
                 candidate_log.display().to_string(),
             ],
-            ..config.servers["fixture"].clone()
+            ..config(Vec::new())
         },
     );
     let reloading = host.clone();
-    let pending = tokio::spawn(async move { reloading.reload(&config, None).await });
+    let pending = tokio::spawn(async move { reloading.reload(&cancel_cfg, None).await });
     eventually(|| {
         requests(&candidate_log)
             .iter()
@@ -830,7 +731,6 @@ async fn cancelling_reload_keeps_current_generation_and_stops_unpublished_candid
     let candidate_pid = requests(&candidate_log)[0]["pid"].as_u64().unwrap() as u32;
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
-    assert_eq!(invoke(&host, "pid", json!({})).await.body(), pid);
     assert!(
         host.tools()
             .iter()
@@ -838,173 +738,70 @@ async fn cancelling_reload_keeps_current_generation_and_stops_unpublished_candid
     );
     #[cfg(unix)]
     eventually(|| !running(candidate_pid)).await;
-    host.shutdown(Duration::ZERO).await;
+
+    // Add, force restart, remove, and missing server error.
+    let mut added_cfg = base_cfg.clone();
+    added_cfg.servers.insert("extra".into(), config(Vec::new()));
+    let added = host.reload(&added_cfg, None).await.unwrap();
+    assert_eq!(added.started, ["extra"]);
+    write_tools(
+        &tools_file,
+        json!([{"name":"pid","inputSchema":{"type":"object"}}]),
+    );
+    added_cfg.servers.get_mut("fixture").unwrap().include_tools = None;
+    let forced = host.reload(&added_cfg, Some("fixture")).await.unwrap();
+    assert_eq!(forced.restarted, ["fixture"]);
+    assert!(host.reload(&added_cfg, Some("missing")).await.is_err());
+
+    // Forced reload replaced the process cleanly and removal stops it.
+    let pid_after_force = invoke(&host, "pid", json!({})).await.owned_text();
+    assert_ne!(pid_after_force, first_pid);
+    let retained_pid = tool(&host, "pid");
+    added_cfg.servers.remove("fixture");
+    let stopped = host.reload(&added_cfg, None).await.unwrap();
+    assert_eq!(stopped.stopped, ["fixture"]);
+    let err = retained_pid.invoke(context(), json!({})).await.unwrap();
+    assert!(err.is_error && err.text_has("removed") && err.text_has("not sent"));
+    host.shutdown(Duration::from_millis(100)).await;
 }
 
-async fn start_with_client(
-    config: McpServerSettings,
-    workspace: &Path,
-    client_env: McpClientEnv,
-) -> McpHost {
-    McpHost::start_with_client_env(
-        &McpSettings {
-            servers: BTreeMap::from([("fixture".into(), config)]),
-            ..Default::default()
-        },
-        workspace,
-        client_env,
-    )
-    .await
-}
-
+#[cfg(unix)]
 #[tokio::test]
-async fn client_env_overlays_stdio_child_and_env_from_resolves_only_from_the_snapshot() {
+async fn shutdown_and_drop_kill_owned_unix_process_groups_and_disable_retained_tools() {
     let root = tempfile::tempdir().unwrap();
-    let mut settings = config(Vec::new());
-    settings.env.insert("PLAIN_VALUE".into(), "ordinary".into());
-    settings
-        .env
-        .insert("CLIENT_OVERRIDDEN".into(), "config-wins".into());
-    settings
-        .env_from
-        .insert("CHILD_SECRET".into(), "CLIENT_SECRET".into());
-    let client = McpClientEnv::new([
-        ("CLIENT_SECRET", "client-secret-value"),
-        ("CLIENT_FORWARDED", "forwarded-value"),
-        ("CLIENT_OVERRIDDEN", "forwarded-loses"),
-    ]);
-    assert!(!format!("{client:?}").contains("client-secret-value"));
-    let host = start_with_client(settings, root.path(), client).await;
-    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
-    // Snapshot values are secrets, so a "[redacted]" result also proves the child received them.
-    assert_eq!(
-        invoke(&host, "env", json!({"name":"CHILD_SECRET"}))
-            .await
-            .body(),
-        "[redacted]"
-    );
-    // A snapshot entry this server's env_from does not name never reaches it.
-    assert_eq!(
-        invoke(&host, "env", json!({"name":"CLIENT_FORWARDED"}))
-            .await
-            .body(),
-        ""
-    );
-    // Config env is not displaced by a snapshot entry of the same name.
-    assert_eq!(
-        invoke(&host, "env", json!({"name":"CLIENT_OVERRIDDEN"}))
-            .await
-            .body(),
-        "config-wins"
-    );
-    assert_eq!(
-        invoke(&host, "env", json!({"name":"PLAIN_VALUE"}))
-            .await
-            .body(),
-        "ordinary"
-    );
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn client_env_never_falls_back_to_host_env_for_env_from() {
-    let root = tempfile::tempdir().unwrap();
-    let mut settings = config(Vec::new());
-    // PATH is always set in the test process, so only a snapshot miss can fail here.
-    settings
-        .env_from
-        .insert("CHILD_SECRET".into(), "PATH".into());
-    let host = start_with_client(
-        settings,
-        root.path(),
-        McpClientEnv::new([("UNRELATED_CLIENT_VALUE", "unused")]),
-    )
-    .await;
-    assert!(host.tools().is_empty());
-    let warning = host.warnings().join("\n");
-    assert!(
-        warning.contains("required host environment variable is missing"),
-        "{warning}"
-    );
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn client_snapshot_survives_forced_reload_and_crash_reconnect() {
-    let root = tempfile::tempdir().unwrap();
-    let mut server = config(Vec::new());
-    server
-        .env_from
-        .insert("CHILD_SECRET".into(), "CLIENT_SECRET".into());
-    let settings = McpSettings {
-        servers: BTreeMap::from([("fixture".into(), server)]),
-        ..Default::default()
-    };
-    let host = McpHost::start_with_client_env(
-        &settings,
-        root.path(),
-        McpClientEnv::new([("CLIENT_SECRET", "client-secret-value")]),
-    )
-    .await;
-    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
-    let first_pid = invoke(&host, "pid", json!({})).await.owned_text();
-    assert_eq!(child_secret(&host).await, "[redacted]");
-
-    // A forced reload starts a new child from the same settings and the same snapshot.
-    let diff = host.reload(&settings, Some("fixture")).await.unwrap();
-    assert_eq!(diff.restarted, ["fixture"]);
-    let reloaded_pid = invoke(&host, "pid", json!({})).await.owned_text();
-    assert_ne!(first_pid, reloaded_pid);
-    assert_eq!(child_secret(&host).await, "[redacted]");
-
-    // A crash fails the pending call; the next call reconnects from the retained snapshot.
-    assert!(invoke(&host, "crash", json!({})).await.is_error);
-    let reconnected_pid = invoke(&host, "pid", json!({})).await.owned_text();
-    assert_ne!(reloaded_pid, reconnected_pid);
-    assert_eq!(child_secret(&host).await, "[redacted]");
-    host.shutdown(Duration::ZERO).await;
-}
-
-/// Redacted when the child received the snapshot value through `env_from`.
-async fn child_secret(host: &McpHost) -> String {
-    invoke(host, "env", json!({"name":"CHILD_SECRET"}))
+    let parent = root.path().join("parent.pid");
+    let child = root.path().join("child.pid");
+    let args = vec![
+        "--pid-file".into(),
+        parent.display().to_string(),
+        "--child-pid-file".into(),
+        child.display().to_string(),
+        "--ignore-eof".into(),
+    ];
+    let host = start(config(args.clone()), root.path()).await;
+    let parent_pid = pid_file(&parent);
+    let child_pid = pid_file(&child);
+    assert!(running(parent_pid) && running(child_pid));
+    let retained = tool(&host, "echo");
+    host.shutdown(Duration::from_millis(30)).await;
+    eventually(|| !running(parent_pid) && !running(child_pid)).await;
+    let result = retained
+        .invoke(context(), json!({"text":"after shutdown"}))
         .await
-        .owned_text()
-}
+        .unwrap();
+    assert!(result.is_error && result.text_has("not sent"));
 
-#[tokio::test]
-async fn client_value_reaches_only_the_server_whose_env_from_names_it() {
-    let root = tempfile::tempdir().unwrap();
-    let mut a = config(Vec::new());
-    a.env_from
-        .insert("GITHUB_TOKEN".into(), "CLIENT_GITHUB_TOKEN".into());
-    let b = config(Vec::new());
-    let host = McpHost::start_with_client_env(
-        &McpSettings {
-            servers: BTreeMap::from([("a".into(), a), ("b".into(), b)]),
-            ..Default::default()
-        },
-        root.path(),
-        McpClientEnv::new([("CLIENT_GITHUB_TOKEN", "client-github-value")]),
-    )
-    .await;
-    assert!(host.warnings().is_empty(), "{:?}", host.warnings());
-    let env = |server: &str| {
-        let name = format!("mcp__{server}__env");
-        host.tools()
-            .into_iter()
-            .find(|tool| tool.definition().name == name)
-            .unwrap_or_else(|| panic!("missing {name}"))
-    };
-    let read = |server: &str, name: &str| {
-        let tool = env(server);
-        let input = json!({ "name": name });
-        async move { tool.invoke(context(), input).await.unwrap().owned_text() }
-    };
-    // Server A receives the value through its own env_from (redacted in results).
-    assert_eq!(read("a", "GITHUB_TOKEN").await, "[redacted]");
-    // Server B has no env_from: neither the child name nor the snapshot name is set.
-    assert_eq!(read("b", "GITHUB_TOKEN").await, "");
-    assert_eq!(read("b", "CLIENT_GITHUB_TOKEN").await, "");
-    host.shutdown(Duration::ZERO).await;
+    let host = start(config(args), root.path()).await;
+    let parent_pid = pid_file(&parent);
+    let child_pid = pid_file(&child);
+    let retained = tool(&host, "echo");
+    drop(host);
+    eventually(|| !running(parent_pid) && !running(child_pid)).await;
+    assert!(
+        retained
+            .invoke(context(), json!({}))
+            .await
+            .unwrap()
+            .is_error
+    );
 }

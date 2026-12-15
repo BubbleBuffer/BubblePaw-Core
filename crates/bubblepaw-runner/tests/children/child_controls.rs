@@ -161,7 +161,7 @@ async fn timeout_drops_inflight_keeps_stream_incomplete_and_cleans_child_tools()
         Step::Hang(None),
     ];
     let mut f = Fixture::new(steps, Default::default())?;
-    let c = f.start(json!({"task": "work then stream-hang", "timeout": 400}))?;
+    let c = f.start(json!({"task": "work then stream-hang", "timeout": 3000}))?;
     f.entered().await?;
     let csid = sid(&c);
     let entries = |st: Value| st["entries"].as_array().unwrap().clone();
@@ -200,7 +200,15 @@ async fn timeout_drops_inflight_keeps_stream_incomplete_and_cleans_child_tools()
     assert!(!meta.contains("unfinished streamed") && bytes.is_empty());
     f.send(json!({"sessionId": csid, "text": "continue"}))?;
     f.entered().await?;
-    tokio::time::sleep(Duration::from_millis(450)).await;
+    let resumed = f.store.runs(csid)?.into_iter().last().unwrap();
+    let (controls_meta, _) = f
+        .store
+        .attachment(csid, &format!("bubblepaw-agent-controls-v1:{}", resumed.id))?
+        .unwrap();
+    assert!(
+        serde_json::from_str::<Value>(&controls_meta)?["timeout"].is_null(),
+        "resumed turn must not inherit previous timeout: {controls_meta}"
+    );
     assert_eq!(
         f.manager
             .status(&f.owner.session_id, &json!({"sessionId": csid}))?["status"],
