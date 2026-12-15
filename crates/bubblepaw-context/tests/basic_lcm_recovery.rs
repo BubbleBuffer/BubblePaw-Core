@@ -264,8 +264,12 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let req3 = main_request(&s3.id, msgs3);
     ctx3.observe_request(&s3.id, &req3, provider.clone());
     ctx3.observe_response(&s3.id, &ModelResponse::default());
-    let err = prepare_main(&ctx3, provider, &s3.id, req3).await;
-    assert!(err.is_err());
+    // A failed summary never loses history or falls back under explicit `fork`:
+    // the request still fits the real window, so the turn continues with a warning.
+    let continued = prepare_main(&ctx3, provider, &s3.id, req3).await?.1;
+    assert!(continued.notice.is_some());
+    assert!(store.context_episodes(&s3.id)?.is_empty());
+    assert_eq!(models3.fork_calls(), 2);
     assert_eq!(models3.span_calls(), 0);
     Ok(())
 }
