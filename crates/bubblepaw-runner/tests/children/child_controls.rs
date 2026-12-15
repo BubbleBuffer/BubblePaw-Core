@@ -129,9 +129,12 @@ impl Fixture {
         wait_child(&self.manager, &self.owner.session_id, sid(child)).await
     }
     async fn entered(&mut self) -> Result<()> {
-        tokio::time::timeout(Duration::from_secs(8), self.entered.recv())
-            .await?
-            .unwrap();
+        tokio::time::timeout(
+            crate::eventually::WAIT_TIMEOUT.max(Duration::from_secs(8)),
+            self.entered.recv(),
+        )
+        .await?
+        .unwrap();
         Ok(())
     }
     async fn shutdown(&self) -> Result<()> {

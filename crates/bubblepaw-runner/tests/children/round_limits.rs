@@ -79,7 +79,8 @@ async fn child_paths_inherit_optional_limits_and_reattach_refreshes_saved_policy
     for p in [&profiles[0], profiles.last().unwrap()] {
         let id = sid(&mgr.start(&ctx, json!({"profile": p.name, "task": "fourteen"}))?).to_owned();
         assert_eq!(
-            mgr.wait(&ctx.session_id, &id, Some(5000)).await?["status"],
+            mgr.wait(&ctx.session_id, &id, Some(crate::eventually::wait_ms()))
+                .await?["status"],
             "failed"
         );
         assert_eq!(counts.lock().unwrap()[&id], 2);
@@ -96,7 +97,8 @@ async fn child_paths_inherit_optional_limits_and_reattach_refreshes_saved_policy
     let old = AgentTools::from_profiles(store.clone(), mk(Some(12))?)?;
     let addr = sid(&old.start(&ctx, json!({"task": "fourteen"}))?).to_owned();
     assert_eq!(
-        old.wait(&ctx.session_id, &addr, Some(5000)).await?["status"],
+        old.wait(&ctx.session_id, &addr, Some(crate::eventually::wait_ms()))
+            .await?["status"],
         "failed"
     );
     assert_eq!(counts.lock().unwrap()[&addr], 12);
@@ -113,7 +115,9 @@ async fn child_paths_inherit_optional_limits_and_reattach_refreshes_saved_policy
     let reattached = AgentTools::from_profiles(store.clone(), mk(None)?)?;
     reattached.send(&ctx, json!({"sessionId": addr, "text": "more"}))?;
     assert_eq!(
-        reattached.wait(&ctx.session_id, &addr, Some(5000)).await?["status"],
+        reattached
+            .wait(&ctx.session_id, &addr, Some(crate::eventually::wait_ms()))
+            .await?["status"],
         "completed"
     );
     assert_eq!(counts.lock().unwrap()[&addr], 27);

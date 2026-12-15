@@ -188,10 +188,13 @@ impl StdioClient {
         loop {
             let mut line = String::new();
             assert!(
-                tokio::time::timeout(Duration::from_secs(20), self.stdout.read_line(&mut line))
-                    .await
-                    .unwrap()
-                    .unwrap()
+                tokio::time::timeout(
+                    crate::eventually::WAIT_TIMEOUT.max(Duration::from_secs(20)),
+                    self.stdout.read_line(&mut line)
+                )
+                .await
+                .unwrap()
+                .unwrap()
                     > 0
             );
             let rec: Value = serde_json::from_str(&line).unwrap();

@@ -130,7 +130,9 @@ impl Provider for CodeScript {
 }
 
 pub async fn wait_child(mgr: &AgentTools, owner: &str, child: &str) -> Result<Value> {
-    let r = mgr.wait(owner, child, Some(5000)).await?;
+    let r = mgr
+        .wait(owner, child, Some(crate::eventually::wait_ms()))
+        .await?;
     assert_ne!(r["status"], "timeout", "child failed to settle: {r}");
     Ok(r)
 }

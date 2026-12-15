@@ -103,7 +103,8 @@ async fn oversized_json_and_reattach() -> Result<()> {
     );
     mgr.send(&f.owner, json!({"sessionId": cid, "text": "next"}))?;
     assert_eq!(
-        mgr.wait(&f.owner.session_id, cid, Some(5000)).await?["json"],
+        mgr.wait(&f.owner.session_id, cid, Some(crate::eventually::wait_ms()))
+            .await?["json"],
         json!({"answer": 2})
     );
     assert!(declares_result(&f.probe.requests.lock().unwrap()[2]));
