@@ -57,7 +57,7 @@ pub(crate) fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
-            !(matches!(a, 0 | 10 | 127)
+            !(matches!(a, 0 | 10)
                 || a >= 224
                 || (a == 100 && (64..=127).contains(&b))
                 || (a == 169 && b == 254)

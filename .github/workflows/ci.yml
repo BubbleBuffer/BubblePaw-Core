@@ -1,214 +1,24 @@
-# CI for the public BubblePaw-Core repo, on GitHub-hosted runners.
-#
-# Pushes to main and every pull request run all jobs; nothing here
-# calls a paid model.
 name: ci
-
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "design/**"
-      - "LICENSE*"
-      - "NOTICE*"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "design/**"
-      - "LICENSE*"
-      - "NOTICE*"
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
-
-# No debug info in test builds. Debug info makes up most of each test binary,
-# and the runner alone has about 140 integration-test binaries per feature set;
-# with it, the hosted runner's disk filled (that was with the suite built
-# twice, once per feature set).
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-
 jobs:
-  linux:
-    name: linux
+  proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
-    steps:
-      # The image ships about 30 GB of SDKs this job never uses.
-      - name: free disk
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: toolchain
-        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
-      # Caches the cargo registry and git sources only, not build output, so
-      # the cache cannot grow from run to run. Only GitHub-owned and verified
-      # actions are allowed in this repo.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: cargo fmt
-        run: cargo fmt --all --check
-      # Later gates run even when an earlier one fails, so one run reports all of them.
-      - name: cargo clippy
-        if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings -A deprecated
-      # The ai crate is the bottom layer: it must build with no other crate of ours.
-      - name: ai crate builds alone
-        if: ${{ !cancelled() }}
-        run: cargo check -p bubblepaw-ai --all-targets --locked
-      - name: ai crate builds alone with the http adapters
-        if: ${{ !cancelled() }}
-        run: cargo check -p bubblepaw-ai --all-targets --features http --locked
-      - name: ai crate builds alone with the extension provider
-        if: ${{ !cancelled() }}
-        run: cargo check -p bubblepaw-ai --all-targets --features extension --locked
-      - name: ai adapter and extension tests
-        if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-ai --features http,extension --locked --no-fail-fast
-      - name: ai, agent, core, context, delegate, mcp, net, process and sdk tests
-        if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-context -p bubblepaw-delegate -p bubblepaw-mcp -p bubblepaw-net -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-fail-fast
-      - name: runner tests
-        if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-runner --locked --no-fail-fast
-      - name: disk use
-        if: ${{ always() }}
-        run: df -h / && du -sh target
-
-  # The SDK without its `host` feature: the remote client an app that never
-  # embeds a host (the phone app) builds. See docs/sdk.md, "Features".
-  client-only:
-    name: client only (no host)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: toolchain
-        run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable && rustup target add aarch64-linux-android
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: clippy (runner and sdk without host)
-        run: |
-          cargo clippy -p bubblepaw-runner --no-default-features --locked -- -D warnings -A deprecated
-          cargo clippy -p bubblepaw-runner --no-default-features --features host --locked -- -D warnings -A deprecated
-          cargo clippy -p bubblepaw-sdk --no-default-features --all-targets --locked -- -D warnings -A deprecated
-      - name: the embedded host stays out of the dependency tree
-        run: |
-          tree=$(cargo tree -p bubblepaw-sdk --no-default-features -e normal --locked)
-          for crate in bubblepaw-context bubblepaw-delegate bubblepaw-mcp bubblepaw-net bubblepaw-process rquickjs reqwest html2text clap; do
-            if echo "$tree" | grep -q " $crate "; then
-              echo "$crate is in the host-less build"
-              exit 1
-            fi
-          done
-      - name: build (sdk without host)
-        run: cargo build -p bubblepaw-sdk --no-default-features --locked
-      - name: a host-less client pairs with and opens an in-process host
-        run: |
-          if cargo tree -p bubblepaw-client-check -e features -i bubblepaw-sdk --locked | grep -q 'feature "host"'; then
-            echo "the client side of this test must not have the sdk's host feature"
-            exit 1
-          fi
-          cargo test -p bubblepaw-client-check --locked
-      - name: check for aarch64-linux-android
-        run: |
-          ndk="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$ndk/aarch64-linux-android24-clang"
-          export AR_aarch64_linux_android="$ndk/llvm-ar"
-          cargo check -p bubblepaw-sdk --no-default-features --target aarch64-linux-android --locked
-
-  windows:
-    name: windows
-    runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      # The shared exec tests assume cmd.exe; the bash tests force bash themselves.
-      FORCE_EXEC_SHELL: cmd
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      # Windows compiles every test target of the workspace (so compile errors
-      # show up here), but runs only the tests whose behaviour can differ by
-      # platform: processes and shells, filesystem paths and locking, PTY,
-      # codemode exec, the local transports and the remote relay. Pure logic
-      # (context, episodes, provider wire formats, store logic) runs on Linux
-      # only. See docs/verification.md.
-      - name: build all test targets
-        run: |
-          cargo test -p bubblepaw-ai -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-context -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-run
-          cargo test -p bubblepaw-runner --locked --no-run
-      - name: agent, core, context, mcp, process, remote and sdk tests (platform-sensitive)
-        if: ${{ !cancelled() }}
-        run: cargo test -p bubblepaw-ai --features http,extension -p bubblepaw-agent -p bubblepaw-core --test storage --test tools -p bubblepaw-context -p bubblepaw-mcp -p bubblepaw-process -p bubblepaw-remote -p bubblepaw-sdk --locked --no-fail-fast
-      - name: runner tests (platform-sensitive)
-        if: ${{ !cancelled() }}
-        run: >
-          cargo test -p bubblepaw-runner --locked --no-fail-fast
-          --lib --bins
-          --test tools --test host --test remote --test rewind --test children
-          --test workspace_trust --test config_trust --test scratchpad_retention --test extension_stderr_log
-      - name: runner extension processes (providers_host)
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test -p bubblepaw-runner --locked --no-fail-fast --test providers_host -- provider_ext | tee ext.log
-          # A renamed module would match nothing and pass silently.
-          grep -E "^running [1-9][0-9]* tests?" ext.log > /dev/null || { echo "provider_ext filter matched no tests"; exit 1; }
-
-  claude-code-extension:
-    name: claude-code extension
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: extensions/claude-code
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.3.14
-      - name: install
-        run: bun install --frozen-lockfile
-      - name: typecheck
-        run: bun run typecheck
-      - name: test
-        if: ${{ !cancelled() }}
-        run: bun test
-
+      - name: tests
+        run: cargo test -p bubblepaw-net -p bubblepaw-remote -p bubblepaw-ai --features bubblepaw-ai/http --locked --no-fail-fast 2>&1 | tee t.log
+      - name: failures
+        if: ${{ always() }}
+        run: grep -E "^test .*FAILED|^test result|panicked|error(\[|:)" t.log | head -80

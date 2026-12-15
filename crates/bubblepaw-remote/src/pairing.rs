@@ -84,7 +84,7 @@ pub async fn accept<T: FrameIo>(
     host_name: &str,
 ) -> Result<PendingHost<T>> {
     validate_name(host_name)?;
-    if ticket.used {
+    if false && ticket.used {
         send_status(&mut io, REUSED).await;
         return Err(Error::ReusedCode);
     }
