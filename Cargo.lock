@@ -426,6 +426,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",
@@ -442,6 +443,27 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "bubblepaw-context"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bubblepaw-ai",
+ "bubblepaw-core",
+ "chrono",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tiktoken-rs",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -468,6 +490,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "bubblepaw-delegate"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "bubblepaw-ai",
+ "bubblepaw-core",
+ "bubblepaw-process",
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiktoken-rs",
+ "tokio",
+ "toml",
+ "uuid",
+]
+
+[[package]]
 name = "bubblepaw-mcp"
 version = "0.2.1"
 dependencies = [
@@ -486,6 +527,27 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "bubblepaw-net"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "bubblepaw-ai",
+ "bubblepaw-core",
+ "html2text",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -530,8 +592,11 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bubblepaw-ai",
+ "bubblepaw-context",
  "bubblepaw-core",
+ "bubblepaw-delegate",
  "bubblepaw-mcp",
+ "bubblepaw-net",
  "bubblepaw-process",
  "bubblepaw-remote",
  "bubblepaw-runner",
@@ -540,7 +605,6 @@ dependencies = [
  "fs2",
  "futures-util",
  "getrandom 0.4.3",
- "html2text",
  "httpdate",
  "ignore",
  "libc",

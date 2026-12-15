@@ -11,11 +11,8 @@ use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
     config::{EffectiveConfig, LoadOptions},
-    episode_models::{
-        ChapterInput, ClassicalInput, EpisodeModelConfig, EpisodeModels, HttpEpisodeModels,
-        SplitInput, SplitOption, SummaryInput,
-    },
-    net::{NetClient, WebConfig, register_fetch_search_tools_with_store_live},
+    episode_models::{EpisodeModelConfig, EpisodeModels, HttpEpisodeModels, SummaryInput},
+    net::{WebConfig, client_with_store_live, register_fetch_search_tools_with_store_live},
     provider::{LiveProviderConfig, ScriptedProvider},
     research::research_profile_with_tools_live,
 };
@@ -94,10 +91,10 @@ fn configuration_with_token(
     crawl_token: &str,
 ) -> EffectiveConfig {
     let path = root.join("config.toml");
-    let (effort, max_tokens, repeats) = if suffix == "old" {
-        ("low", 111, 1)
+    let (effort, max_tokens) = if suffix == "old" {
+        ("low", 111)
     } else {
-        ("high", 123, 2)
+        ("high", 123)
     };
     // Loopback credentials belong to this invocation snapshot. Tests never
     // depend on credentials or PATH inherited from the test runner process.
@@ -113,13 +110,6 @@ key_env = "BP_LIVE_ROLES_API_KEY"
 models = ["fixture/summary-{suffix}"]
 reasoning_effort = "{effort}"
 max_output_tokens = {max_tokens}
-[roles.chapter]
-models = ["fixture/chapter-{suffix}"]
-reasoning_effort = "medium"
-[roles.decider]
-models = ["llm/fixture/decision-{suffix}"]
-repeats = {repeats}
-threshold = 1.0
 [roles.approver]
 models = ["llm/fixture/approval-{suffix}"]
 [web]
@@ -163,12 +153,14 @@ fn apply(live: &LiveProviderConfig, effective: EffectiveConfig) {
     let prepared = live.prepare(effective).unwrap();
     live.apply_prepared(prepared);
 }
-fn classical() -> ClassicalInput {
-    ClassicalInput {
+fn summary_input() -> SummaryInput {
+    SummaryInput {
+        focus: None,
         session_id: "fixture".into(),
         previous_summary: None,
-        latest_user_request: None,
-        span_text: "Fixture history".into(),
+        turn_request: None,
+        episode_text: "Fixture episode".into(),
+        cap: 1000,
     }
 }
 
@@ -193,66 +185,23 @@ async fn episode_roles_and_registry_switch_together_while_inflight_request_keeps
         .unwrap(),
     );
     let inflight_models = models.clone();
-    let inflight = tokio::spawn(async move {
-        inflight_models
-            .summarize_classical(classical())
-            .await
-            .unwrap()
-    });
+    let inflight =
+        tokio::spawn(async move { inflight_models.summarize(summary_input()).await.unwrap() });
     tokio::time::timeout(Duration::from_secs(5), old_fixture.entered.notified())
         .await
         .unwrap();
     apply(&live, configuration(root.path(), &new_base, "new", ""));
-    let fresh = models.summarize_classical(classical()).await.unwrap();
+    let fresh = models.summarize(summary_input()).await.unwrap();
     assert_eq!(fresh.model, "summary-new");
     assert!(fresh.summary.contains("new"));
     old_fixture.release.notify_one();
     let old = inflight.await.unwrap();
     assert_eq!(old.model, "summary-old");
     assert!(old.summary.contains("old"));
-    let summary = models
-        .summarize(SummaryInput {
-            focus: None,
-            session_id: "fixture".into(),
-            previous_summary: None,
-            turn_request: None,
-            episode_text: "Fixture episode".into(),
-            cap: 1000,
-        })
-        .await
-        .unwrap();
-    assert_eq!(summary.model, "summary-new");
-    let chapter = models
-        .close_chapter(ChapterInput {
-            session_id: "fixture".into(),
-            episodes: vec![summary.summary],
-            previous_chapters: Vec::new(),
-            typed_user_texts: Vec::new(),
-            task_instructions: Vec::new(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(chapter.model, "chapter-new");
-    let decision = models
-        .decide(SplitInput {
-            session_id: "fixture".into(),
-            open_chapter: "Old task".into(),
-            options: vec![SplitOption {
-                message_id: "m1".into(),
-                user: "New task".into(),
-                agent_before: String::new(),
-            }],
-        })
-        .await
-        .unwrap();
-    assert_eq!(decision.choice.as_deref(), Some("m1"));
     let requests = new_fixture.requests.lock().unwrap();
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["reasoning_effort"], "high");
     assert_eq!(requests[0]["max_tokens"], 123);
-    assert_eq!(requests[2]["reasoning_effort"], "medium");
-    assert_eq!(requests[3]["model"], "decision-new");
-    assert_eq!(requests[4]["model"], "decision-new");
     assert_eq!(old_fixture.requests.lock().unwrap().len(), 1);
     assert_eq!(
         old_fixture.requests.lock().unwrap()[0]["reasoning_effort"],
@@ -273,7 +222,7 @@ async fn live_search_changes_do_not_reuse_removed_backend_cache_or_reset_budgets
     );
     let web = web_configuration(&live);
     let store = Store::in_memory().unwrap();
-    let client = NetClient::with_store_live(&web, &store, live.clone()).unwrap();
+    let client = client_with_store_live(&web, &store, live.clone()).unwrap();
     let inflight_client = client.clone();
     let inflight = tokio::spawn(async move {
         inflight_client

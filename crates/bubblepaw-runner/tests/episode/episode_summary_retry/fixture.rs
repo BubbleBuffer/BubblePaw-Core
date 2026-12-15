@@ -85,7 +85,7 @@ pub(super) fn fixture(replies: Vec<ModelResponse>) -> Result<(Arc<Script>, HttpE
     let registry = Arc::new(ProviderRegistry::new("script", provider.clone()));
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
-            roles: ModelRoles::for_models("script/model".into(), "script/model".into()),
+            roles: ModelRoles::for_models("script/model".into()),
             retry_base_delay: Duration::ZERO,
         },
         registry,
@@ -101,15 +101,6 @@ pub(super) fn summary() -> SummaryInput {
         turn_request: Some("Fix the parser".into()),
         episode_text: "USER: Fix the parser\nASSISTANT: Done; the parser check passed.".into(),
         cap: 2000,
-    }
-}
-pub(super) fn chapter() -> ChapterInput {
-    ChapterInput {
-        session_id: "session".into(),
-        episodes: vec![SUMMARY.into()],
-        previous_chapters: Vec::new(),
-        typed_user_texts: vec!["Fix the parser".into()],
-        task_instructions: Vec::new(),
     }
 }
 pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {

@@ -5,10 +5,7 @@ use bubblepaw_core::{
     Provider, Role, RunOptions, StreamCallback, ToolRegistry, Usage,
 };
 use bubblepaw_runner::{
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     summarization::{SummarizingContext, SummaryConfig},
 };
 use std::sync::{
@@ -40,34 +37,10 @@ impl Provider for Main {
 struct Models;
 #[async_trait]
 impl EpisodeModels for Models {
-    async fn decide(&self, input: SplitInput) -> anyhow::Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        probabilities[0] = 1.0;
-        Ok(SplitResult {
-            choice: Some(input.options[0].message_id.clone()),
-            probabilities,
-            model: "scripted".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, _: SummaryInput) -> anyhow::Result<SummaryResult> {
         Ok(SummaryResult {
             title: "Retained evidence".into(),
             summary: "Original decisions retained in complete episode memory.".into(),
-            model: "scripted".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> anyhow::Result<ChapterResult> {
-        Ok(ChapterResult {
-            description: "First phase".into(),
-            summary: "Closed original decisions retained.".into(),
-            related_ids: vec![],
-            related_evidence: vec![],
-            decisions: None,
-            sections: None,
             model: "scripted".into(),
             usage: Usage::default(),
             reasoning: None,
@@ -83,7 +56,6 @@ pub struct Fixture {
     pub seq: Vec<i64>,
     pub episode: bubblepaw_core::ContextEpisode,
     pub chapter: bubblepaw_core::ContextSubjectChapter,
-    pub closed_chapter: bubblepaw_core::ContextSubjectChapter,
     pub view: bubblepaw_core::ContextView,
 }
 impl Fixture {
@@ -154,13 +126,8 @@ impl Fixture {
             .unwrap();
         let chapters = store.context_subject_chapters(&session)?;
         let chapter = chapters
-            .iter()
-            .find(|chapter| chapter.status == bubblepaw_core::SubjectChapterStatus::Open)
-            .unwrap()
-            .clone();
-        let closed_chapter = chapters
             .into_iter()
-            .find(|chapter| chapter.status == bubblepaw_core::SubjectChapterStatus::Closed)
+            .find(|chapter| chapter.status == bubblepaw_core::SubjectChapterStatus::Open)
             .unwrap();
         let view = store.context_view(&session)?.unwrap();
         assert!(view.blocks_estimated);
@@ -174,7 +141,6 @@ impl Fixture {
             seq,
             episode,
             chapter,
-            closed_chapter,
             view,
         })
     }

@@ -1,9 +1,7 @@
 use super::*;
-#[cfg(feature = "bench")]
-use bubblepaw_core::ContextStrategy;
 use bubblepaw_core::ExecutionMode;
 use bubblepaw_runner::cli::run_prompt;
-use bubblepaw_runner::config::LoadOptions;
+use bubblepaw_runner::config::{EffectiveConfig, LoadOptions};
 use bubblepaw_runner::{provider::LiveProviderConfig, root_prompt::root_system_prompt};
 
 #[test]
@@ -144,75 +142,6 @@ fn roles_for_args(arguments: &[&str]) -> Result<bubblepaw_runner::model_roles::M
     Ok(config.settings_for_main(Some("demo/gpt-6-luna"))?.roles)
 }
 
-#[cfg(feature = "bench")]
-#[test]
-fn context_strategy_flags_select_run_and_replay_and_default_new_sessions_to_lcm() {
-    let default = Cli::try_parse_from(["bubblepaw", "run", "hello"]).unwrap();
-    assert_eq!(
-        default
-            .context_strategy
-            .map(ContextStrategy::from)
-            .unwrap_or_default(),
-        ContextStrategy::Lcm
-    );
-    for (name, strategy) in [
-        ("lcm", ContextStrategy::Lcm),
-        ("classical", ContextStrategy::Classical),
-    ] {
-        let run =
-            Cli::try_parse_from(["bubblepaw", "run", "hello", "--context-strategy", name]).unwrap();
-        assert_eq!(
-            run.context_strategy.map(ContextStrategy::from),
-            Some(strategy)
-        );
-        let replay = Cli::try_parse_from([
-            "bubblepaw",
-            "replay",
-            "--chat",
-            "fixture.json",
-            "--out",
-            "output",
-            "--dry-run",
-            "--context-strategy",
-            name,
-        ])
-        .unwrap();
-        assert_eq!(
-            replay.context_strategy.map(ContextStrategy::from),
-            Some(strategy)
-        );
-    }
-    assert!(
-        Cli::try_parse_from(["bubblepaw", "run", "hello", "--context-strategy", "unknown"])
-            .is_err()
-    );
-}
-
-#[cfg(feature = "bench")]
-#[test]
-fn removed_context_strategy_is_rejected_by_run_and_replay() {
-    for args in [
-        vec!["bubblepaw", "run", "hello", "--context-strategy", "minimal"],
-        vec![
-            "bubblepaw",
-            "replay",
-            "--chat",
-            "fixture.json",
-            "--out",
-            "output",
-            "--context-strategy",
-            "minimal",
-        ],
-    ] {
-        let error = Cli::try_parse_from(args)
-            .err()
-            .expect("Removed strategy must be rejected")
-            .to_string();
-        assert!(error.contains("invalid value 'minimal'"), "{error}");
-        assert!(error.contains("lcm, classical"), "{error}");
-    }
-}
-
 #[test]
 fn auto_approve_optional_model_keeps_subcommand_and_aliases() {
     let bare = Cli::try_parse_from(["bubblepaw", "--auto-approve", "run", "hello"]).unwrap();
@@ -275,11 +204,9 @@ fn storage_commands_parse_offline_and_data_dir_conflicts_with_db() {
 }
 
 #[test]
-fn role_flags_keep_fallbacks_and_calibrate_luna_splits() {
+fn role_flags_keep_fallbacks_and_default_summary() {
     let arguments = [
         "bubblepaw",
-        "--decider",
-        "openai/gpt-6-luna",
         "--approver",
         "llm/demo/check",
         "--summary-model",
@@ -288,26 +215,7 @@ fn role_flags_keep_fallbacks_and_calibrate_luna_splits() {
         "hello",
     ];
     let roles = roles_for_args(&arguments).unwrap();
-    assert_eq!(roles.summary.models, ["custom/summary", "demo/gpt-6-luna"]);
-    assert_eq!(roles.chapter.models, roles.summary.models);
-    assert_eq!(
-        roles.decider.models,
-        [
-            "openai/gpt-6-luna",
-            "llm/custom/summary",
-            "llm/demo/gpt-6-luna"
-        ]
-    );
-    assert_eq!(roles.decider.repeats, None);
-    assert_eq!(roles.decider.threshold, None);
-    assert_eq!(
-        roles.decider.decision_settings("openai/gpt-6-luna"),
-        (1, 0.6)
-    );
-    assert_eq!(
-        roles.decider.decision_settings("llm/demo/gpt-6-luna"),
-        (3, 0.8)
-    );
+    assert_eq!(roles.summary.models, ["custom/summary"]);
     assert_eq!(roles.approver.models[0], "llm/demo/check");
     assert_eq!(roles.approver.repeats, None);
     assert_eq!(roles.approver.threshold, None);
@@ -315,7 +223,7 @@ fn role_flags_keep_fallbacks_and_calibrate_luna_splits() {
 
 #[test]
 fn decision_role_flags_require_qualified_models() {
-    for flag in ["--decider", "--approver", "--auto-approve"] {
+    for flag in ["--approver", "--auto-approve"] {
         for model in ["typesafe", "llm/bare", "openai/", "/model"] {
             let error = roles_for_args(&["bubblepaw", flag, model, "run", "hello"]).unwrap_err();
             assert!(
@@ -328,17 +236,17 @@ fn decision_role_flags_require_qualified_models() {
 }
 
 #[test]
-fn changing_decider_leaves_the_approver_unconfigured() {
+fn changing_summary_leaves_the_approver_unconfigured() {
     let arguments = [
         "bubblepaw",
-        "--decider",
+        "--summary-model",
         "openrouter/typesafe/jev-1.13",
         "run",
         "hello",
     ];
     let roles = roles_for_args(&arguments).unwrap();
-    assert!(!roles.decider.models.is_empty());
-    // The approver has no built-in chain, so --decider does not set it.
+    assert!(!roles.summary.models.is_empty());
+    // The approver has no built-in chain, so --summary-model does not set it.
     assert!(roles.approver.models.is_empty());
 }
 

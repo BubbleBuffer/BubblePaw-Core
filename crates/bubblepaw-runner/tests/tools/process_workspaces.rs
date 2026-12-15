@@ -1,6 +1,6 @@
 //! Workspace views retain one host-wide process registry and lifetime.
 use anyhow::Result;
-use bubblepaw_core::{CancellationToken, ToolContext, ToolRegistry};
+use bubblepaw_core::ToolRegistry;
 use bubblepaw_runner::{
     config::ExecConfig,
     tools::{ProcessTools, WorkspaceTools},
@@ -9,24 +9,17 @@ use bubblepaw_runner::{
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
-#[cfg(windows)]
-const SLEEP: &str = "ping -n 31 127.0.0.1 >nul";
-#[cfg(not(windows))]
-const SLEEP: &str = "sleep 30";
-#[cfg(windows)]
-const WRITE: &str = "<nul set /p=child workspace>view.txt& cmd /c exit 0";
-#[cfg(not(windows))]
-const WRITE: &str = "printf 'child workspace' > view.txt";
+const SLEEP: &str = if cfg!(windows) {
+    "ping -n 31 127.0.0.1 >nul"
+} else {
+    "sleep 30"
+};
+const WRITE: &str = if cfg!(windows) {
+    "<nul set /p=child workspace>view.txt& cmd /c exit 0"
+} else {
+    "printf 'child workspace' > view.txt"
+};
 
-fn context(owner: &str) -> ToolContext {
-    ToolContext {
-        session_id: owner.into(),
-        run_id: "fixture".into(),
-        invocation_id: uuid::Uuid::new_v4().to_string(),
-        cancellation: CancellationToken::new(),
-        extensions: Default::default(),
-    }
-}
 fn registry(processes: &Arc<ProcessTools>) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::new();
     processes.register_without_store(&mut tools)?;
@@ -34,31 +27,32 @@ fn registry(processes: &Arc<ProcessTools>) -> Result<ToolRegistry> {
     Ok(tools)
 }
 async fn call(tools: &ToolRegistry, owner: &str, command: &str, background: bool) -> Result<Value> {
-    let result = tools
+    let r = tools
         .get("exec")
         .unwrap()
         .invoke(
-            context(owner),
+            crate::test_support::ctx(owner),
             json!({"command":command,"background":background}),
         )
         .await?;
-    assert!(!result.is_error, "{}", result.body());
-    Ok(serde_json::from_str(&result.body())?)
+    assert!(!r.is_error, "{}", r.body());
+    Ok(serde_json::from_str(&r.body())?)
 }
 
 #[tokio::test]
-async fn views_share_live_host_caps_job_visibility_and_late_wake_attachment() -> Result<()> {
-    let root_workspace = tempfile::tempdir()?;
-    let child_workspace = tempfile::tempdir()?;
-    let data = tempfile::tempdir()?;
+async fn views_share_caps_visibility_wake_and_scoped_shutdown() -> Result<()> {
+    let (root_ws, child_ws, data) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
     let root = Arc::new(ProcessTools::with_config(
-        WorkspaceTools::new(root_workspace.path())?,
+        WorkspaceTools::new(root_ws.path())?,
         ExecConfig::default(),
         data.path(),
     )?);
-    let view = Arc::new(root.for_workspace(WorkspaceTools::new(child_workspace.path())?));
-    let root_tools = registry(&root)?;
-    let child_tools = registry(&view)?;
+    let view = Arc::new(root.for_workspace(WorkspaceTools::new(child_ws.path())?));
+    let (rt, ct) = (registry(&root)?, registry(&view)?);
     let wake = Arc::new(WakeCoordinator::new(false, Duration::ZERO));
     root.set_wake(wake.clone());
     assert!(Arc::ptr_eq(&view.wake_coordinator(), &wake));
@@ -66,48 +60,42 @@ async fn views_share_live_host_caps_job_visibility_and_late_wake_attachment() ->
         max_jobs: Some(1),
         ..Default::default()
     });
-    call(&root_tools, "parent", SLEEP, true).await?;
-    let rejected = call(&child_tools, "child", WRITE, false).await.unwrap_err();
+    call(&rt, "parent", SLEEP, true).await?;
     assert!(
-        rejected.to_string().contains("max_jobs limit"),
-        "{rejected}"
+        call(&ct, "child", WRITE, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("max_jobs limit")
+            && !child_ws.path().join("view.txt").exists()
     );
-    assert!(!child_workspace.path().join("view.txt").exists());
     root.cancel_owner("parent").await;
-    let result = call(&child_tools, "child", WRITE, false).await?;
-    assert_eq!(result["exitCode"], 0);
-    assert_eq!(
-        std::fs::read_to_string(child_workspace.path().join("view.txt"))?,
-        "child workspace"
+    assert_eq!(call(&ct, "child", WRITE, false).await?["exitCode"], 0);
+    assert!(
+        std::fs::read_to_string(child_ws.path().join("view.txt"))? == "child workspace"
+            && !root_ws.path().join("view.txt").exists()
     );
-    assert!(!root_workspace.path().join("view.txt").exists());
     assert_eq!(root.jobs("child")?["jobs"].as_array().unwrap().len(), 1);
     root.shutdown().await;
-    Ok(())
-}
 
-#[tokio::test]
-async fn view_shutdown_and_drop_preserve_siblings_and_cancel_owner_stays_scoped() -> Result<()> {
-    let root_workspace = tempfile::tempdir()?;
-    let child_workspace = tempfile::tempdir()?;
-    let root = Arc::new(ProcessTools::new(WorkspaceTools::new(
-        root_workspace.path(),
-    )?));
-    let view = Arc::new(root.for_workspace(WorkspaceTools::new(child_workspace.path())?));
-    let root_tools = registry(&root)?;
-    let child_tools = registry(&view)?;
-    call(&root_tools, "parent", SLEEP, true).await?;
-    call(&child_tools, "child", SLEEP, true).await?;
-    view.shutdown().await;
-    drop(child_tools);
-    drop(view);
-    for owner in ["parent", "child"] {
-        assert_eq!(root.jobs(owner)?["jobs"][0]["status"], "running");
-    }
-    root.cancel_owner("child").await;
-    assert!(root.jobs("child")?["jobs"].as_array().unwrap().is_empty());
-    assert_eq!(root.jobs("parent")?["jobs"][0]["status"], "running");
-    root.shutdown().await;
-    assert!(root.jobs("parent")?["jobs"].as_array().unwrap().is_empty());
+    let (r2_ws, c2_ws) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let r2 = Arc::new(ProcessTools::new(WorkspaceTools::new(r2_ws.path())?));
+    let v2 = Arc::new(r2.for_workspace(WorkspaceTools::new(c2_ws.path())?));
+    let (rt2, ct2) = (registry(&r2)?, registry(&v2)?);
+    call(&rt2, "parent", SLEEP, true).await?;
+    call(&ct2, "child", SLEEP, true).await?;
+    v2.shutdown().await;
+    drop((ct2, v2));
+    assert!(
+        r2.jobs("parent")?["jobs"][0]["status"] == "running"
+            && r2.jobs("child")?["jobs"][0]["status"] == "running"
+    );
+    r2.cancel_owner("child").await;
+    assert!(
+        r2.jobs("child")?["jobs"].as_array().unwrap().is_empty()
+            && r2.jobs("parent")?["jobs"][0]["status"] == "running"
+    );
+    r2.shutdown().await;
+    assert!(r2.jobs("parent")?["jobs"].as_array().unwrap().is_empty());
     Ok(())
 }

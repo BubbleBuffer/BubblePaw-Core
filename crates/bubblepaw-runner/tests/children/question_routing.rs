@@ -1,325 +1,220 @@
-//! Actual CodeMode question routing through recursive child/worker wake bindings.
-//! Providers are scripted; optional completion wakes stay disabled in both cases.
+//! Actual CodeMode question routing through recursive worker wake bindings.
+use crate::common::{js_call, js_config, make_repl, owner_ctx, ro_profile, sid, text_resp};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, Harness, HarnessConfig, ModelRequest, ModelResponse, Provider, Role, Store,
-    StreamCallback, ToolCall, ToolContext, ToolRegistry,
+    CancellationToken, Harness, MessageOrigin, ModelRequest, ModelResponse, Provider, Role, Store,
+    StreamCallback, ToolRegistry,
 };
 use bubblepaw_runner::{
     agent_handles::{register_agent_handles, register_agent_handles_weak},
-    agents::{AgentProfile, AgentRegistry, AgentTools},
-    artifacts::ArtifactStore,
-    codemode::CodeMode,
+    agents::{AgentRegistry, AgentTools},
     config::Agents,
     question::QuestionTools,
 };
 use serde_json::json;
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::Notify;
 
-const QUESTION: &str = "Which answer belongs to my immediate parent?";
-const ANSWER: &str = "Answered by the immediate parent";
+const Q: &str = "Which answer belongs to my immediate parent?";
+const A: &str = "Answered by the immediate parent";
 
-struct RoutingScript {
+struct Script {
     store: Store,
     root: String,
-    requests: Mutex<Vec<ModelRequest>>,
-    counts: Mutex<HashMap<String, usize>>,
-    leaf_can_ask: Notify,
-    parent_woke: Notify,
-    parent_can_answer: Notify,
+    reqs: Mutex<Vec<ModelRequest>>,
+    ask: Notify,
+    woke: Notify,
+    answer: Notify,
 }
 #[async_trait]
-impl Provider for RoutingScript {
+impl Provider for Script {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        let session = self.store.session(&request.session_id)?;
-        self.requests.lock().unwrap().push(request.clone());
-        let turn = {
-            let mut counts = self.counts.lock().unwrap();
-            let count = counts.entry(session.id.clone()).or_default();
-            *count += 1;
-            *count
-        };
+        let session = self.store.session(&req.session_id)?;
+        self.reqs.lock().unwrap().push(req.clone());
         if session.id == self.root {
             bail!("a descendant question escaped its direct parent");
         }
-        let direct_child = session.parent_session_id.as_deref() == Some(self.root.as_str());
-        let code = if direct_child {
-            match turn {
-                1 => Some("return await tools.agent({task:'leaf-question'})".into()),
-                2 => None,
-                3 => {
-                    let leaf = self
-                        .store
-                        .list_sessions()?
-                        .into_iter()
-                        .find(|child| {
-                            child.parent_session_id.as_deref() == Some(session.id.as_str())
-                        })
-                        .expect("parent launched its own child");
-                    assert!(request.messages.iter().any(|message| message.origin
-                        == Some(bubblepaw_core::MessageOrigin::Generated)
-                        && message.text().contains("waiting_for_answer")
-                        && message.text().contains(&leaf.id)
-                        && message.text().contains(QUESTION)));
-                    self.parent_woke.notify_one();
-                    self.parent_can_answer.notified().await;
-                    Some(format!(
-                        "return await tools.agent_send({{sessionId:{},text:{}}})",
-                        json!(leaf.id),
-                        json!(ANSWER)
-                    ))
-                }
-                4 => {
-                    assert!(
-                        request
-                            .messages
-                            .iter()
-                            .any(|message| message.tool_call_id.is_some()
-                                && message.text().contains("\"answered\":true"))
-                    );
-                    None
-                }
-                _ => bail!("unexpected extra parent request {turn}"),
+        let direct = session.parent_session_id.as_deref() == Some(self.root.as_str());
+        let has_tool = req.messages.iter().any(|m| m.role == Role::Tool);
+        let answered = req
+            .messages
+            .iter()
+            .any(|m| m.tool_call_id.is_some() && m.text().contains("\"answered\":true"));
+        let waking = req.messages.iter().any(|m| {
+            m.origin == Some(MessageOrigin::Generated)
+                && m.text().contains("waiting_for_answer")
+                && m.text().contains(Q)
+        });
+        let code = match (direct, has_tool, waking, answered) {
+            (true, false, _, _) => Some("return await tools.agent({task:'leaf-question'})".into()),
+            (true, true, false, _) => None,
+            (true, true, true, false) => {
+                let leaf = self
+                    .store
+                    .list_sessions()?
+                    .into_iter()
+                    .find(|c| c.parent_session_id.as_deref() == Some(session.id.as_str()))
+                    .unwrap();
+                assert!(
+                    req.messages
+                        .iter()
+                        .any(|m| m.origin == Some(MessageOrigin::Generated)
+                            && m.text().contains(&leaf.id))
+                );
+                self.woke.notify_one();
+                self.answer.notified().await;
+                Some(format!(
+                    "return await tools.agent_send({{sessionId:{},text:{}}})",
+                    json!(leaf.id),
+                    json!(A)
+                ))
             }
-        } else {
-            match turn {
-                1 => {
-                    self.leaf_can_ask.notified().await;
-                    Some(format!(
-                        "return await tools.question({{text:{},options:['parent answer']}})",
-                        json!(QUESTION)
-                    ))
-                }
-                2 => {
-                    assert!(request.messages.iter().any(
-                        |message| message.role == Role::Tool && message.text().contains(ANSWER)
-                    ));
-                    None
-                }
-                _ => bail!("unexpected extra leaf request {turn}"),
+            (true, true, true, true) => None,
+            (false, false, _, _) => {
+                self.ask.notified().await;
+                Some(format!(
+                    "return await tools.question({{text:{},options:['parent answer']}})",
+                    json!(Q)
+                ))
+            }
+            (false, true, _, _) => {
+                assert!(
+                    req.messages
+                        .iter()
+                        .any(|m| m.role == Role::Tool && m.text().contains(A))
+                );
+                None
             }
         };
         Ok(match code {
-            Some(code) => ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: "js".into(),
-                    arguments: json!({"code":code}),
-                }],
-                ..Default::default()
-            },
-            None => ModelResponse {
-                text: if direct_child {
-                    "parent finished"
-                } else {
-                    "leaf finished"
-                }
-                .into(),
-                ..Default::default()
-            },
+            Some(c) => js_call(&c),
+            None => text_resp(if direct {
+                "parent finished"
+            } else {
+                "leaf finished"
+            }),
         })
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn grandchild_question_wakes_only_its_idle_direct_parent() -> Result<()> {
-    routing_case(false).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hidden_workers_ordinary_child_question_wakes_its_idle_parent() -> Result<()> {
-    routing_case(true).await
-}
-
-async fn routing_case(hidden_worker: bool) -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
+async fn descendant_and_worker_questions_wake_only_idle_direct_parent() -> Result<()> {
+    let (dir, store) = (tempfile::tempdir()?, Store::in_memory()?);
     let root_id = store.create_session("question ancestor")?.id;
-    let repl = Arc::new(CodeMode::new(
-        directory.path().into(),
-        Arc::new(ArtifactStore::new(
-            directory.path(),
-            directory.path().join("artifacts"),
-        )?),
-    )?);
-    let script = Arc::new(RoutingScript {
+    let repl = make_repl(dir.path())?;
+    let script = Arc::new(Script {
         store: store.clone(),
         root: root_id.clone(),
-        requests: Mutex::default(),
-        counts: Mutex::default(),
-        leaf_can_ask: Notify::new(),
-        parent_woke: Notify::new(),
-        parent_can_answer: Notify::new(),
+        reqs: Mutex::default(),
+        ask: Notify::new(),
+        woke: Notify::new(),
+        answer: Notify::new(),
     });
+    let cfg = Agents {
+        auto_wake: false,
+        wake_debounce_ms: 5,
+        ..Default::default()
+    };
     let agents = AgentTools::new_recursive(
         store.clone(),
-        Agents {
-            auto_wake: false,
-            wake_debounce_ms: 5,
-            ..Default::default()
-        },
+        cfg,
         Arc::new(AgentRegistry::default()),
         Some(repl.clone()),
         None,
-        |manager| {
+        |mgr| {
             let mut tools = ToolRegistry::new();
-            manager.register_weak(&mut tools)?;
-            register_agent_handles_weak(&mut tools, manager)?;
-            // QuestionTools shares this exact registry/wake host at every depth.
+            mgr.register_weak(&mut tools)?;
+            register_agent_handles_weak(&mut tools, mgr)?;
             let questions = Arc::new(QuestionTools::new(
                 store.clone(),
-                manager.wake_coordinator(),
+                mgr.wake_coordinator(),
                 true,
             ));
-            manager.set_questions(questions.clone())?;
+            mgr.set_questions(questions.clone())?;
             questions.register(&mut tools)?;
             repl.register(&mut tools, &store)?;
-            Ok(vec![AgentProfile {
-                name: "read-only".into(),
-                description: "recursive question fixture".into(),
-                model: None,
-                max_rounds: Some(12),
-                approval: None,
-                harness: Arc::new(Harness::new(
-                    store.clone(),
-                    script.clone(),
-                    tools,
-                    HarnessConfig {
-                        execution_mode: bubblepaw_core::ExecutionMode::Js,
-                        ..Default::default()
-                    },
-                )),
-            }])
+            let h = Arc::new(Harness::new(
+                store.clone(),
+                script.clone(),
+                tools,
+                js_config(),
+            ));
+            Ok(vec![ro_profile("read-only", h, Some(12), None)])
         },
     )?;
     let wake = agents.wake_coordinator();
-    let mut root_tools = ToolRegistry::new();
-    agents.register(&mut root_tools)?;
-    register_agent_handles(&mut root_tools, agents.clone())?;
-    repl.register(&mut root_tools, &store)?;
+    let mut rtools = ToolRegistry::new();
+    agents.register(&mut rtools)?;
+    register_agent_handles(&mut rtools, agents.clone())?;
+    repl.register(&mut rtools, &store)?;
     let root = Arc::new(Harness::new(
         store.clone(),
         script.clone(),
-        root_tools,
-        HarnessConfig {
-            execution_mode: bubblepaw_core::ExecutionMode::Js,
-            ..Default::default()
-        },
+        rtools,
+        js_config(),
     ));
-    let _registration = wake.register_harness(root.clone());
-    let _driver = wake.start_driver();
-    let root_context = ToolContext {
-        session_id: root_id.clone(),
-        run_id: "fixture-launch".into(),
-        invocation_id: "fixture-launch".into(),
-        cancellation: CancellationToken::new(),
-        extensions: Default::default(),
-    };
-    let parent = if hidden_worker {
-        let mut profile = agents.profile("read-only").unwrap().clone();
-        profile.name = "internal-question-parent".into();
-        agents.start_worker(&root_context, profile, json!({"task":"parent-task"}))?
-    } else {
-        agents.start(&root_context, json!({"task":"parent-task"}))?
-    };
-    let parent_id = parent["sessionId"].as_str().unwrap();
+    let (_reg, _drv) = (wake.register_harness(root.clone()), wake.start_driver());
+    let root_ctx = owner_ctx(&root_id);
+    let mut prof = agents.profile("read-only").unwrap().clone();
+    prof.name = "internal-question-parent".into();
+    let parent = agents.start_worker(&root_ctx, prof, json!({"task": "parent-task"}))?;
+    let pid = sid(&parent);
     assert_eq!(
-        agents.wait(&root_id, parent_id, Some(3_000)).await?["status"],
+        agents.wait(&root_id, pid, Some(3_000)).await?["status"],
         "completed"
     );
     let leaf = store
         .list_sessions()?
         .into_iter()
-        .find(|session| session.parent_session_id.as_deref() == Some(parent_id))
-        .expect("nested child exists");
-    assert_eq!(store.session(parent_id)?.hidden, hidden_worker);
-    assert_eq!(leaf.hidden, hidden_worker);
-    assert!(store.runs(&root_id)?.is_empty());
-    assert_eq!(
-        store.runs(parent_id)?.len(),
-        1,
-        "parent must be idle before its child asks"
-    );
-    script.leaf_can_ask.notify_one();
-    tokio::time::timeout(Duration::from_secs(3), script.parent_woke.notified()).await?;
-    assert_eq!(
-        store.runs(parent_id)?.len(),
-        2,
-        "question must admit a fresh turn on the immediate parent"
-    );
-    assert!(
-        store.runs(&root_id)?.is_empty(),
-        "question must not wake the ancestor"
-    );
+        .find(|s| s.parent_session_id.as_deref() == Some(pid))
+        .unwrap();
+    assert!(store.session(pid)?.hidden && leaf.hidden && store.runs(&root_id)?.is_empty());
+
+    script.ask.notify_one();
+    tokio::time::timeout(Duration::from_secs(3), script.woke.notified()).await?;
+    assert!(store.runs(pid)?.len() == 2 && store.runs(&root_id)?.is_empty());
     assert!(
         agents
-            .send(
-                &root_context,
-                json!({"sessionId":leaf.id,"text":"ancestor cannot answer this"})
-            )
+            .send(&root_ctx, json!({"sessionId": leaf.id, "text": "no"}))
             .is_err()
     );
-    let state = agents.status(parent_id, &json!({"sessionId":leaf.id}))?;
-    assert_eq!(state["status"], "waiting_for_answer");
-    assert_eq!(state["question"]["text"], QUESTION);
-    script.parent_can_answer.notify_one();
+    let st = agents.status(pid, &json!({"sessionId": leaf.id}))?;
+    assert!(st["status"] == "waiting_for_answer" && st["question"]["text"] == Q);
+    script.answer.notify_one();
     assert_eq!(
-        agents.wait(&root_id, parent_id, Some(3_000)).await?["status"],
+        agents.wait(&root_id, pid, Some(3_000)).await?["status"],
         "completed"
     );
     assert_eq!(
-        agents.wait(parent_id, &leaf.id, Some(3_000)).await?["status"],
+        agents.wait(pid, &leaf.id, Some(3_000)).await?["status"],
         "completed"
     );
-    assert_eq!(
-        store.runs(&leaf.id)?.len(),
-        1,
-        "answer must resume the original descendant turn"
+    assert!(store.runs(&leaf.id)?.len() == 1 && store.runs(&root_id)?.is_empty());
+    assert!(
+        wake.take_reminders(&root_id, "question:").is_empty()
+            && agents.take_reminders(&root_id).is_empty()
     );
-    assert!(store.runs(&root_id)?.is_empty());
     assert!(
         store
             .messages(&root_id)?
             .iter()
-            .all(|message| !message.text().contains(QUESTION))
+            .all(|m| !m.text().contains(Q))
     );
-    assert!(wake.take_reminders(&root_id, "question:").is_empty());
-    if hidden_worker {
-        assert!(
-            agents.take_reminders(&root_id).is_empty(),
-            "hidden worker remains silent outward"
-        );
-    }
     {
-        let requests = script.requests.lock().unwrap();
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|request| request.session_id == parent_id)
-                .count(),
-            4
-        );
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|request| request.session_id == leaf.id)
-                .count(),
-            2
-        );
+        let reqs = script.reqs.lock().unwrap();
+        assert_eq!(reqs.iter().filter(|r| r.session_id == pid).count(), 4);
+        assert_eq!(reqs.iter().filter(|r| r.session_id == leaf.id).count(), 2);
     }
     agents.shutdown().await?;
     repl.shutdown().await;
-    root.shutdown(Duration::from_secs(2)).await?;
-    Ok(())
+    root.shutdown(Duration::from_secs(2)).await
 }

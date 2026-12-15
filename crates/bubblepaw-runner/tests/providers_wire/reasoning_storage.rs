@@ -164,9 +164,7 @@ async fn fixture(kind: Kind) -> Result<Fixture> {
             )?,
         ),
     };
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Ok(Fixture {
         provider,
         captured,
@@ -191,6 +189,7 @@ async fn send(fixture: &Fixture, request: ModelRequest) -> Result<Vec<u8>> {
     Ok(fixture.captured.lock().unwrap().last().unwrap().clone())
 }
 fn message(session: &str, index: usize) -> Message {
+    let text = "Exact spelling π 猫 🐾\n".repeat(240);
     Message {
         id: format!("synthetic-message-{index}"),
         session_id: session.into(),
@@ -199,14 +198,7 @@ fn message(session: &str, index: usize) -> Message {
         } else {
             Role::Assistant
         },
-        origin: None,
-        content: bubblepaw_core::text_blocks(format!(
-            "Canonical source {index}: {}",
-            "Exact spelling π 猫 🐾\n".repeat(240)
-        )),
-        tool_calls: vec![],
-        tool_call_id: None,
-        provider_state: None,
+        content: bubblepaw_core::text_blocks(format!("Canonical source {index}: {text}")),
         created_at: DATE.into(),
         ..Default::default()
     }
@@ -354,11 +346,9 @@ fn compress(store: &Store, session: &str, messages: &[Message]) -> Result<()> {
 #[derive(Clone, Copy)]
 enum Pathway {
     Store,
-    Cold,
     Archive,
     Unarchive,
     Reopen,
-    Export,
     Reimport,
 }
 async fn audit(kind: Kind, pathway: Pathway) -> Result<()> {
@@ -368,7 +358,6 @@ async fn audit(kind: Kind, pathway: Pathway) -> Result<()> {
     let session = store.create_session("synthetic opaque audit")?;
     let original = history(&fixture, kind, &session.id).await?;
     let before_state = digest(original[1].provider_state.as_ref().unwrap())?;
-    // This request is generated from the in-memory source before any append.
     let baseline = send(&fixture, request(kind, original.clone())).await?;
     ensure!(
         digest(&opaque_wire(kind, &baseline)?)? == digest(&opaque(kind, &native_blocks(kind)))?,
@@ -383,20 +372,15 @@ async fn audit(kind: Kind, pathway: Pathway) -> Result<()> {
     let raw: Value = serde_json::from_str(&raw)?;
     ensure!(
         raw["_provider_state_blob"].is_string(),
-        ">4KiB provider state must exercise its blob reference"
+        ">4KiB state must use blob"
     );
-    ensure!(
-        raw["provider_state"].is_null(),
-        "opaque body must not be stored twice in row"
-    );
+    ensure!(raw["provider_state"].is_null(), "opaque body stored twice");
+    if !matches!(pathway, Pathway::Store) {
+        compress(&store, &session.id, &original)?;
+    }
     let after = match pathway {
         Pathway::Store => store.messages(&session.id)?,
-        Pathway::Cold => {
-            compress(&store, &session.id, &original)?;
-            store.messages(&session.id)?
-        }
         Pathway::Archive => {
-            compress(&store, &session.id, &original)?;
             let path = store.chat_path(&session.id)?.unwrap();
             ensure!(store.archive_chat(&session.id)?, "archive did not run");
             let archived = path.with_extension("db.zst");
@@ -408,45 +392,41 @@ async fn audit(kind: Kind, pathway: Pathway) -> Result<()> {
             Store::export_data_dir_jsonl(dir.path(), &session.id, &mut bytes)?;
             ensure!(
                 !path.exists() && archived.exists(),
-                "read-only archive export must leave archive intact"
+                "export must leave archive intact"
             );
             exported(&bytes)?
         }
         Pathway::Unarchive => {
-            compress(&store, &session.id, &original)?;
             let path = store.chat_path(&session.id)?.unwrap();
-            ensure!(store.archive_chat(&session.id)?, "archive did not run");
-            ensure!(!path.exists(), "chat must begin archived");
+            ensure!(
+                store.archive_chat(&session.id)? && !path.exists(),
+                "archive failed"
+            );
             let messages = store.messages(&session.id)?;
             ensure!(
                 path.exists() && !path.with_extension("db.zst").exists(),
-                "access must unarchive chat"
+                "unarchive failed"
             );
             messages
         }
         Pathway::Reopen => {
-            compress(&store, &session.id, &original)?;
             store.idle_checkpoint()?;
             drop(store);
             store = Store::open_with_options(dir.path(), options())?;
             store.messages(&session.id)?
         }
-        Pathway::Export | Pathway::Reimport => {
-            compress(&store, &session.id, &original)?;
+        Pathway::Reimport => {
             let mut bytes = Vec::new();
             store.export_jsonl(&session.id, &mut bytes)?;
             let mut messages = exported(&bytes)?;
-            if matches!(pathway, Pathway::Reimport) {
-                let target = tempfile::tempdir()?;
-                let imported = Store::open_with_options(target.path(), options())?;
-                let session = imported.create_session("canonical JSONL Message import")?;
-                for message in &mut messages {
-                    message.session_id.clone_from(&session.id);
-                }
-                imported.append_batch(&messages)?;
-                messages = imported.messages(&session.id)?;
+            let target = tempfile::tempdir()?;
+            let imported = Store::open_with_options(target.path(), options())?;
+            let session = imported.create_session("canonical JSONL Message import")?;
+            for message in &mut messages {
+                message.session_id.clone_from(&session.id);
             }
-            messages
+            imported.append_batch(&messages)?;
+            imported.messages(&session.id)?
         }
     };
     ensure!(
@@ -457,7 +437,6 @@ async fn audit(kind: Kind, pathway: Pathway) -> Result<()> {
     for (before, after) in original.iter().zip(&after) {
         let mut before = serde_json::to_value(before)?;
         let mut after = serde_json::to_value(after)?;
-        // Canonical Message import intentionally assigns the destination session.
         before.as_object_mut().unwrap().remove("session_id");
         after.as_object_mut().unwrap().remove("session_id");
         ensure!(
@@ -472,155 +451,20 @@ async fn audit(kind: Kind, pathway: Pathway) -> Result<()> {
     );
     Ok(())
 }
-macro_rules! path_test {
-    ($name:ident, $kind:ident, $path:ident) => {
-        #[tokio::test]
-        async fn $name() -> Result<()> {
-            audit(Kind::$kind, Pathway::$path).await
-        }
-    };
-}
-path_test!(
-    responses_store_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Store
-);
-path_test!(
-    messages_store_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Store
-);
-path_test!(
-    responses_dictionary_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Cold
-);
-path_test!(
-    messages_dictionary_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Cold
-);
-path_test!(
-    responses_archive_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Archive
-);
-path_test!(
-    messages_archive_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Archive
-);
-path_test!(
-    responses_unarchive_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Unarchive
-);
-path_test!(
-    messages_unarchive_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Unarchive
-);
-path_test!(
-    responses_reopen_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Reopen
-);
-path_test!(
-    messages_reopen_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Reopen
-);
-path_test!(
-    responses_export_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Export
-);
-path_test!(
-    messages_export_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Export
-);
-path_test!(
-    responses_canonical_reimport_keeps_opaque_and_next_native_bytes,
-    Responses,
-    Reimport
-);
-path_test!(
-    messages_canonical_reimport_keeps_opaque_and_next_native_bytes,
-    Messages,
-    Reimport
-);
-path_test!(chat_store_keeps_opaque_and_next_native_bytes, Chat, Store);
-path_test!(
-    chat_dictionary_keeps_opaque_and_next_native_bytes,
-    Chat,
-    Cold
-);
-path_test!(
-    chat_archive_keeps_opaque_and_next_native_bytes,
-    Chat,
-    Archive
-);
-path_test!(
-    chat_unarchive_keeps_opaque_and_next_native_bytes,
-    Chat,
-    Unarchive
-);
-path_test!(chat_reopen_keeps_opaque_and_next_native_bytes, Chat, Reopen);
-path_test!(chat_export_keeps_opaque_and_next_native_bytes, Chat, Export);
-path_test!(
-    chat_canonical_reimport_keeps_opaque_and_next_native_bytes,
-    Chat,
-    Reimport
-);
-async fn incompatible(kind: Kind, foreign_kind: bool) -> Result<()> {
-    let source = fixture(kind).await?;
-    let original = history(&source, kind, "synthetic-filter").await?;
-    let target_kind = if foreign_kind { kind.other() } else { kind };
-    let target = fixture(target_kind).await?;
-    let before = digest(&serde_json::to_value(&original)?)?;
-    let mut request = request(target_kind, original.clone());
-    if !foreign_kind {
-        request.model = kind.other_model().into();
-    }
-    let bytes = send(&target, request).await?;
-    ensure!(
-        opaque_wire(target_kind, &bytes)?
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "foreign opaque blocks reached wire"
-    );
-    let body = String::from_utf8(bytes)?;
-    ensure!(
-        ![
-            "signature+/==",
-            "cipher+/==",
-            "redacted+/==",
-            "chat-reasoning+/=="
-        ]
-        .iter()
-        .any(|marker| body.contains(marker)),
-        "foreign opaque fields reached wire"
-    );
-    ensure!(
-        before == digest(&serde_json::to_value(original)?)?,
-        "filter changed canonical data"
-    );
-    Ok(())
-}
 #[tokio::test]
-async fn incompatible_wrapper_state_is_omitted() -> Result<()> {
-    for (label, kind, foreign) in [
-        ("responses_to_messages foreign", Kind::Responses, true),
-        ("messages_to_responses foreign", Kind::Messages, true),
-        ("chat_to_responses foreign", Kind::Chat, true),
-        ("responses known model mismatch", Kind::Responses, false),
-        ("messages known model mismatch", Kind::Messages, false),
-        ("chat known model mismatch", Kind::Chat, false),
-    ] {
-        let case = incompatible(kind, foreign).await;
-        case.map_err(|error| anyhow::anyhow!("{label}: {error:#}"))?;
+async fn all_pathways_keep_opaque_and_next_native_bytes() -> Result<()> {
+    for kind in [Kind::Responses, Kind::Messages, Kind::Chat] {
+        for pathway in [
+            Pathway::Store,
+            Pathway::Archive,
+            Pathway::Unarchive,
+            Pathway::Reopen,
+            Pathway::Reimport,
+        ] {
+            audit(kind, pathway).await?;
+        }
     }
     Ok(())
 }
+#[path = "reasoning_storage/incompatible.rs"]
+mod incompatible;

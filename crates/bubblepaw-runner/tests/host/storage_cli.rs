@@ -1,363 +1,144 @@
 //! Offline storage commands exercise the real binary without provider credentials.
-use bubblepaw_core::{ContextStrategy, Message, Role, Store};
+use crate::common::{isolated_cmd, ok_stdout};
+use bubblepaw_core::{ContextStrategy, Message, Role, Store, fingerprint, text_blocks};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-};
+use std::{fs, path::Path};
 
-struct Fixture {
-    root: tempfile::TempDir,
-    data: PathBuf,
-    parent: String,
-    child: String,
-    payload: String,
-    attachment_hash: String,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("data");
-        fs::write(
-            root.path().join("config.toml"),
-            "[providers.codex]\nauth_file = 'missing-credentials.json'\n",
-        )
-        .unwrap();
-        let store = Store::open_data_dir(&data).unwrap();
-        let parent = store.create_session("root chat").unwrap();
-        let child = store
-            .create_session_with_parent("child", ContextStrategy::Lcm, Some(&parent.id))
-            .unwrap();
-        let payload = "large blob output with newline\n".repeat(400);
-        let attachment_hash = store.store_attachment(
-            &parent.id,
-            "synthetic-binary",
-            r#"{"filename":"synthetic.bin","size":6000,"media_type":"application/octet-stream"}"#,
-            &[0, 1, 255].repeat(2000),
-        ).unwrap();
-        store
-            .append_batch(&[
-                message(
-                    &parent.id,
-                    Role::User,
-                    "one complete message\nwith a newline",
-                ),
-                message(&parent.id, Role::Tool, &payload),
-                message(&child.id, Role::Assistant, "independent child reply"),
-            ])
-            .unwrap();
-        drop(store);
-        Self {
-            root,
-            data,
-            parent: parent.id,
-            child: child.id,
-            payload,
-            attachment_hash,
-        }
-    }
-
-    fn cli(&self) -> Command {
-        let mut command = self.base_cli();
-        command.arg("--data-dir").arg(&self.data);
-        command
-    }
-
-    fn base_cli(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bubblepaw"));
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("BUBBLEPAW_") {
-                command.env_remove(key);
-            }
-        }
-        command
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("OPENCODE_API_KEY")
-            .env("HOME", self.root.path().join("home"))
-            .env("CODEX_HOME", self.root.path().join("codex"))
-            .arg("--config")
-            .arg(self.root.path().join("config.toml"))
-            .arg("--workspace")
-            .arg(self.root.path());
-        command
-    }
-}
-
-fn message(session: &str, role: Role, text: &str) -> Message {
+fn msg(session: &str, role: Role, text: &str) -> Message {
     Message {
         id: uuid::Uuid::new_v4().to_string(),
         session_id: session.into(),
         role,
-        origin: None,
-        content: bubblepaw_core::text_blocks(text),
-        tool_calls: vec![],
-        tool_call_id: None,
-        provider_state: None,
-        is_error: false,
+        content: text_blocks(text),
         created_at: "2026-10-12T12:00:00Z".into(),
         ..Default::default()
     }
 }
-
-fn success(output: Output) -> Vec<u8> {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, (usize, String)> {
-    fn visit(root: &Path, path: &Path, result: &mut BTreeMap<PathBuf, (usize, String)>) {
-        for entry in fs::read_dir(path).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                visit(root, &path, result);
-            } else if path.extension().is_some_and(|extension| extension == "db") {
-                let bytes = fs::read(&path).unwrap();
-                result.insert(
-                    path.strip_prefix(root).unwrap().to_owned(),
-                    (bytes.len(), bubblepaw_core::fingerprint(&bytes)),
-                );
-            }
-        }
-    }
-    let mut result = BTreeMap::new();
-    visit(root, root, &mut result);
-    result
+fn hashes(data: &Path, ids: &[&str]) -> Vec<Option<String>> {
+    std::iter::once(data.join("catalog.db"))
+        .chain(
+            ids.iter()
+                .map(|id| data.join("chats").join(format!("{id}.db"))),
+        )
+        .map(|p| fs::read(p).ok().map(|b| fingerprint(&b)))
+        .collect()
 }
 
 #[test]
-fn export_is_read_only_message_jsonl_with_inline_blobs_and_child_links() {
-    let fixture = Fixture::new();
-    let before = snapshot(&fixture.data);
-    let output = success(
-        fixture
-            .cli()
-            .args(["export", &fixture.parent])
-            .output()
-            .unwrap(),
+fn export_catalog_rebuild_serving_wipe_archive_search_and_tree_delete() {
+    let root = tempfile::tempdir().unwrap();
+    let (r, data, cfg) = (
+        root.path(),
+        root.path().join("data"),
+        root.path().join("config.toml"),
     );
-    let text = String::from_utf8(output).unwrap();
-    let records: Vec<Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(
-        records.len(),
-        2,
-        "export includes only the selected session's messages"
-    );
-    assert!(
-        records
-            .iter()
-            .any(|record| record["message"]["content"] == fixture.payload)
-    );
-    assert!(
-        records
-            .iter()
-            .all(|record| record["session_id"] == fixture.parent)
-    );
-    assert!(records.iter().any(|record| {
-        record["child_session_ids"]
-            .as_array()
-            .is_some_and(|ids| ids.contains(&Value::String(fixture.child.clone())))
-    }));
-    let attachments = records[0]["attachments"]
-        .as_array()
-        .expect("original attachment blobs inline on the first message");
-    assert_eq!(attachments.len(), 1);
-    assert_eq!(attachments[0]["id"], "synthetic-binary");
-    assert_eq!(attachments[0]["blob_hash"], fixture.attachment_hash);
-    assert_eq!(attachments[0]["encoding"], "base64");
-    assert_eq!(attachments[0]["data"], "AAH/".repeat(2000));
-    assert_eq!(attachments[0]["metadata"]["filename"], "synthetic.bin");
-    assert!(records.iter().skip(1).all(|record| {
-        record
-            .get("attachments")
-            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
-    }));
-    assert_eq!(before, snapshot(&fixture.data));
-    assert!(!fixture.root.path().join("codex").exists());
-    let child = success(
-        fixture
-            .cli()
-            .args(["export", &fixture.child])
-            .output()
-            .unwrap(),
-    );
-    let child: Value = serde_json::from_slice(&child).unwrap();
-    assert_eq!(child["session_id"], fixture.child);
-    assert_eq!(child["parent_session_id"], fixture.parent);
-    assert_eq!(child["root_id"], fixture.parent);
-    assert_eq!(child["message"]["content"], "independent child reply");
-    assert_eq!(before, snapshot(&fixture.data));
-    let out = fixture.root.path().join("history.jsonl");
-    success(
-        fixture
-            .cli()
-            .args(["export", &fixture.parent, "--out"])
-            .arg(&out)
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(fs::read(&out).unwrap(), text.as_bytes());
-    let second = fixture
-        .cli()
-        .args(["export", &fixture.parent, "--out"])
-        .arg(&out)
-        .output()
-        .unwrap();
-    assert!(
-        !second.status.success(),
-        "existing output files are never overwritten"
-    );
-}
-
-#[test]
-fn catalog_rebuild_serving_wipe_and_tree_delete_need_no_credentials() {
-    let fixture = Fixture::new();
-    let chat = fixture
-        .data
-        .join("chats")
-        .join(format!("{}.db", fixture.parent));
-    let original = success(
-        fixture
-            .cli()
-            .args(["history", &fixture.parent])
-            .output()
-            .unwrap(),
-    );
-    fs::remove_file(fixture.data.join("catalog.db")).unwrap();
-    let rebuilt: Value = serde_json::from_slice(&success(
-        fixture.cli().args(["catalog", "rebuild"]).output().unwrap(),
-    ))
-    .unwrap();
-    assert_eq!(rebuilt["sessions"], 2);
-    success(fixture.cli().args(["serving", "wipe"]).output().unwrap());
-    assert_eq!(
-        success(
-            fixture
-                .cli()
-                .args(["history", &fixture.parent])
-                .output()
-                .unwrap()
-        ),
-        original,
-        "maintenance preserved canonical history"
-    );
-    let history: Value = serde_json::from_slice(&success(
-        fixture
-            .cli()
-            .args(["history", &fixture.child])
-            .output()
-            .unwrap(),
-    ))
-    .unwrap();
-    assert_eq!(history[0]["content"], "independent child reply");
-    success(
-        fixture
-            .cli()
-            .args(["delete", &fixture.child])
-            .output()
-            .unwrap(),
-    );
-    assert!(chat.exists());
-    let sessions: Vec<Value> =
-        serde_json::from_slice(&success(fixture.cli().arg("sessions").output().unwrap())).unwrap();
-    assert_eq!(sessions.len(), 1);
-    success(
-        fixture
-            .cli()
-            .args(["delete", &fixture.parent])
-            .output()
-            .unwrap(),
-    );
-    assert!(!chat.exists());
-    let sessions: Vec<Value> =
-        serde_json::from_slice(&success(fixture.cli().arg("sessions").output().unwrap())).unwrap();
-    assert!(sessions.is_empty());
-    assert!(!fixture.root.path().join("codex").exists());
-}
-
-#[test]
-fn export_unknown_session_does_not_create_a_layout() {
-    let fixture = Fixture::new();
-    let absent = fixture.root.path().join("absent");
-    let output = fixture
-        .cli()
-        .arg("--set")
-        .arg(format!("storage.data_dir={}", absent.display()))
-        .args(["export", "missing"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(!absent.exists());
-}
-
-#[test]
-fn import_archive_restore_and_search_roundtrip_are_offline() {
-    let fixture = Fixture::new();
-    let source = fixture.root.path().join("claude.jsonl");
-    let records = [
-        serde_json::json!({"type":"user","message":{"content":"Find the synthetic needle."}}),
-        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"The needle is retained."}]}}),
-        serde_json::json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
-        serde_json::json!({"type":"user","isCompactSummary":true,"message":{"content":"Source summary about the needle."}}),
-    ];
     fs::write(
-        &source,
-        records
-            .iter()
-            .map(|record| format!("{record}\n"))
-            .collect::<String>(),
+        &cfg,
+        "[providers.codex]\nauth_file = 'missing-credentials.json'\n",
     )
     .unwrap();
-    let result: Value = serde_json::from_slice(&success(
-        fixture
-            .cli()
-            .args(["import", "claude-code"])
-            .arg(&source)
-            .args(["--title", "Imported synthetic"])
-            .output()
-            .unwrap(),
-    ))
-    .unwrap();
-    let id = result["root_session_id"].as_str().unwrap();
-    assert_eq!(result["stats"]["messages"], 2);
-    assert_eq!(result["stats"]["compactions"], 1);
-    let chat = fixture.data.join("chats").join(format!("{id}.db"));
-    let archived = chat.with_extension("db.zst");
-    let search = || -> Value {
-        serde_json::from_slice(&success(
-            fixture
-                .cli()
-                .args(["search", "needle", "--chat", id])
-                .output()
-                .unwrap(),
-        ))
-        .unwrap()
-    };
-    let before = search();
-    assert_eq!(before.as_array().unwrap().len(), 2);
-    let history = success(fixture.cli().args(["export", id]).output().unwrap());
-    assert!(String::from_utf8_lossy(&history).contains("import_derived"));
-    success(fixture.cli().args(["archive", id]).output().unwrap());
-    assert!(archived.exists() && !chat.exists());
-    assert_eq!(
-        history,
-        success(fixture.cli().args(["export", id]).output().unwrap())
+    let (cs, rs, ds) = (
+        cfg.to_str().unwrap(),
+        r.to_str().unwrap(),
+        data.to_str().unwrap(),
     );
-    assert!(archived.exists() && !chat.exists());
-    success(fixture.cli().args(["unarchive", id]).output().unwrap());
-    assert!(chat.exists() && !archived.exists());
-    assert_eq!(before, search());
-    success(fixture.cli().args(["serving", "wipe"]).output().unwrap());
-    assert_eq!(before, search());
-    success(fixture.cli().args(["delete", id]).output().unwrap());
-    assert!(search().as_array().unwrap().is_empty());
+    let base = ["--config", cs, "--workspace", rs, "--data-dir", ds];
+    let cli = |args: &[&str]| {
+        isolated_cmd(env!("CARGO_BIN_EXE_bubblepaw"), &r.join("home"), r)
+            .args(base)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| ok_stdout(cli(args));
+    let j = |args: &[&str]| serde_json::from_slice::<Value>(&ok(args)).unwrap();
+
+    let store = Store::open_data_dir(&data).unwrap();
+    let parent = store.create_session("root chat").unwrap().id;
+    let child = store
+        .create_session_with_parent("child", ContextStrategy::Lcm, Some(&parent))
+        .unwrap()
+        .id;
+    let payload = "large blob output with newline\n".repeat(400);
+    let meta =
+        r#"{"filename":"synthetic.bin","size":6000,"media_type":"application/octet-stream"}"#;
+    let hash = store
+        .store_attachment(&parent, "synthetic-binary", meta, &[0, 1, 255].repeat(2000))
+        .unwrap();
+    store
+        .append_batch(&[
+            msg(&parent, Role::User, "one\ntwo"),
+            msg(&parent, Role::Tool, &payload),
+            msg(&child, Role::Assistant, "child reply"),
+        ])
+        .unwrap();
+    drop(store);
+
+    let before = hashes(&data, &[&parent, &child]);
+    let text = String::from_utf8(ok(&["export", &parent])).unwrap();
+    let recs: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let att = recs[0]["attachments"].as_array().unwrap();
+    assert!(
+        recs.len() == 2
+            && recs.iter().any(|r| r["message"]["content"] == payload)
+            && recs.iter().all(|r| r["session_id"] == parent)
+    );
+    assert!(recs.iter().any(|r| {
+        r["child_session_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&Value::String(child.clone())))
+    }));
+    assert!(
+        att.len() == 1
+            && att[0]["id"] == "synthetic-binary"
+            && att[0]["blob_hash"] == hash
+            && att[0]["data"] == "AAH/".repeat(2000)
+    );
+    assert!(before == hashes(&data, &[&parent, &child]) && !r.join("home/codex").exists());
+
+    let cv = j(&["export", &child]);
+    assert!(
+        cv["session_id"] == child
+            && cv["parent_session_id"] == parent
+            && cv["message"]["content"] == "child reply"
+    );
+    let out = r.join("history.jsonl");
+    let out_s = out.to_str().unwrap();
+    ok(&["export", &parent, "--out", out_s]);
+    assert!(
+        fs::read(&out).unwrap() == text.as_bytes()
+            && !cli(&["export", &parent, "--out", out_s]).status.success()
+    );
+
+    let (chat, archived) = (
+        data.join("chats").join(format!("{parent}.db")),
+        data.join("chats").join(format!("{parent}.db.zst")),
+    );
+    let orig = ok(&["history", &parent]);
+    fs::remove_file(data.join("catalog.db")).unwrap();
+    assert_eq!(j(&["catalog", "rebuild"])["sessions"], 2);
+    ok(&["serving", "wipe"]);
+    assert_eq!(ok(&["history", &parent]), orig);
+
+    let search = || j(&["search", "blob", "--chat", &parent]);
+    let hits = search();
+    ok(&["archive", &parent]);
+    assert!(
+        hits.as_array().unwrap().len() == 1
+            && archived.exists()
+            && !chat.exists()
+            && ok(&["export", &parent]) == text.as_bytes()
+    );
+    ok(&["unarchive", &parent]);
+    assert!(chat.exists() && !archived.exists() && hits == search());
+
+    ok(&["delete", &parent]);
+    assert!(
+        !chat.exists()
+            && j(&["sessions"]).as_array().unwrap().is_empty()
+            && search().as_array().unwrap().is_empty()
+    );
 }

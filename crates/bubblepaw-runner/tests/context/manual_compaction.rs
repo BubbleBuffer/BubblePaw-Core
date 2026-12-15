@@ -7,12 +7,9 @@ use bubblepaw_core::{
     ModelResponse, Provider, Role, RunOptions, Store, StreamCallback, ToolRegistry, Usage,
 };
 use bubblepaw_runner::{
-    context_strategies::compact_command,
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeModels, SplitInput, SplitResult, SummaryInput,
-        SummaryResult,
-    },
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
+    session_control::compact_command,
     summarization::{SummarizingContext, SummaryConfig},
 };
 use episode_fixture::new_episode_worker;
@@ -53,17 +50,6 @@ struct Models {
 }
 #[async_trait]
 impl EpisodeModels for Models {
-    async fn decide(&self, input: SplitInput) -> Result<SplitResult> {
-        let mut probabilities = vec![0.0; input.options.len() + 1];
-        *probabilities.last_mut().unwrap() = 1.0;
-        Ok(SplitResult {
-            choice: None,
-            probabilities,
-            model: "scripted".into(),
-            usage: Usage::default(),
-            reasoning: None,
-        })
-    }
     async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
         self.inputs.lock().unwrap().push(input);
         if self.pause.swap(false, Ordering::SeqCst) {
@@ -80,9 +66,6 @@ impl EpisodeModels for Models {
             usage: Usage::default(),
             reasoning: None,
         })
-    }
-    async fn close_chapter(&self, _: ChapterInput) -> Result<ChapterResult> {
-        bail!("no subject changes in this fixture")
     }
 }
 struct Fixture {
@@ -310,7 +293,7 @@ async fn disabled_auto_preserves_exact_request_until_explicit_compaction_with_ru
             f.store.clone(),
             Arc::new(NoMain),
             SummaryConfig::default(),
-            Some(notes),
+            Some(notes as _),
         )?
         .with_auto_summarize(false),
     );

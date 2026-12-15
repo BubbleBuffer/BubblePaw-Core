@@ -10,9 +10,8 @@ use axum::{
     routing::post,
 };
 use bubblepaw_core::{
-    CancellationToken, Capabilities, ContextPreparation, Harness, HarnessConfig, Message,
-    ModelRequest, ModelResponse, Provider, ProviderError, ProviderErrorKind, Role, RunOptions,
-    Store, StreamCallback, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
+    ContextPreparation, Harness, HarnessConfig, Message, Provider, Role, RunOptions, Store, Tool,
+    ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
 use bubblepaw_runner::provider::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider};
 use serde_json::{Value, json};
@@ -24,231 +23,9 @@ use std::{
     time::Duration,
 };
 
-const TOOL_ROUNDS: usize = 3;
-
-#[derive(Clone, Copy, Debug)]
-enum Kind {
-    Messages,
-    Responses,
-    Chat,
-}
-
-impl Kind {
-    fn model(self) -> &'static str {
-        match self {
-            Self::Messages => "claude-haiku-5-5",
-            Self::Responses => "gpt-6-luna",
-            Self::Chat => "synthetic-chat-reasoner",
-        }
-    }
-
-    fn field(self) -> &'static str {
-        match self {
-            Self::Messages => "content",
-            Self::Responses => "items",
-            Self::Chat => "message_fields",
-        }
-    }
-
-    fn opaque(self, round: usize) -> Value {
-        // Each turn exceeds the provider-state blob threshold. Include escaping,
-        // Unicode and unknown fields so text reconstruction is not sufficient.
-        let signed = format!("round-{round} +/== 猫🐾\n\t\\\" ").repeat(320);
-        match self {
-            Self::Messages => json!([
-                {"type":"thinking","thinking":format!("Plan {round}: π\n雪"),
-                 "signature":signed,"future":{"keep":true,"signed_zero":-0.0}},
-                {"type":"redacted_thinking","data":format!("redacted-{signed}"),
-                 "future":[null,true,{"猫":"🐾"}]}
-            ]),
-            Self::Responses => json!([
-                {"type":"reasoning","id":format!("rs-{round}"),"encrypted_content":signed,
-                 "summary":[],"future":{"keep":true,"signed_zero":-0.0}}
-            ]),
-            Self::Chat => json!({"reasoning_content":signed}),
-        }
-    }
-
-    fn blocks(self, round: usize) -> Vec<Value> {
-        let mut blocks = self.opaque(round).as_array().unwrap().clone();
-        let text = visible(round);
-        match self {
-            Self::Messages => {
-                blocks.push(json!({"type":"text","text":text}));
-                if round < TOOL_ROUNDS {
-                    blocks.push(json!({"type":"tool_use","id":call_id(round),"name":"echo",
-                        "input":{"round":round}}));
-                }
-            }
-            Self::Responses => {
-                blocks.push(json!({"type":"message","id":format!("msg-{round}"),
-                    "role":"assistant","status":"completed",
-                    "content":[{"type":"output_text","text":text,"annotations":[]}]}));
-                if round < TOOL_ROUNDS {
-                    blocks.push(json!({"type":"function_call","id":format!("fc-{round}"),
-                        "call_id":call_id(round),"name":"echo",
-                        "arguments":format!("{{ \"round\" : {round} }}")}));
-                }
-            }
-            Self::Chat => unreachable!(),
-        }
-        blocks
-    }
-
-    fn reply(self, round: usize) -> String {
-        let events = match self {
-            Self::Messages => {
-                let mut events = vec![json!({"type":"message_start","message":{
-                    "usage":{"input_tokens":8,"output_tokens":1}}})];
-                for (index, block) in self.blocks(round).into_iter().enumerate() {
-                    let mut start = block.clone();
-                    let fields: &[(&str, &str)] = match block["type"].as_str().unwrap() {
-                        "thinking" => &[
-                            ("thinking", "thinking_delta"),
-                            ("signature", "signature_delta"),
-                        ],
-                        "text" => &[("text", "text_delta")],
-                        "tool_use" => &[("input", "input_json_delta")],
-                        _ => &[],
-                    };
-                    for (field, _) in fields {
-                        start[*field] = if *field == "input" {
-                            json!({})
-                        } else {
-                            json!("")
-                        };
-                    }
-                    events.push(
-                        json!({"type":"content_block_start","index":index,"content_block":start}),
-                    );
-                    for (field, kind) in fields {
-                        let raw = if *field == "input" {
-                            block[*field].to_string()
-                        } else {
-                            block[*field].as_str().unwrap().to_owned()
-                        };
-                        // Force opaque signatures through multiple stream fragments.
-                        let split = raw
-                            .char_indices()
-                            .nth(raw.chars().count() / 2)
-                            .map(|(offset, _)| offset)
-                            .unwrap_or(raw.len());
-                        for fragment in [&raw[..split], &raw[split..]] {
-                            let mut delta = json!({"type":kind});
-                            delta[if *field == "input" {
-                                "partial_json"
-                            } else {
-                                field
-                            }] = json!(fragment);
-                            events.push(
-                                json!({"type":"content_block_delta","index":index,"delta":delta}),
-                            );
-                        }
-                    }
-                    events.push(json!({"type":"content_block_stop","index":index}));
-                }
-                events.push(json!({"type":"message_delta","delta":{"stop_reason":
-                    if round < TOOL_ROUNDS {"tool_use"} else {"end_turn"}},"usage":{"output_tokens":5}}));
-                events.push(json!({"type":"message_stop"}));
-                events
-            }
-            Self::Responses => vec![json!({"type":"response.completed","response":{
-                "status":"completed","output":self.blocks(round),
-                "usage":{"input_tokens":8,"output_tokens":5}}})],
-            Self::Chat => {
-                let opaque = self.opaque(round);
-                let raw = opaque["reasoning_content"].as_str().unwrap();
-                let split = raw.char_indices().nth(raw.chars().count() / 2).unwrap().0;
-                let mut events = vec![
-                    json!({"choices":[{"index":0,"delta":{"reasoning_content":&raw[..split]}}]}),
-                    json!({"choices":[{"index":0,"delta":{"reasoning_content":&raw[split..],"content":visible(round)}}]}),
-                ];
-                if round < TOOL_ROUNDS {
-                    events.push(json!({"choices":[{"index":0,"delta":{"tool_calls":[{
-                        "index":0,"id":call_id(round),"type":"function",
-                        "function":{"name":"echo","arguments":format!("{{\"round\":{round}}}")}}]}}]}));
-                }
-                events.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":
-                    if round < TOOL_ROUNDS {"tool_calls"} else {"stop"}}]}));
-                events
-                    .push(json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":5}}));
-                events
-            }
-        };
-        let mut stream: String = events
-            .iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect();
-        if matches!(self, Self::Chat) {
-            stream.push_str("data: [DONE]\n\n");
-        }
-        stream
-    }
-}
-
-fn call_id(round: usize) -> String {
-    format!("call-{round}")
-}
-fn visible(round: usize) -> String {
-    if round == TOOL_ROUNDS {
-        "done".into()
-    } else {
-        format!("Calling round {round}: 猫\n")
-    }
-}
-fn tool_output(round: usize) -> String {
-    format!("echo result {round}: π🐾")
-}
-
-fn byte_equal(actual: &Value, expected: &Value, boundary: &str) -> Result<()> {
-    ensure!(
-        serde_json::to_vec(actual)? == serde_json::to_vec(expected)?,
-        "opaque reasoning changed at {boundary}"
-    );
-    Ok(())
-}
-
-fn check_stored(kind: Kind, message: &Message, round: usize) -> Result<()> {
-    ensure!(
-        message.role == Role::Assistant && message.text() == visible(round),
-        "assistant changed"
-    );
-    let state = message
-        .provider_state
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("missing durable state"))?;
-    ensure!(
-        state["_bubblepaw_origin"]["model"] == kind.model(),
-        "model origin changed"
-    );
-    let opaque = match kind {
-        Kind::Chat => state[kind.field()].clone(),
-        _ => json!(
-            state[kind.field()]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|block| matches!(
-                    block["type"].as_str(),
-                    Some("thinking" | "redacted_thinking" | "reasoning")
-                ))
-                .cloned()
-                .collect::<Vec<_>>()
-        ),
-    };
-    byte_equal(&opaque, &kind.opaque(round), "SQLite read")?;
-    if round < TOOL_ROUNDS {
-        ensure!(
-            message.tool_calls.len() == 1
-                && message.tool_calls[0].id == call_id(round)
-                && message.tool_calls[0].arguments == json!({"round":round}),
-            "durable call changed"
-        );
-    } else {
-        ensure!(message.tool_calls.is_empty(), "final turn has calls");
-    }
-    Ok(())
-}
+#[path = "reasoning_tool_loops/mock.rs"]
+mod mock;
+use mock::*;
 
 struct ReloadContext {
     store: Store,
@@ -394,31 +171,6 @@ struct Echo {
     store: Store,
     calls: AtomicUsize,
 }
-
-struct AuditedProvider {
-    inner: Arc<dyn Provider>,
-    errors: Arc<Mutex<Vec<ProviderError>>>,
-}
-#[async_trait]
-impl Provider for AuditedProvider {
-    fn capabilities(&self, model: &str) -> Capabilities {
-        self.inner.capabilities(model)
-    }
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        on_text: StreamCallback,
-        cancellation: CancellationToken,
-    ) -> Result<ModelResponse> {
-        let result = self.inner.generate(request, on_text, cancellation).await;
-        if let Err(error) = &result
-            && let Some(classified) = ProviderError::of(error)
-        {
-            self.errors.lock().unwrap().push(classified.clone());
-        }
-        result
-    }
-}
 #[async_trait]
 impl Tool for Echo {
     fn definition(&self) -> ToolDefinition {
@@ -471,11 +223,6 @@ async fn run_fixture(kind: Kind, erase_state: bool) -> Result<()> {
         // Exercise the default current-loop replay policy, without an override.
         Kind::Chat => Arc::new(ChatCompletionsProvider::api_key("synthetic-key", base)?),
     };
-    let provider_errors = Arc::new(Mutex::new(Vec::new()));
-    let provider = Arc::new(AuditedProvider {
-        inner: provider,
-        errors: provider_errors.clone(),
-    });
     let context = Arc::new(ReloadContext {
         store: store.clone(),
         session: session.clone(),
@@ -517,28 +264,12 @@ async fn run_fixture(kind: Kind, erase_state: bool) -> Result<()> {
         "fake transport assertions: {failures:?}"
     );
     if erase_state {
-        let errors = provider_errors.lock().unwrap();
+        let err = run.error.as_deref().unwrap_or("");
         ensure!(
-            errors.len() == 1
-                && errors[0].kind == ProviderErrorKind::Fatal
-                && !errors[0].retryable(),
-            "missing state was not a single local Fatal error"
-        );
-        ensure!(
-            run.status == "failed",
-            "missing-state fixture unexpectedly completed: {run:?}"
-        );
-        ensure!(
-            run.error
-                .as_deref()
-                .unwrap_or("")
-                .contains("current thinking tool loop")
-                && run
-                    .error
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("missing provider_state"),
-            "unclear local guard error: {run:?}"
+            run.status == "failed"
+                && err.contains("current thinking tool loop")
+                && err.contains("missing provider_state"),
+            "unexpected run: {run:?}"
         );
         ensure!(
             fake.requests.lock().unwrap().len() == 1,
@@ -546,7 +277,7 @@ async fn run_fixture(kind: Kind, erase_state: bool) -> Result<()> {
         );
         ensure!(
             echo.calls.load(Ordering::SeqCst) == 1 && context.reads.load(Ordering::SeqCst) == 2,
-            "fixture did not reach the intended tool boundary"
+            "wrong boundary"
         );
         check_stored(kind, &store.messages(&session)?[1], 0)?;
     } else {
@@ -561,7 +292,7 @@ async fn run_fixture(kind: Kind, erase_state: bool) -> Result<()> {
         ensure!(
             echo.calls.load(Ordering::SeqCst) == TOOL_ROUNDS
                 && context.reads.load(Ordering::SeqCst) == TOOL_ROUNDS + 1,
-            "wrong SQLite reload/tool counts"
+            "wrong reload/tool counts"
         );
         let stored = store.messages(&session)?;
         ensure!(

@@ -26,23 +26,15 @@ async fn receive(State(wire): State<Wire>, Json(body): Json<Value>) -> Json<Valu
     wire.0.push(body);
     Json(wire.1.pop_front().expect("unexpected network call"))
 }
-
 fn reply(text: &str) -> Value {
     json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":text}}],"usage":{"prompt_tokens":501,"completion_tokens":23}})
 }
-
-fn message(id: &str, role: Role, content: &str) -> Message {
+fn msg(id: &str, role: Role, content: &str) -> Message {
     Message {
         id: id.into(),
         session_id: "source-session".into(),
         role,
-        origin: None,
         content: bubblepaw_core::text_blocks(content),
-        tool_calls: vec![],
-        tool_call_id: None,
-        provider_state: None,
-        is_error: false,
-        created_at: String::new(),
         ..Default::default()
     }
 }
@@ -56,62 +48,57 @@ async fn fork_keeps_reasoning_of_an_open_tool_loop_in_the_shared_prefix() -> Res
             reply("# Recorded fix\nFailure remains [source-t] [call-exact].\nOpen: repair"),
         ]),
     )));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", listener.local_addr()?);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", l.local_addr()?);
     let app = Router::new()
         .route("/chat/completions", post(receive))
         .with_state(wire.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    // Default reasoning replay (tool loop): no explicit policy for the model.
+    let server = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let provider = ChatCompletionsProvider::without_key(base)?.with_opencode_route();
     let registry = Arc::new(ProviderRegistry::new("opencode", Arc::new(provider)));
 
-    let mut assistant = message("source-a", Role::Assistant, "Checking the result.");
+    let mut assistant = msg("source-a", Role::Assistant, "Checking the result.");
     assistant.tool_calls.push(ToolCall {
         id: "call-exact".into(),
         name: "js".into(),
         arguments: json!({"code":"return await tools.check()"}),
     });
+    let st = json!({"adapter":"chat-completions","rounds":[{"text_range":[0,20],"message_fields":{"reasoning_content":"Loop thought"}}]});
     assistant.provider_state = Some(bubblepaw_core::with_provider_state_origin(
-        json!({"adapter":"chat-completions","rounds":[
-            {"text_range":[0,20],"message_fields":{"reasoning_content":"Loop thought"}},
-        ]}),
+        st,
         "chat-completions",
         Some("flash"),
         "native",
     )?);
-    let mut tool = message("source-t", Role::Tool, "MIDDLE_EXACT_FAILURE exit=7");
+    let mut tool = msg("source-t", Role::Tool, "MIDDLE_EXACT_FAILURE exit=7");
     tool.tool_call_id = Some("call-exact".into());
+    let js = ToolDefinition {
+        name: "js".into(),
+        description: "Frozen js declaration".into(),
+        input_schema: json!({"type":"object"}),
+        read_only: false,
+        approval: Default::default(),
+    };
     let request = ModelRequest {
         model: "opencode/flash".into(),
         system_prompt: "Frozen original opening instructions".into(),
         messages: vec![
-            message("source-u", Role::User, "Fix the recorded failure"),
+            msg("source-u", Role::User, "Fix the recorded failure"),
             assistant,
             tool,
         ],
-        tools: vec![ToolDefinition {
-            name: "js".into(),
-            description: "Frozen js declaration".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: false,
-            approval: Default::default(),
-        }],
+        tools: vec![js],
         session_id: "source-session".into(),
         ..Default::default()
     };
     registry
         .generate(request.clone(), Arc::new(|_| {}), CancellationToken::new())
         .await?;
-    let roles = ModelRoles::for_models("opencode/flash".into(), "opencode/flash".into());
-    let models = HttpEpisodeModels::from_registry(
-        EpisodeModelConfig {
-            roles,
-            retry_base_delay: Duration::ZERO,
-        },
-        registry.clone(),
-        None,
-    )?;
+    let cfg = EpisodeModelConfig {
+        roles: ModelRoles::for_models("opencode/flash".into()),
+        retry_base_delay: Duration::ZERO,
+    };
+    let models = HttpEpisodeModels::from_registry(cfg, registry.clone(), None)?;
     models
         .summarize_fork(
             SummaryInput {
@@ -136,14 +123,14 @@ async fn fork_keeps_reasoning_of_an_open_tool_loop_in_the_shared_prefix() -> Res
         .await?;
     server.abort();
     let rows = wire.lock().unwrap().0.clone();
-    let main = rows[0]["messages"].as_array().unwrap();
-    let branch = rows[1]["messages"].as_array().unwrap();
+    let (main, branch) = (
+        rows[0]["messages"].as_array().unwrap(),
+        rows[1]["messages"].as_array().unwrap(),
+    );
     assert!(
         main.iter()
-            .any(|m| m["reasoning_content"] == "Loop thought"),
-        "the main request replays the open loop's reasoning"
+            .any(|m| m["reasoning_content"] == "Loop thought")
     );
-    assert_eq!(&branch[..main.len()], main.as_slice());
-    assert_eq!(branch.len(), main.len() + 2);
+    assert!(branch.len() == main.len() + 2 && &branch[..main.len()] == main.as_slice());
     Ok(())
 }

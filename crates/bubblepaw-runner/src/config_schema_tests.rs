@@ -123,7 +123,7 @@ fn known_paths_come_from_the_schema() {
         "providers.x.base_url",
         "providers.x.reasoning.thinking.type",
         "context.lcm.index_tokens",
-        "context.lcm.episode_prompt",
+        "context.lcm.summary_input",
         "mcp.servers.s.headers_from.X-Api.Key",
         "mcp.servers.s.tools.t.approval",
         "roles.summary.models",
@@ -148,7 +148,6 @@ fn liveness_is_declared_per_key() {
     for (path, expected) in [
         ("model.main", true),
         ("context.window_tokens", true),
-        ("context.strategy", false),
         ("context.lcm.index_tokens", false),
         ("web.cache_ttl_secs", false),
         ("web.expose.fetch", true),
@@ -167,7 +166,7 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
     let mut opts = options(root.path());
     opts.cli = [
         "context.window_tokens=64000",
-        "context.strategy=classical",
+        "context.lcm.summary_target_tokens=3000",
         "web.cache_ttl_secs=5",
         "web.cooldown_secs=7",
         "providers.extra={kind='scripted'}",
@@ -179,7 +178,7 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
     assert!(
         changes
             .iter()
-            .any(|c| c.path == "context.strategy" && !c.live)
+            .any(|c| c.path == "context.lcm.summary_target_tokens" && !c.live)
     );
     assert!(
         changes
@@ -193,7 +192,15 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
         projected.web.cache_ttl_secs,
         startup.settings().unwrap().web.cache_ttl_secs
     );
-    assert!(matches!(projected.context_strategy, ContextStrategy::Lcm));
+    assert_eq!(
+        projected.lcm.episodes.summary_target_tokens,
+        startup
+            .settings()
+            .unwrap()
+            .lcm
+            .episodes
+            .summary_target_tokens
+    );
     assert!(projected.providers.contains_key("extra"));
     assert!(projected.configured_providers.contains("extra"));
 }

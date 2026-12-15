@@ -729,8 +729,8 @@ backends, credential variable and cooldown also apply live. The runner's
 `LiveConfig` coordinates those generations with live approval, agents, exec,
 web exposure/policy and MCP inventory; core only provides generic turn/registry
 and policy hooks. Storage, context, web caches and extensions remain restart-only. See
-[configuration](config.md#live-configuration-2026-10-14), [live config](live-config.md) and the
-[API payload](web-contract.md#provider-setup) for exact scope and status fields.
+[configuration](config.md#live-configuration-2026-10-14) and [live config](live-config.md)
+for exact scope and status fields.
 
 ## Local chat servers (built 2026-10-15)
 

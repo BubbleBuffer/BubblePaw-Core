@@ -8,6 +8,9 @@ continues.
 - `bubblepaw-ai` talks to models and knows no sessions or stores.
 - `bubblepaw-agent` runs one run in memory and knows no database, HTTP or feature. Its API is unstable.
 - `bubblepaw-core` makes runs durable and knows no model API, tool or feature word.
+- `bubblepaw-context` owns LCM compaction, episode gathering, background listeners, and history snapshots. It depends only on `bubblepaw-ai` and `bubblepaw-core`.
+- `bubblepaw-net` owns read-only web search/fetch backends, SSRF guards, passages/BM25, and the disposable SQLite web cache. It depends only on `bubblepaw-ai` and `bubblepaw-core`, behind runner's optional `net` feature.
+- `bubblepaw-delegate` owns `bubblepaw delegate` assignment parsing, route selection, git diff/check gates, metrics collection, and `delegations.db`. It depends only on `bubblepaw-ai`, `bubblepaw-core`, and `bubblepaw-process`, behind runner's optional `delegate` feature.
 
 ## The ai crate
 
@@ -96,6 +99,7 @@ Normal and build dependencies obey these rules; dev-dependencies are exempt:
 - AI and process depend on no workspace crate.
 - Agent depends only on AI among workspace crates, and not on `rusqlite` or `reqwest`.
 - Core depends only on AI and agent among workspace crates, and not on `reqwest`.
+- Context depends only on AI and core among workspace crates, and not on `reqwest`.
 - No workspace crate depends on SDK; only SDK depends on runner.
 
 The guard skips rules for crates whose folders do not exist yet. Existing forbidden
@@ -104,7 +108,9 @@ list when the dependency disappears. New violations fail.
 
 The guard counts case-insensitive substrings in every Rust source file, including
 comments. Core and agent track `episode`, `chapter`, `child`, `opencode`, `quota`
-and `"js"` (including the quotes). AI tracks `session`, `rusqlite`, `approval`,
+and `"js"` (including the quotes; script tool name constant `CODE_TOOL` lives in
+`bubblepaw-agent/src/script.rs` and is re-exported by `bubblepaw-core`, leaving
+persisted SQLite `"js"` strings in `store_execution_mode.rs`). AI tracks `session`, `rusqlite`, `approval`,
 `episode`, `chapter` and `child`. Missing entries have a ceiling of zero.
 An increase fails and reports the ten files with the most hits. When a count falls,
 lower its ceiling in `layering-allowlist.txt` to the new total; never raise it.
@@ -159,3 +165,7 @@ under `crates/bubblepaw-agent/src` free of the shell's vocabulary (harness, appr
 sqlite, the store, the event log), except lines the model reads, which are listed in
 the test with the reason; `child` and `quota` are held to zero by the word ceilings.
 The Rust module graph already stops the crate from importing core.
+
+`bubblepaw-runner` enables `net` and `delegate` by default (`default = ["host", "net", "delegate"]`);
+building `bubblepaw-runner` with `--no-default-features --features host` compiles the embedded host
+without `bubblepaw-net` or `bubblepaw-delegate`.

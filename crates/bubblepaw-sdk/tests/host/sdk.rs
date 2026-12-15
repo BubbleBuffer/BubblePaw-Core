@@ -410,11 +410,9 @@ fn sdk_surface_names_every_public_item() {
     let _: Option<bubblepaw_sdk::context::SummaryConfig> = None;
     let _ = bubblepaw_sdk::context::cached_context_window;
 
-    // net and the web host
+    // net
     let _: Option<bubblepaw_sdk::net::WebConfig> = None;
     let _: Option<bubblepaw_sdk::net::SearchBackend> = None;
-    #[cfg(feature = "web")]
-    let _: Option<bubblepaw_sdk::web::WebConfig> = None;
 
     // Claude Code helpers, the host, the escape hatches and the prelude
     let _ = bubblepaw_sdk::claude_code::bundled_dir;

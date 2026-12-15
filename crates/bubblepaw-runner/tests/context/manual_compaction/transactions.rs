@@ -73,7 +73,7 @@ async fn manual_compact_bypasses_disabled_auto_trigger_and_keeps_originals() -> 
 }
 
 #[tokio::test]
-async fn manual_compact_short_history_is_a_noop_and_classical_is_rejected() -> Result<()> {
+async fn manual_compact_short_history_is_a_noop() -> Result<()> {
     let f = Fixture::new(ContextStrategy::Lcm)?;
     for count in [0, 1] {
         f.turns(count)?;
@@ -100,15 +100,5 @@ async fn manual_compact_short_history_is_a_noop_and_classical_is_rejected() -> R
         assert!(f.store.context_view(&f.session)?.is_none());
         assert!(f.models.inputs.lock().unwrap().is_empty());
     }
-    let classical = Fixture::new(ContextStrategy::Classical)?;
-    assert!(
-        classical
-            .harness
-            .compact_session(&classical.session, None)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("requires an LCM session")
-    );
     Ok(())
 }

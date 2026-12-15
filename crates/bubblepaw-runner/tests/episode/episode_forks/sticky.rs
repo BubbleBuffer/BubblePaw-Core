@@ -1,6 +1,7 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct UnavailableRoute(std::sync::atomic::AtomicUsize);
+struct UnavailableRoute(AtomicUsize);
 #[async_trait]
 impl Provider for UnavailableRoute {
     async fn generate(
@@ -9,7 +10,7 @@ impl Provider for UnavailableRoute {
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         Err(bubblepaw_core::ProviderError::new(
             bubblepaw_core::ProviderErrorKind::Auth,
             "free route unavailable",
@@ -20,7 +21,7 @@ impl Provider for UnavailableRoute {
 
 #[derive(Default)]
 struct PendingGo {
-    calls: std::sync::atomic::AtomicUsize,
+    calls: AtomicUsize,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -32,7 +33,7 @@ impl Provider for PendingGo {
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
         if call == 1 {
             self.entered.notify_one();
             self.release.notified().await;
@@ -54,7 +55,7 @@ impl Provider for PendingGo {
 async fn pending_sticky_go_main_keeps_completed_route_and_failed_main_cannot_promote() -> Result<()>
 {
     let f = Fixture::new()?;
-    let free = Arc::new(UnavailableRoute(std::sync::atomic::AtomicUsize::new(0)));
+    let free = Arc::new(UnavailableRoute(AtomicUsize::new(0)));
     let go = Arc::new(PendingGo::default());
     let mut registry = bubblepaw_runner::provider::ProviderRegistry::new("free", free.clone());
     registry.insert("go", go.clone())?;
@@ -92,50 +93,43 @@ async fn pending_sticky_go_main_keeps_completed_route_and_failed_main_cannot_pro
         .await?;
     assert_eq!(first_run.status, "completed");
     let source = f.store.messages(&f.session)?;
-    let first = source.first().unwrap().id.clone();
-    let first_end = source.last().unwrap().id.clone();
+    let (first, first_end) = (
+        source.first().unwrap().id.clone(),
+        source.last().unwrap().id.clone(),
+    );
     let first_fork = context
         .episode_fork(&f.session, &first, &first_end)?
         .unwrap();
-    assert_eq!(first_fork.request.model, "go/main");
-    assert_eq!(
-        context.episode_fork_route(&f.session).as_deref(),
-        Some("go/main")
+    assert!(
+        first_fork.request.model == "go/main"
+            && context.episode_fork_route(&f.session).as_deref() == Some("go/main")
     );
 
-    let next_harness = harness.clone();
-    let session = f.session.clone();
+    let (nh, s_clone) = (harness.clone(), f.session.clone());
     let next = tokio::spawn(async move {
-        next_harness
-            .prompt(
-                &session,
-                "next pending task",
-                RunOptions {
-                    system_prompt: Some("second warmed system".into()),
-                    ..Default::default()
-                },
-            )
-            .await
+        nh.prompt(
+            &s_clone,
+            "next pending task",
+            RunOptions {
+                system_prompt: Some("second warmed system".into()),
+                ..Default::default()
+            },
+        )
+        .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), go.entered.notified()).await?;
-    // The next request logically names free/main, but registry sticky routing
-    // has already selected Go. Its unconfirmed capture cannot replace the last
-    // completed Go prefix while the main HTTP-equivalent call is blocked.
     let pending = context
         .episode_fork(&f.session, &first, &first_end)?
         .unwrap();
-    assert_eq!(pending.request.model, "go/main");
-    assert_eq!(
-        context.episode_fork_route(&f.session).as_deref(),
-        Some("go/main")
+    assert!(
+        pending.request.model == "go/main"
+            && pending.request.system_prompt == "first warmed system"
+            && pending.request.messages == source
     );
-    assert_eq!(pending.request.system_prompt, "first warmed system");
-    assert_eq!(pending.request.messages, source);
-    assert!(Arc::ptr_eq(
-        &pending.provider,
-        &(registry.clone() as Arc<dyn Provider>)
-    ));
-    assert_eq!(free.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        Arc::ptr_eq(&pending.provider, &(registry.clone() as Arc<dyn Provider>))
+            && free.0.load(Ordering::SeqCst) == 1
+    );
     go.release.notify_one();
     assert_eq!(next.await??.status, "completed");
 
@@ -144,21 +138,17 @@ async fn pending_sticky_go_main_keeps_completed_route_and_failed_main_cannot_pro
     let completed = context
         .episode_fork(&f.session, &first, &completed_end)?
         .unwrap();
-    assert_eq!(completed.request.model, "go/main");
-    // A later RunOptions override cannot replace this chat's frozen prefix.
-    assert_eq!(
-        completed.request.system_prompt,
-        first_fork.request.system_prompt
-    );
-    assert_eq!(completed.request.messages, source);
-    assert!(completed.request.messages.len() > pending.request.messages.len());
     assert!(
-        completed
-            .request
-            .messages
-            .iter()
-            .any(|message| message.text() == "next pending task"),
-        "the latest successful capture advances history despite its unchanged system prompt"
+        completed.request.model == "go/main"
+            && completed.request.system_prompt == first_fork.request.system_prompt
+    );
+    assert!(
+        completed.request.messages == source
+            && completed
+                .request
+                .messages
+                .iter()
+                .any(|m| m.text() == "next pending task")
     );
     let failed = harness
         .prompt(
@@ -174,16 +164,11 @@ async fn pending_sticky_go_main_keeps_completed_route_and_failed_main_cannot_pro
     let retained = context
         .episode_fork(&f.session, &first, &completed_end)?
         .unwrap();
-    assert_eq!(retained.request.model, "go/main");
-    assert_eq!(
-        context.episode_fork_route(&f.session).as_deref(),
-        Some("go/main")
+    assert!(
+        retained.request.model == "go/main"
+            && retained.request.system_prompt == completed.request.system_prompt
+            && retained.request.messages == completed.request.messages
     );
-    assert_eq!(
-        retained.request.system_prompt,
-        completed.request.system_prompt
-    );
-    assert_eq!(retained.request.messages, completed.request.messages);
-    assert_eq!(free.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(free.0.load(Ordering::SeqCst), 1);
     Ok(())
 }

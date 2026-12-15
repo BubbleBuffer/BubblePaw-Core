@@ -60,7 +60,7 @@ async fn single_tool_call_validates_names_arguments_and_entrypoint_restrictions(
         !harness
             .call_tool(
                 &session.id,
-                "js",
+                crate::CODE_TOOL,
                 json!({"value":"hello"}),
                 RunOptions::default(),
                 CancellationToken::new()
@@ -74,7 +74,10 @@ async fn single_tool_call_validates_names_arguments_and_entrypoint_restrictions(
 #[tokio::test]
 async fn single_tool_call_refuses_interactive_approval_direct_and_nested_but_honors_allow()
 -> Result<()> {
-    for (mode, route) in [(ExecutionMode::Native, "read"), (ExecutionMode::Js, "js")] {
+    for (mode, route) in [
+        (ExecutionMode::Native, "read"),
+        (ExecutionMode::Js, crate::CODE_TOOL),
+    ] {
         let capability = Arc::new(Capability {
             approval: Approval::Confirm,
             ..Capability::new("read")

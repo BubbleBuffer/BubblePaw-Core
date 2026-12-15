@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["host"]
+default = ["host", "net", "delegate"]
 # The embedded host: the harness, store, tools, MCP, process control, the
 # host API and its serving side of remote access. Without it the crate keeps
 # only the client side (pairing, saved hosts, the device key, and a host-API
@@ -17,20 +17,19 @@ default = ["host"]
 host = [
     "bubblepaw-ai/http",
     "bubblepaw-ai/extension",
+    "dep:bubblepaw-context",
     "dep:bubblepaw-mcp",
     "dep:bubblepaw-process",
     "dep:getrandom",
     "dep:serde_yaml",
     "dep:toml",
     "dep:toml_edit",
-    "dep:uuid",
     "dep:rusqlite",
     "dep:httpdate",
     "dep:reqwest",
     "dep:sha2",
     "dep:regex",
     "dep:ignore",
-    "dep:html2text",
     "dep:rquickjs",
     "dep:clap",
     "dep:tiktoken-rs",
@@ -39,9 +38,8 @@ host = [
     "dep:futures-util",
     "dep:base64",
 ]
-web = ["host", "dep:axum"]
-# Episode-replay and probe benchmark code.
-bench = ["host"]
+net = ["host", "dep:bubblepaw-net"]
+delegate = ["host", "dep:bubblepaw-delegate"]
 # Builds native fixture binaries the integration tests spawn.
 test-fixtures = ["host"]
 
@@ -52,12 +50,6 @@ name = "bubblepaw_runner"
 name = "bubblepaw"
 path = "src/main.rs"
 required-features = ["host"]
-
-# Dev-only episode prompt v2/v3 comparison (docs/lcm-episode-v3-comparison.md).
-[[bin]]
-name = "bubblepaw-episode-prompt-bench"
-path = "src/bin/episode_prompt_bench.rs"
-required-features = ["bench"]
 
 # Test fixture for the out-of-process provider extension host.
 [[bin]]
@@ -85,8 +77,11 @@ required-features = ["test-fixtures"]
 
 [dependencies]
 bubblepaw-ai = { path = "../bubblepaw-ai" }
+bubblepaw-context = { path = "../bubblepaw-context", optional = true }
 bubblepaw-core = { path = "../bubblepaw-core" }
+bubblepaw-delegate = { path = "../bubblepaw-delegate", optional = true }
 bubblepaw-mcp = { path = "../bubblepaw-mcp", optional = true }
+bubblepaw-net = { path = "../bubblepaw-net", optional = true }
 bubblepaw-process = { path = "../bubblepaw-process", optional = true }
 bubblepaw-remote = { path = "../bubblepaw-remote" }
 anyhow.workspace = true
@@ -101,7 +96,7 @@ serde_yaml = { version = "0.9", optional = true }
 toml = { version = "1.1", optional = true }
 toml_edit = { version = "0.25", features = ["serde"], optional = true }
 tokio = { workspace = true, features = ["net"] }
-uuid = { workspace = true, optional = true }
+uuid.workspace = true
 rusqlite = { workspace = true, optional = true }
 tempfile.workspace = true
 futures-util = { version = "0.3", optional = true }
@@ -110,7 +105,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 sha2 = { version = "0.11", optional = true }
 regex = { version = "1", optional = true }
 ignore = { version = "0.4", optional = true }
-html2text = { version = "=0.17.4", optional = true }
 rquickjs = { version = "0.14", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 tiktoken-rs = { version = "0.12", optional = true }
@@ -118,7 +112,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
 zeroize = "1.9"
-axum = { version = "0.8", optional = true }
 
 [dev-dependencies]
 axum = "0.8"

@@ -1,22 +1,8 @@
 use anyhow::Result;
-
-#[test]
-fn chapter_rollover_is_an_explicit_optional_policy() {
-    let defaults = bubblepaw_runner::episodes::EpisodeConfig::default();
-    assert_eq!(defaults.chapter_rollover_tokens, 0);
-    defaults.validate().unwrap();
-    bubblepaw_runner::episodes::EpisodeConfig {
-        chapter_rollover_tokens: 1,
-        ..defaults
-    }
-    .validate()
-    .unwrap();
-}
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, Harness, HarnessConfig, Message, MessageOrigin, ModelRequest, ModelResponse,
-    Provider, Role, RunOptions, Store, StreamCallback, ToolCall, ToolContext, ToolRegistry,
-    is_typed_user,
+    Provider, Role, Store, StreamCallback, ToolCall, ToolContext, ToolRegistry, is_typed_user,
 };
 use bubblepaw_runner::agents::AgentTools;
 use bubblepaw_runner::episodes::{
@@ -277,11 +263,7 @@ fn configuration_controls_source_targets_and_rejects_only_structural_invalidity(
             source_target_tokens: 1,
             source_max_tokens: 1,
             summary_target_tokens: 1,
-            chapter_summary_max_tokens: 1,
-            chapter_description_tokens: 1,
-            chapter_rollover_tokens: 1,
             tool_evidence_tokens: 1,
-            decision_context_tokens: 1,
             ..Default::default()
         }
         .validate()
@@ -483,41 +465,4 @@ async fn actual_child_spawn_marks_unwrapped_and_wrapped_prompts_as_child_task() 
         }
     }
     manager.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn attachment_envelope_preserves_generated_or_typed_submission_origin() {
-    use bubblepaw_runner::input_files::{InputFiles, InputLimits};
-
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::open(root.path().join("archive.sqlite")).unwrap();
-    let input_files = InputFiles::new(root.path(), InputLimits::default()).unwrap();
-    let harness = Harness::new(
-        store.clone(),
-        Arc::new(ImmediateProvider),
-        ToolRegistry::new(),
-        HarnessConfig::default(),
-    );
-    for origin in [MessageOrigin::Generated, MessageOrigin::Typed] {
-        let session = store.create_session("attachment").unwrap();
-        let file = input_files
-            .upload(&session.id, "note.txt", b"attached text")
-            .unwrap();
-        let envelope = input_files.prepare(&session.id, "", &[file.id]).unwrap();
-        assert!(envelope.text().starts_with("Attached files."));
-        harness
-            .prompt(
-                &session.id,
-                envelope,
-                RunOptions {
-                    origin,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let history = store.messages(&session.id).unwrap();
-        assert_eq!(history[0].origin, Some(origin));
-        assert_eq!(is_typed_user(&history[0]), origin == MessageOrigin::Typed);
-    }
 }

@@ -146,9 +146,7 @@ pub(super) fn models(
     registry: Arc<ProviderRegistry>,
     trace: Option<JsonlTrace>,
 ) -> Result<HttpEpisodeModels> {
-    let mut roles = ModelRoles::for_models("opencode/flash".into(), "opencode/flash".into());
-    // Decisions name their chain explicitly; Luna is unregistered here, so the LLM route serves.
-    roles.decider.models = vec!["openai/gpt-6-luna".into(), "llm/opencode/flash".into()];
+    let roles = ModelRoles::for_models("opencode/flash".into());
     HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,

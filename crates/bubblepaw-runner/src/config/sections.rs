@@ -190,6 +190,7 @@ config_section! {
     }
 }
 impl WebSettings {
+    #[cfg(feature = "net")]
     fn search_backends(&self, api_key: &str, deepseek_key: &str) -> Result<Vec<SearchBackend>> {
         ensure!(
             !self.search.is_empty(),
@@ -213,6 +214,7 @@ impl WebSettings {
             })
             .collect()
     }
+    #[cfg(feature = "net")]
     fn fetch_backends(&self) -> Result<Vec<FetchBackend>> {
         ensure!(
             !self.fetch_backend.is_empty(),
@@ -231,11 +233,15 @@ impl WebSettings {
             })
             .collect()
     }
+    #[cfg(feature = "net")]
     fn config(&self, api_key: String, deepseek_key: String) -> Result<WebConfig> {
         Ok(WebConfig {
             search: self.search_backends(&api_key, &deepseek_key)?,
             fetch: self.fetch_backends()?,
-            expose: self.expose.clone(),
+            expose: bubblepaw_net::WebExpose {
+                fetch: self.expose.fetch,
+                search: self.expose.search,
+            },
             allow_private: self.allow_private,
             user_agent: self.user_agent.clone(),
             cache_ttl_secs: self.cache_ttl_secs,
@@ -246,25 +252,27 @@ impl WebSettings {
         })
     }
     pub(super) fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.key_env.is_empty() && !self.key_env.contains('=') && !self.key_env.contains('\0'),
-            "web.key_env must be an environment variable name"
-        );
-        ensure!(
-            !self.deepseek_key_env.is_empty()
-                && !self.deepseek_key_env.contains('=')
-                && !self.deepseek_key_env.contains('\0'),
-            "web.deepseek_key_env must be an environment variable name"
-        );
+        for (field, value) in [
+            ("web.key_env", &self.key_env),
+            ("web.deepseek_key_env", &self.deepseek_key_env),
+        ] {
+            ensure!(
+                !value.is_empty() && !value.contains('=') && !value.contains('\0'),
+                "{field} must be an environment variable name"
+            );
+        }
+        #[cfg(feature = "net")]
         // Validate URL/header/limits without reading credentials, including when disabled.
         crate::net::NetClient::new(&self.config(String::new(), String::new())?)?;
         Ok(())
     }
     /// Resolve secrets only when an enabled runtime constructs its web tools.
+    #[cfg(feature = "net")]
     pub fn net_config(&self) -> Result<Option<WebConfig>> {
         self.net_config_with_env(&|name| std::env::var(name).ok())
     }
 
+    #[cfg(feature = "net")]
     pub fn net_config_with_env(
         &self,
         environment: &dyn Fn(&str) -> Option<String>,

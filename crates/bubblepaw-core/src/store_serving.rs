@@ -329,7 +329,7 @@ impl Store {
         let mut rows = statement.query([session])?;
         while let Some(row) = rows.next()? {
             let boundary: i64 = row.get(0)?;
-            let record: crate::transcript::ImportDerivedRecord =
+            let record: crate::store::ImportDerivedRecord =
                 serde_json::from_str(&row.get::<_, String>(1)?)?;
             let Some(text) = Self::import_summary_text(&record) else {
                 continue;
@@ -356,7 +356,7 @@ impl Store {
     }
 
     pub(super) fn import_summary_text(
-        record: &crate::transcript::ImportDerivedRecord,
+        record: &crate::store::ImportDerivedRecord,
     ) -> Option<String> {
         let value = record
             .content

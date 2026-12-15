@@ -8,8 +8,7 @@ use bubblepaw_core::{
 };
 use bubblepaw_runner::{
     episode_models::{
-        ChapterInput, ClassicalInput, EpisodeFork, EpisodeModelConfig, EpisodeModels,
-        HttpEpisodeModels, SplitInput, SplitOption, SummaryInput,
+        EpisodeFork, EpisodeModelConfig, EpisodeModels, HttpEpisodeModels, SummaryInput,
     },
     model_roles::ModelRoles,
     provider::ProviderRegistry,
@@ -95,9 +94,7 @@ async fn auxiliary_dispatch_builds_once_per_call_with_continuous_session_lineage
     })?;
     let provider = Arc::new(Capture::default());
     let registry = Arc::new(ProviderRegistry::new("script", provider.clone()));
-    let mut roles = ModelRoles::for_models("script/model".into(), String::new());
-    roles.decider.models = vec!["llm/script/model".into()];
-    roles.decider.repeats = Some(1);
+    let roles = ModelRoles::for_models("script/model".into());
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
             roles,
@@ -109,34 +106,6 @@ async fn auxiliary_dispatch_builds_once_per_call_with_continuous_session_lineage
     models.summarize(summary("root")).await?;
     models.summarize(summary("root")).await?;
     models.summarize(summary("child")).await?;
-    models
-        .summarize_classical(ClassicalInput {
-            session_id: "root".into(),
-            previous_summary: None,
-            latest_user_request: None,
-            span_text: "new span".into(),
-        })
-        .await?;
-    models
-        .close_chapter(ChapterInput {
-            session_id: "root".into(),
-            episodes: vec!["memory".into()],
-            previous_chapters: vec![],
-            typed_user_texts: vec![],
-            task_instructions: vec![],
-        })
-        .await?;
-    models
-        .decide(SplitInput {
-            session_id: "root".into(),
-            open_chapter: "state".into(),
-            options: vec![SplitOption {
-                message_id: "m1".into(),
-                user: "task".into(),
-                agent_before: "progress".into(),
-            }],
-        })
-        .await?;
     trace.flush(Duration::from_secs(3))?;
     let status = trace.status();
     assert_eq!(status.dropped, 0);
@@ -149,27 +118,17 @@ async fn auxiliary_dispatch_builds_once_per_call_with_continuous_session_lineage
         .iter()
         .filter(|row| row["kind"] == "context_built")
         .collect();
-    assert_eq!(provider.0.lock().unwrap().len(), 6);
+    assert_eq!(provider.0.lock().unwrap().len(), 3);
     assert_eq!(
         built.len(),
-        6,
+        3,
         "decorators and observational wire-shape rebuilds must not build twice"
     );
     let kinds: Vec<_> = built
         .iter()
         .map(|row| row["metrics"]["request_kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            "summary",
-            "summary",
-            "summary",
-            "classical",
-            "chapter",
-            "decider:choice"
-        ]
-    );
+    assert_eq!(kinds, ["summary", "summary", "summary"]);
     assert_eq!(built[0]["metrics"]["classification"]["kind"], "first");
     assert_eq!(built[1]["metrics"]["classification"]["kind"], "append");
     assert_eq!(built[2]["metrics"]["classification"]["kind"], "first");
@@ -179,7 +138,7 @@ async fn auxiliary_dispatch_builds_once_per_call_with_continuous_session_lineage
         rows.iter()
             .filter(|row| row["metrics"]["event"] == "episode_model_call")
             .count(),
-        6
+        3
     );
     Ok(())
 }
@@ -195,7 +154,7 @@ async fn fork_carries_exact_cold_annotations_and_preserves_captured_prefix() -> 
     let provider = Arc::new(Capture::default());
     let models = HttpEpisodeModels::from_registry(
         EpisodeModelConfig {
-            roles: ModelRoles::for_models("script/model".into(), String::new()),
+            roles: ModelRoles::for_models("script/model".into()),
             retry_base_delay: Duration::ZERO,
         },
         Arc::new(ProviderRegistry::new("script", provider.clone())),
@@ -278,7 +237,7 @@ async fn direct_approval_deciders_retain_host_observer_across_live_generations()
     })?;
     let _models = HttpEpisodeModels::from_live(
         EpisodeModelConfig {
-            roles: ModelRoles::for_models("fixture/model".into(), String::new()),
+            roles: ModelRoles::for_models("fixture/model".into()),
             retry_base_delay: Duration::ZERO,
         },
         live.clone(),

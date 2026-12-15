@@ -369,6 +369,3 @@ async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_f
     assert_eq!(applied.trigger, ContextTrigger::Pressure);
     Ok(())
 }
-
-#[path = "apply_facts_imports.rs"]
-mod imported;

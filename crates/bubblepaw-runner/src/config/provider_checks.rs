@@ -123,20 +123,12 @@ config_section! {
 config_section! {
     #[derive(Deserialize)]
     pub(super) struct ContextSettings {
-        pub(super) strategy: String => RESTART,
         pub(super) memory_files: bool => RESTART,
         pub(super) compact_threshold_tokens: usize => LIVE,
         pub(super) window_tokens: Option<usize> => LIVE,
         pub(super) auto_summarize: bool => LIVE,
         pub(super) retry_base_ms: u64 => RESTART,
-        pub(super) classical: ClassicalSettings => Node::Table(ClassicalSettings::FIELDS),
         #[serde(default)] pub(super) lcm: crate::summarization::LcmConfig => Node::Table(crate::summarization::LcmConfig::FIELDS),
-    }
-}
-config_section! {
-    #[derive(Deserialize)]
-    pub(super) struct ClassicalSettings {
-        pub(super) verbatim_user_tokens: usize => RESTART,
     }
 }
 #[derive(Clone, Deserialize)]

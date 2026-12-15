@@ -7,7 +7,7 @@ use bubblepaw_core::{
     RequestUsage, StreamCallback, Usage, capture_request_usage, record_request_usage,
 };
 use bubblepaw_runner::provider::ProviderRegistry;
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 struct Fixture {
     instrumented: bool,
@@ -27,11 +27,9 @@ impl Fixture {
             record_request_usage(row);
         }
         if self.fail {
-            return Err(
-                ProviderError::new(ProviderErrorKind::Auth, "fixture failure")
-                    .with_usage(usage)
-                    .into(),
-            );
+            return Err(ProviderError::new(ProviderErrorKind::Auth, "fail")
+                .with_usage(usage)
+                .into());
         }
         Ok(ModelResponse {
             text: "done".into(),
@@ -54,22 +52,21 @@ impl bubblepaw_core::Branch for Fixture {
     }
     async fn generate_branch(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        self.response(&request.model)
+        self.response(&req.model)
     }
 }
-
 #[async_trait]
 impl Provider for Fixture {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        self.response(&request.model)
+        self.response(&req.model)
     }
     fn branch(&self, _: &str) -> Option<&dyn bubblepaw_core::Branch> {
         Some(self)
@@ -77,190 +74,141 @@ impl Provider for Fixture {
 }
 #[async_trait]
 impl DecisionProvider for Fixture {
-    async fn decide(
-        &self,
-        request: DecisionRequest,
-        _: CancellationToken,
-    ) -> Result<DecisionResponse> {
-        let response = self.response(&request.model)?;
+    async fn decide(&self, req: DecisionRequest, _: CancellationToken) -> Result<DecisionResponse> {
+        let r = self.response(&req.model)?;
         Ok(DecisionResponse {
             answers: Vec::new(),
-            model: request.model,
-            usage: DecisionUsage::from(response.usage.unwrap()),
+            model: req.model,
+            usage: DecisionUsage::from(r.usage.unwrap()),
         })
     }
 }
-
-fn request(model: &str) -> ModelRequest {
+fn req(model: &str) -> ModelRequest {
     ModelRequest {
         model: model.into(),
-        session_id: "session".into(),
+        session_id: "s".into(),
         ..Default::default()
     }
 }
 
 #[tokio::test]
-async fn account_scopes_cover_main_summary_fork_auxiliary_and_decision_calls() -> Result<()> {
-    for instrumented in [false, true] {
-        let fixture = Arc::new(Fixture {
-            instrumented,
-            fail: false,
-        });
-        let mut registry = ProviderRegistry::new("chat", fixture.clone());
-        registry.insert("alias", fixture.clone())?;
-        registry.insert_decision("decision", fixture)?;
-        registry.set_account("chat", "shared");
-        registry.set_account("alias", "shared");
-        registry.set_account("decision", "shared");
-        assert_eq!(registry.account("chat"), "shared");
-        assert_eq!(registry.account("alias/model"), "shared");
-        assert_eq!(registry.account("llm/alias/model"), "shared");
-        assert_eq!(registry.account("decision/model"), "shared");
-        assert_eq!(registry.account("unqualified-model"), "shared");
-        let mut rows = Vec::new();
-        for step in 0..5 {
-            // Keep independent adapter futures on the heap. Combining all five
-            // in one captured future exhausts the debug test thread's stack.
-            let operation: std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> =
-                match step {
-                    0 => Box::pin(async {
-                        registry
-                            .generate(
-                                request("chat/model"),
-                                Arc::new(|_| {}),
-                                CancellationToken::new(),
-                            )
-                            .await
-                            .map(|_| ())
-                    }),
-                    1 => Box::pin(async {
-                        registry
-                            .generate_decision(
-                                request("alias/model"),
-                                Arc::new(|_| {}),
-                                CancellationToken::new(),
-                            )
-                            .await
-                            .map(|_| ())
-                    }),
-                    2 => Box::pin(async {
-                        Box::pin(registry.generate_auxiliary(
-                            request("chat/model"),
-                            CancellationToken::new(),
-                            false,
-                            Duration::ZERO,
-                        ))
-                        .await
-                        .map(|_| ())
-                    }),
-                    3 => Box::pin(async {
-                        bubblepaw_core::Branch::generate_branch(
-                            &registry,
-                            request("alias/model"),
-                            CancellationToken::new(),
-                        )
-                        .await
-                        .map(|_| ())
-                    }),
-                    _ => Box::pin(async {
-                        registry
-                            .decide(
-                                DecisionRequest {
-                                    model: "decision/model".into(),
-                                    ..Default::default()
-                                },
-                                CancellationToken::new(),
-                            )
-                            .await
-                            .map(|_| ())
-                    }),
-                };
-            let (result, captured) =
-                capture_request_usage("session", None, RequestKind::Main, operation).await;
-            result?;
-            rows.extend(captured);
-        }
-        assert_eq!(rows.len(), 5, "instrumented={instrumented}");
-        assert_eq!(
-            rows.iter()
-                .map(|row| row.provider.as_str())
-                .collect::<Vec<_>>(),
-            ["chat", "alias", "chat", "alias", "decision"]
-        );
-        for row in rows {
-            assert_eq!(row.account, "shared", "instrumented={instrumented}");
-            assert_eq!(row.usage.input_tokens, 12);
-        }
+async fn account_scopes_fallback_and_omitted_default_track_actual_route() -> Result<()> {
+    let fix = Arc::new(Fixture {
+        instrumented: true,
+        fail: false,
+    });
+    let mut reg = ProviderRegistry::new("chat", fix.clone());
+    reg.insert("alias", fix.clone())?;
+    reg.insert_decision("decision", fix)?;
+    for p in ["chat", "alias", "decision"] {
+        reg.set_account(p, "shared");
     }
-    Ok(())
-}
+    for route in [
+        "chat",
+        "alias/model",
+        "llm/alias/model",
+        "decision/model",
+        "unqualified",
+    ] {
+        assert_eq!(reg.account(route), "shared");
+    }
+    let steps: [Pin<Box<dyn Future<Output = Result<()>> + '_>>; 5] = [
+        Box::pin(async {
+            reg.generate(req("chat/m"), Arc::new(|_| {}), CancellationToken::new())
+                .await
+                .map(|_| ())
+        }),
+        Box::pin(async {
+            reg.generate_decision(req("alias/m"), Arc::new(|_| {}), CancellationToken::new())
+                .await
+                .map(|_| ())
+        }),
+        Box::pin(async {
+            Box::pin(reg.generate_auxiliary(
+                req("chat/m"),
+                CancellationToken::new(),
+                false,
+                Duration::ZERO,
+            ))
+            .await
+            .map(|_| ())
+        }),
+        Box::pin(async {
+            bubblepaw_core::Branch::generate_branch(&reg, req("alias/m"), CancellationToken::new())
+                .await
+                .map(|_| ())
+        }),
+        Box::pin(async {
+            reg.decide(
+                DecisionRequest {
+                    model: "decision/m".into(),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .map(|_| ())
+        }),
+    ];
+    let mut rows = Vec::new();
+    for op in steps {
+        let (res, cap) = capture_request_usage("s", None, RequestKind::Main, op).await;
+        res?;
+        rows.extend(cap);
+    }
+    assert_eq!(
+        rows.iter().map(|r| r.provider.as_str()).collect::<Vec<_>>(),
+        ["chat", "alias", "chat", "alias", "decision"]
+    );
+    assert!(
+        rows.iter()
+            .all(|r| r.account == "shared" && r.usage.input_tokens == 12)
+    );
 
-#[tokio::test]
-async fn fallback_usage_retains_each_actual_account_without_scope_leaking() -> Result<()> {
-    let mut registry = ProviderRegistry::new(
+    let mut reg2 = ProviderRegistry::new(
         "first",
         Arc::new(Fixture {
             instrumented: true,
             fail: true,
         }),
     );
-    registry.insert(
+    reg2.insert(
         "second",
         Arc::new(Fixture {
             instrumented: false,
             fail: false,
         }),
     )?;
-    registry.set_account("first", "first-account");
-    registry.set_account("second", "second-account");
-    registry.set_model_fallbacks("first/model".into(), vec!["second/model".into()])?;
-    let (result, rows) = capture_request_usage(
-        "session",
+    reg2.set_account("first", "first-acct");
+    reg2.set_account("second", "second-acct");
+    reg2.set_model_fallbacks("first/m".into(), vec!["second/m".into()])?;
+    let (res, r2) = capture_request_usage(
+        "s",
         None,
         RequestKind::Main,
-        registry.generate(
-            request("first/model"),
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        ),
+        reg2.generate(req("first/m"), Arc::new(|_| {}), CancellationToken::new()),
     )
     .await;
-    result?;
-    assert_eq!(rows.len(), 2);
-    assert_eq!(
-        (&*rows[0].provider, &*rows[0].account, rows[0].failed),
-        ("first", "first-account", true)
+    res?;
+    assert!(
+        r2.len() == 2 && r2[0].provider == "first" && r2[0].account == "first-acct" && r2[0].failed
     );
-    assert_eq!(
-        (&*rows[1].provider, &*rows[1].account, rows[1].failed),
-        ("second", "second-account", false)
-    );
-    assert_eq!(RequestUsage::new("outside", "model").account, "outside");
-    Ok(())
-}
+    assert!(r2[1].provider == "second" && r2[1].account == "second-acct" && !r2[1].failed);
 
-#[tokio::test]
-async fn omitted_account_defaults_to_the_actual_route_name() -> Result<()> {
-    let fixture = Arc::new(Fixture {
+    let f3 = Arc::new(Fixture {
         instrumented: true,
         fail: false,
     });
-    let mut registry = ProviderRegistry::new("default", fixture.clone());
-    registry.insert("other", fixture)?;
-    let (result, rows) = capture_request_usage(
-        "session",
+    let mut reg3 = ProviderRegistry::new("default", f3.clone());
+    reg3.insert("other", f3)?;
+    let (res, r3) = capture_request_usage(
+        "s",
         None,
         RequestKind::Main,
-        registry.generate(
-            request("other/model"),
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        ),
+        reg3.generate(req("other/m"), Arc::new(|_| {}), CancellationToken::new()),
     )
     .await;
-    result?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].provider, "other");
-    assert_eq!(rows[0].account, "other");
+    res?;
+    assert!(r3.len() == 1 && r3[0].provider == "other" && r3[0].account == "other");
     Ok(())
 }

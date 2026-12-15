@@ -99,7 +99,6 @@ device's profile without introducing another host implementation.
 | `session.fork` | Edit |
 | `session.state` | Read |
 | `session.history` | Read |
-| `session.import` | Full |
 | `todo.list` | Read |
 | `question.pending_child` | Read |
 | `host.command` | Edit |
@@ -407,8 +406,7 @@ transient and external effects with unknown outcomes are never replayed.
 The transport guard rejects direct session control, admission, run-start,
 approval-decision and question-tracker calls in transport source. It reports the
 file and forbidden identifier. See [verification](verification.md) for acceptance
-levels and [session API](session-api.md) / [web contract](web-contract.md) for the
-wire contracts.
+levels and [session API](session-api.md) for the wire contract.
 
 ## Remote device management is outside the method table
 

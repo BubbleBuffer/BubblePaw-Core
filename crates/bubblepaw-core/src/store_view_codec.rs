@@ -181,7 +181,7 @@ impl Store {
                             params![session_id, id],
                             |row| row.get(0),
                         )?;
-                        let record: crate::transcript::ImportDerivedRecord =
+                        let record: crate::store::ImportDerivedRecord =
                             serde_json::from_str(&data)?;
                         Self::import_summary_text(&record)
                             .context("Imported summary source has no text")?

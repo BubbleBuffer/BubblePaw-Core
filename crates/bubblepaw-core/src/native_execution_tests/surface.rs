@@ -8,7 +8,7 @@ fn native_registry_projection_preserves_hosts_and_default_model_tools() -> Resul
     tools.register(Arc::new(JsBridge))?;
     assert_eq!(
         names(tools.with_execution_mode(ExecutionMode::Js).definitions()),
-        ["js"]
+        [crate::CODE_TOOL]
     );
     let native = tools.with_execution_mode(ExecutionMode::Native);
     assert_eq!(
@@ -17,7 +17,7 @@ fn native_registry_projection_preserves_hosts_and_default_model_tools() -> Resul
     );
     assert!(native.get_host("read").is_some());
     assert!(native.get_model("read").is_some());
-    assert!(native.get_model("js").is_none());
+    assert!(native.get_model(crate::CODE_TOOL).is_none());
     assert_eq!(native.restricted(&["read".into()]).capabilities().len(), 1);
     assert!(
         native
@@ -52,7 +52,7 @@ async fn effective_definitions_match_model_requests_with_modes_help_policy_and_r
             },
         );
         let options = RunOptions {
-            tool_names: Some(vec!["js".into(), "read".into()]),
+            tool_names: Some(vec![crate::CODE_TOOL.into(), "read".into()]),
             approval: Some(ApprovalPolicy {
                 deny: vec!["read".into()],
                 ..Default::default()
@@ -60,7 +60,7 @@ async fn effective_definitions_match_model_requests_with_modes_help_policy_and_r
             ..Default::default()
         };
         let expected = harness.effective_tool_definitions(&session.id, &options)?;
-        if let Some(js) = expected.iter().find(|tool| tool.name == "js") {
+        if let Some(js) = expected.iter().find(|tool| tool.name == crate::CODE_TOOL) {
             assert_eq!(js.description, "read");
         }
         let run = harness.prompt(&session.id, "inspect", options).await?;
@@ -73,7 +73,7 @@ async fn effective_definitions_match_model_requests_with_modes_help_policy_and_r
         assert_eq!(
             names(expected),
             if mode == ExecutionMode::Js {
-                vec!["js"]
+                vec![crate::CODE_TOOL]
             } else {
                 vec!["call_tool", "tool_search", "list", "read"]
             }

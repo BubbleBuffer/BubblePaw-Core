@@ -7,8 +7,7 @@ fn role_references_main_summary_and_llm_summary_resolve() {
     let mut opts = options(root.path());
     opts.cli = vec![
         Override::set("roles.summary=['opencode/fixture','main']").unwrap(),
-        Override::set("roles.chapter='summary'").unwrap(),
-        Override::set("roles.decider='llm/summary'").unwrap(),
+        Override::set("roles.approver='llm/summary'").unwrap(),
     ];
     let roles = EffectiveConfig::load(opts)
         .unwrap()
@@ -19,9 +18,8 @@ fn role_references_main_summary_and_llm_summary_resolve() {
         roles.summary.models,
         ["opencode/fixture", "codex/gpt-6-luna"]
     );
-    assert_eq!(roles.chapter.models, roles.summary.models);
     assert_eq!(
-        roles.decider.models,
+        roles.approver.models,
         ["llm/opencode/fixture", "llm/codex/gpt-6-luna"]
     );
     assert_eq!(roles.summary.repeats, Some(1));
@@ -32,10 +30,9 @@ fn role_references_main_summary_and_llm_summary_resolve() {
 fn cycles_and_bad_role_settings_are_rejected() {
     let root = tempfile::tempdir().unwrap();
     for entries in [
-        vec!["roles.summary='chapter'", "roles.chapter='summary'"],
-        vec!["roles.decider.repeats=0"],
+        vec!["roles.summary='approver'", "roles.approver='summary'"],
+        vec!["roles.summary.repeats=0"],
         vec!["roles.approver.threshold=1.1"],
-        vec!["roles.summary=[]"],
         vec!["roles.summary='missing'"],
     ] {
         let mut opts = options(root.path());
@@ -54,12 +51,7 @@ fn role_reasoning_effort_layers_validate_and_keep_defaults() {
         .unwrap()
         .settings()
         .unwrap();
-    for role in [
-        &defaults.roles.summary,
-        &defaults.roles.chapter,
-        &defaults.roles.decider,
-        &defaults.roles.approver,
-    ] {
+    for role in [&defaults.roles.summary, &defaults.roles.approver] {
         assert_eq!(role.reasoning_effort, ReasoningEffort::Low);
     }
     let custom = root.path().join("effort.toml");
@@ -102,7 +94,7 @@ fn role_reasoning_effort_layers_validate_and_keep_defaults() {
         ReasoningEffort::Max
     );
     assert_eq!(
-        cli.settings().unwrap().roles.chapter.reasoning_effort,
+        cli.settings().unwrap().roles.approver.reasoning_effort,
         ReasoningEffort::Low
     );
     let rendered: Value = toml::from_str(&cli.render().unwrap()).unwrap();
@@ -112,13 +104,14 @@ fn role_reasoning_effort_layers_validate_and_keep_defaults() {
     );
     for value in ["low", "medium", "high", "xhigh", "max"] {
         let mut opts = options(root.path());
-        opts.cli = vec![Override::set(&format!("roles.decider.reasoning_effort={value}")).unwrap()];
+        opts.cli =
+            vec![Override::set(&format!("roles.approver.reasoning_effort={value}")).unwrap()];
         assert!(EffectiveConfig::load(opts).is_ok());
     }
     for entry in [
         "roles.summary.reasoning_effort=none",
-        "roles.decider.reasoning_effort=disabled",
-        "roles.chapter.reasoning_effort=minimal",
+        "roles.approver.reasoning_effort=disabled",
+        "roles.summary.reasoning_effort=minimal",
         "providers.codex.reasoning.reasoning_effort=none",
         "providers.opencode.reasoning.thinking={type='disabled'}",
     ] {
@@ -144,7 +137,6 @@ fn messages_provider_config_resolves_roles_and_custom_endpoints() {
         settings.roles.summary.models,
         ["opencode-messages/claude-haiku-5-5"]
     );
-    assert_eq!(settings.roles.chapter.models, settings.roles.summary.models);
     assert_eq!(
         settings.providers["anthropic"].kind.as_deref(),
         Some("anthropic-messages")
@@ -176,14 +168,9 @@ fn no_config_defaults_equal_pinned_model_roles_and_endpoints() {
         .unwrap();
     assert_eq!(settings.main_model, "gpt-6-luna");
     assert_eq!(settings.main_provider, "codex");
-    let expected = ModelRoles::for_models(
-        "opencode/deepseek-v4.1-flash".into(),
-        "codex/gpt-6-luna".into(),
-    );
+    let expected = ModelRoles::for_models("codex/gpt-6-luna".into());
     for (actual, expected) in [
         (&settings.roles.summary, &expected.summary),
-        (&settings.roles.chapter, &expected.chapter),
-        (&settings.roles.decider, &expected.decider),
         (&settings.roles.approver, &expected.approver),
     ] {
         assert_eq!(actual.models, expected.models);
@@ -222,7 +209,6 @@ fn no_config_defaults_equal_pinned_model_roles_and_endpoints() {
         expected.openrouter_key_env
     );
     assert_eq!(settings.compact_threshold_tokens, 200_000);
-    assert_eq!(settings.verbatim_user_tokens, 20_000);
     assert_eq!(settings.retry_base_ms, 500);
     assert_eq!(settings.approvals.confirm, "ask");
 }

@@ -36,7 +36,7 @@ pub(super) fn deferred_anchors(tools: &ToolRegistry) -> String {
     if servers.is_empty() {
         return String::new();
     }
-    let js = tools.get("js").is_some();
+    let js = tools.get(crate::CODE_TOOL).is_some();
     let mut lines = vec![if js {
         "Deferred MCP tools (discover schemas with tools.$search, then invoke tools.<name>):".into()
     } else {

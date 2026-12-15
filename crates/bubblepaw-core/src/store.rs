@@ -58,8 +58,9 @@ pub(crate) mod usage;
 pub use search::{SearchHit, SearchIndexProgress};
 #[path = "store_checkpoints.rs"]
 mod checkpoints;
-#[path = "store_import.rs"]
-mod import;
+#[path = "store_import_read.rs"]
+mod import_read;
+pub(crate) use import_read::ImportDerivedRecord;
 #[path = "store_inputs.rs"]
 mod inputs;
 #[path = "store_messages.rs"]

@@ -319,6 +319,7 @@ impl HostConfig {
             request: PreparedRequest {
                 cli,
                 effective,
+                #[cfg(feature = "delegate")]
                 delegation: None,
                 task_prompt: None,
                 workspace,

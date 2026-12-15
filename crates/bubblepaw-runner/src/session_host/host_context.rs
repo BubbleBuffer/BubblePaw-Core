@@ -36,7 +36,10 @@ impl HostContext {
         if !matches!(request.cli.command, Command::Stdio) {
             request.cli.command = Command::Stdio;
             request.cli.trace_file = None;
-            request.delegation = None;
+            #[cfg(feature = "delegate")]
+            {
+                request.delegation = None;
+            }
             request.task_prompt = None;
         }
         let (publish, published) = tokio::sync::oneshot::channel();

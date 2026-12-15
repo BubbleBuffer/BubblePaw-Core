@@ -86,19 +86,6 @@ fn known_workspace(ctx: &HostCtx, canonical: &std::path::Path) -> anyhow::Result
     }
     Ok(false)
 }
-pub fn import(ctx: &HostCtx, input: ImportParams) -> Result<ImportResult, HostError> {
-    bubblepaw_core::import_file(
-        &ctx.store,
-        input.path,
-        input.format,
-        &bubblepaw_core::ImportOptions {
-            title: input.title,
-            adjacent_agent_paths: input.children,
-            ..Default::default()
-        },
-    )
-    .map_err(Into::into)
-}
 pub fn search(ctx: &HostCtx, input: SearchParams) -> Result<SearchResult, HostError> {
     if let Some(id) = &input.session_id {
         // An absent/deleted explicit chat is an empty search domain. Preserve

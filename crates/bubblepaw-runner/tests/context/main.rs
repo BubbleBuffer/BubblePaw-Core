@@ -7,14 +7,10 @@ mod episode_fixture;
 #[path = "../common/hook.rs"]
 mod hook;
 
-mod chapter_prompt;
-mod context_budget_recovery;
 mod context_growth;
 mod context_routes;
 mod context_stdio;
-mod context_strategies;
 mod discovery_snapshot;
-mod lcm_decider;
 mod manual_compaction;
 mod reminder_window;
 mod spill;

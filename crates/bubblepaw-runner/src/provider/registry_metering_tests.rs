@@ -1,6 +1,7 @@
 //! Physical output accounting and rejection boundaries.
 use super::*;
-use bubblepaw_core::{LastRequestUsage, Usage};
+use async_trait::async_trait;
+use bubblepaw_core::{LastRequestUsage, ProviderError, ProviderErrorKind, Usage};
 
 /// Native adapters meter each round before joining responses or doing final postprocessing.
 struct MeteredRounds {

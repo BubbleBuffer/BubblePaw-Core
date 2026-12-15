@@ -191,27 +191,6 @@ async fn stdio_context_reads_preserve_full_history_and_write_nothing() -> anyhow
         )
         .await;
     assert!(open["summary"].is_null());
-    let closed = structure["chapters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == f.closed_chapter.id)
-        .unwrap();
-    assert_eq!(closed["status"], "closed");
-    assert_eq!(closed["first_message_id"], f.episode.first_message_id);
-    assert_eq!(closed["last_message_id"], f.episode.last_message_id);
-    assert_eq!(closed["source_tokens"], f.episode.source_tokens);
-    assert!(closed.get("summary").is_none());
-    let closed_body = host
-        .rpc(
-            "context.summary",
-            json!({"session_id":f.session,"kind":"chapter","id":f.closed_chapter.id}),
-        )
-        .await;
-    assert_eq!(
-        closed_body["summary"],
-        f.closed_chapter.summary.as_ref().unwrap().as_str()
-    );
     let events = host
         .rpc("context.events", json!({"session_id":f.session}))
         .await;

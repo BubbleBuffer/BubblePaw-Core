@@ -19,7 +19,7 @@ Two CI setups run the same gates:
   PTY, codemode exec, local transports, the remote relay); pure-logic groups run on
   Linux only (2026-11-13, selection by `--test` in `ci.yml`). A `claude-code extension` job runs `bun run typecheck` and `bun test` in
   `extensions/claude-code`. `.github/workflows/release.yml` builds `bubblepaw` for
-  Linux and Windows, with default features and with `web`, on every `v*` tag and
+  Linux and Windows on every `v*` tag and
   attaches the archives and a `SHA256SUMS` file to a GitHub release.
 - **Private development repo.** `ci.yml` runs on every pushed branch on a
   self-hosted runner that keeps `target/` warm, plus the same `claude-code extension`
@@ -32,10 +32,9 @@ The gates, in order:
 
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets --locked -- -D warnings -A deprecated`
-- `cargo clippy -p bubblepaw-runner --features web,bench --all-targets --locked -- -D warnings -A deprecated`
 - `cargo test -p bubblepaw-agent -p bubblepaw-core -p bubblepaw-mcp -p bubblepaw-process --locked`
 - `cargo test -p bubblepaw-runner --locked` (public CI only)
-- `cargo test -p bubblepaw-runner --features web,bench --locked --no-fail-fast`
+- `cargo test -p bubblepaw-runner --locked --no-fail-fast`
 
 Each gate runs even when an earlier one fails. CI never calls a paid model.
 
@@ -111,8 +110,6 @@ before it would exceed its request budget.
 
 ## Known limits
 
-- Remote web deployment is not built. The web host binds to loopback and checks
-  Host and Origin ([web contract](web-contract.md)).
 - Interactive PTY sessions are not built.
 - Only still images (PNG, JPEG, GIF and WebP) are read as model input, and only for
   models that accept image input ([README](../README.md)).

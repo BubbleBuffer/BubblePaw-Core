@@ -21,13 +21,6 @@ mod agent_limits;
 pub mod agents;
 #[cfg(feature = "host")]
 pub mod artifacts;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod chapter_bench;
-#[cfg(feature = "bench")]
-#[doc(hidden)]
-#[cfg(feature = "host")]
-pub mod chapter_bench_cli;
 #[cfg(feature = "host")]
 mod child_workspaces;
 #[doc(hidden)]
@@ -47,36 +40,29 @@ pub mod config;
 #[cfg(feature = "host")]
 pub mod config_set;
 #[cfg(feature = "host")]
-pub mod context_reads;
+pub use bubblepaw_context::RuntimeInventory;
+#[cfg(feature = "host")]
+pub use bubblepaw_context::context_reads;
 #[cfg(feature = "host")]
 mod context_routes;
-#[cfg(feature = "host")]
-pub mod context_strategies;
-#[cfg(feature = "host")]
+#[cfg(feature = "delegate")]
 pub mod delegate;
 #[cfg(feature = "host")]
 pub mod environments;
 #[cfg(feature = "host")]
-pub mod episode_actions;
-#[cfg(feature = "host")]
-pub mod episode_background;
+pub use bubblepaw_context::episode_background;
 #[cfg(feature = "host")]
 pub mod episode_models;
-#[cfg(feature = "bench")]
 #[cfg(feature = "host")]
-pub mod episode_prompt_bench;
+pub use bubblepaw_context::episode_worker;
 #[cfg(feature = "host")]
-pub mod episode_worker;
-#[cfg(feature = "host")]
-pub mod episodes;
+pub use bubblepaw_context::episodes;
 #[cfg(feature = "host")]
 mod exec_feed;
 #[cfg(feature = "host")]
 pub mod exec_shell;
 #[cfg(feature = "host")]
 pub mod execution_mode;
-#[cfg(feature = "host")]
-mod history_snapshot;
 #[cfg(feature = "host")]
 pub mod host_api;
 #[doc(hidden)]
@@ -101,7 +87,7 @@ pub mod logging;
 pub mod memory_files;
 #[cfg(feature = "host")]
 pub mod model_roles;
-#[cfg(feature = "host")]
+#[cfg(feature = "net")]
 pub mod net;
 pub mod no_provider;
 #[cfg(feature = "host")]
@@ -111,9 +97,6 @@ mod os_label;
 pub mod plain_path;
 #[cfg(feature = "host")]
 pub mod pricing;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod probes;
 #[cfg(feature = "host")]
 mod process_output;
 pub mod profile;
@@ -136,10 +119,7 @@ pub mod quota_report;
 #[cfg(feature = "host")]
 pub mod quota_sources;
 pub mod remote;
-#[cfg(feature = "bench")]
-#[cfg(feature = "host")]
-pub mod replay;
-#[cfg(feature = "host")]
+#[cfg(feature = "net")]
 pub mod research;
 #[cfg(feature = "host")]
 pub mod rewind;
@@ -170,7 +150,23 @@ pub mod spill;
 #[cfg(feature = "host")]
 mod stdio_transport;
 #[cfg(feature = "host")]
-pub mod summarization;
+pub use bubblepaw_context::summarization;
+
+#[cfg(feature = "host")]
+pub fn with_live_config(
+    context: summarization::SummarizingContext,
+    live: std::sync::Arc<provider::LiveProviderConfig>,
+) -> summarization::SummarizingContext {
+    let rx = live.hub().context();
+    context.with_live_context(
+        rx,
+        std::sync::Arc::new(move |model| live.snapshot().catalog_window(model)),
+    )
+}
+
+#[cfg(all(test, feature = "host"))]
+#[path = "summarization_runner_tests.rs"]
+mod summarization_runner_tests;
 #[cfg(feature = "host")]
 pub mod todo;
 #[cfg(feature = "host")]
@@ -187,12 +183,6 @@ pub mod usage;
 pub mod usage_report;
 #[cfg(feature = "host")]
 pub mod wake;
-#[cfg(feature = "web")]
-#[cfg(feature = "host")]
-pub mod web;
-#[cfg(feature = "web")]
-#[cfg(feature = "host")]
-pub mod web_providers;
 #[cfg(feature = "host")]
 pub mod workspace_trust;
 #[cfg(feature = "host")]

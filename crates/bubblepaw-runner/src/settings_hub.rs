@@ -38,20 +38,13 @@ impl<T: PartialEq> Section<T> {
     }
 }
 
-/// The live context controls: capacity, compaction threshold and automatic preparation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContextLive {
-    pub window_tokens: Option<usize>,
-    pub compact_threshold_tokens: usize,
-    pub auto_summarize: bool,
-}
-impl From<&Settings> for ContextLive {
-    fn from(settings: &Settings) -> Self {
-        Self {
-            window_tokens: settings.context_window_tokens,
-            compact_threshold_tokens: settings.compact_threshold_tokens,
-            auto_summarize: settings.auto_summarize,
-        }
+pub use bubblepaw_context::ContextLive;
+
+fn context_live(settings: &Settings) -> ContextLive {
+    ContextLive {
+        window_tokens: settings.context_window_tokens,
+        compact_threshold_tokens: settings.compact_threshold_tokens,
+        auto_summarize: settings.auto_summarize,
     }
 }
 
@@ -70,7 +63,7 @@ pub struct SettingsHub {
 impl SettingsHub {
     pub fn new(settings: &Settings) -> Self {
         Self {
-            context: Section::new(settings.into()),
+            context: Section::new(context_live(settings)),
             mcp: Section::new(settings.mcp.clone()),
             approvals: Section::new(settings.approvals.clone()),
             exec: Section::new(settings.exec.clone()),
@@ -107,7 +100,7 @@ impl SettingsHub {
     /// Publish validated settings; returns the sections that changed.
     pub fn publish(&self, settings: &Settings) -> Vec<&'static str> {
         let mut changed = Vec::new();
-        if self.context.publish(settings.into()) {
+        if self.context.publish(context_live(settings)) {
             changed.push("context");
         }
         if self.mcp.publish(settings.mcp.clone()) {

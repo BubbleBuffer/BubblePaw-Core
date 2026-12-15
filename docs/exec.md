@@ -3,7 +3,7 @@
 **Status:** cmd shell and scratchpads added 2026-10-28; built 2026-10-13; idle completion wake and Windows exec ownership added 2026-10-14, design approved 2026-10-13. Scripted and local
 acceptance only; no live model acceptance.
 
-Commands are the native capability `tools.exec` in `crates/bubblepaw-runner/src/tools/process.rs`,
+Commands are the native capability `tools.exec` in `crates/bubblepaw-runner/src/tools/process/mod.rs`,
 exposed directly in native mode or through the optional `js` model tool. A "job" is the existing `process:<uuid>` handle, routed by
 `tools.poll`, `tools.jobs`, `tools.cancel` and the `wait` helper. There is no second job system.
 

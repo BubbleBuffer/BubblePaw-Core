@@ -55,35 +55,25 @@ kind = "openrouter-decisions"
 base_url = "https://openrouter.ai/api/alpha/decisions"
 key_env = "OPENROUTER_API_KEY"
 [roles]
-summary = { models = ["opencode/deepseek-v4.1-flash", "main"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
-chapter = { models = ["summary"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
-# No built-in decider or approver models: set roles.decider and roles.approver explicitly.
-decider = { models = [], reasoning_effort = "low" }
+summary = { models = ["main"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
+# No built-in approver model: set roles.approver explicitly.
 approver = { models = [], reasoning_effort = "low" }
 [context]
-strategy = "lcm"
 memory_files = true
 compact_threshold_tokens = 200000
 auto_summarize = true
 retry_base_ms = 500
 [context.lcm]
 summary_input = "auto"
-decider_enabled = true
 source_target_tokens = 24000
 source_max_tokens = 32000
 summary_target_tokens = 2000
-chapter_summary_max_tokens = 8000
-chapter_description_tokens = 300
 chapter_budget_percent = 10
-chapter_rollover_tokens = 0
-decision_context_tokens = 4000
 tool_evidence_tokens = 0
 raw_tail_tokens = 32000
 index_tokens = 2000
 output_reserve_tokens = 16000
 child_compact_threshold_tokens = 100000
-[context.classical]
-verbatim_user_tokens = 20000
 [skills]
 enabled = true
 dirs = []

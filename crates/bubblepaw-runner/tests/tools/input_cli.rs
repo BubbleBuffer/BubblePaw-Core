@@ -13,12 +13,11 @@ fn cli_prompt_character_limit_rejects_before_creating_an_archive() {
         .args(["--max-prompt-chars", "4", "run", "🐾🐾🐾🐾🐾"])
         .output()
         .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("4 Unicode character limit"));
     assert!(
-        !db.exists() && !bubblepaw_core::Store::legacy_data_dir(&db).exists(),
-        "Rejected input must not create archive/session state"
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("4 Unicode character limit")
     );
+    assert!(!db.exists() && !bubblepaw_core::Store::legacy_data_dir(&db).exists());
 }
 
 #[test]
@@ -37,12 +36,12 @@ fn stdio_reports_input_limits_and_rejects_oversized_text_without_admission() {
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    for record in [
+    for rec in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
         json!({"jsonrpc":"2.0","id":2,"method":"run.start","params":{"session_id":"missing","text":"🐾🐾🐾🐾🐾"}}),
         json!({"jsonrpc":"2.0","id":3,"method":"shutdown"}),
     ] {
-        writeln!(input, "{record}").unwrap();
+        writeln!(input, "{rec}").unwrap();
     }
     drop(input);
     let output = child.wait_with_output().unwrap();
@@ -51,20 +50,23 @@ fn stdio_reports_input_limits_and_rejects_oversized_text_without_admission() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let records: Vec<Value> = String::from_utf8(output.stdout)
+    let recs: Vec<Value> = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    let rejected = records.iter().find(|record| record["id"] == 2).unwrap();
-    let initialized = records.iter().find(|record| record["id"] == 1).unwrap();
-    assert_eq!(initialized["result"]["input_limits"]["prompt_chars"], 4);
+    assert_eq!(recs[0]["result"]["input_limits"]["prompt_chars"], 4);
     assert!(
-        rejected["error"]["message"]
+        recs.iter().find(|r| r["id"] == 2).unwrap()["error"]["message"]
             .as_str()
             .unwrap()
             .contains("4 Unicode character limit")
     );
-    let store = bubblepaw_core::Store::open(root.path().join("archive.sqlite")).unwrap();
-    assert!(store.list_sessions().unwrap().is_empty());
+    assert!(
+        bubblepaw_core::Store::open(root.path().join("archive.sqlite"))
+            .unwrap()
+            .list_sessions()
+            .unwrap()
+            .is_empty()
+    );
 }

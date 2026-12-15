@@ -24,8 +24,7 @@ async fn crawl_token_uses_invocation_snapshot_across_backend_reload() {
         LiveProviderConfig::new(configuration(root.path(), &old_base, "old", "")).unwrap(),
     );
     let web = web_configuration(&live);
-    let client =
-        NetClient::with_store_live(&web, &Store::in_memory().unwrap(), live.clone()).unwrap();
+    let client = client_with_store_live(&web, &Store::in_memory().unwrap(), live.clone()).unwrap();
     // This isolated subprocess can change its host environment without racing
     // other tests. Neither an in-flight generation nor a prepared reload reads it.
     unsafe {

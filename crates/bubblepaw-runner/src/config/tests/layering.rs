@@ -78,17 +78,14 @@ fn explicit_config_replaces_user_and_project_and_requires_file() {
     );
     write(
         &opts.workspace.join(".bubblepaw/config.toml"),
-        "[context]\nstrategy='classical'\n",
+        "[context]\ncompact_threshold_tokens=90000\n",
     );
     let custom = root.path().join("custom.toml");
     write(&custom, "[model]\nmain='custom'\n");
     opts.custom_file = Some(custom.clone());
     let config = EffectiveConfig::load(opts).unwrap();
     assert_eq!(config.settings().unwrap().main_model, "custom");
-    assert!(matches!(
-        config.settings().unwrap().context_strategy,
-        ContextStrategy::Lcm
-    ));
+    assert_eq!(config.settings().unwrap().compact_threshold_tokens, 200_000);
     let config = EffectiveConfig::load(options_with_env(
         root.path(),
         vec![(
@@ -127,10 +124,9 @@ fn env_double_underscore_maps_nested_paths() {
     let config = EffectiveConfig::load(options_with_env(
         root.path(),
         vec![
-            ("BUBBLEPAW_CONTEXT__STRATEGY".into(), "classical".into()),
             (
-                "BUBBLEPAW_CONTEXT__CLASSICAL__VERBATIM_USER_TOKENS".into(),
-                "1000".into(),
+                "BUBBLEPAW_CONTEXT__COMPACT_THRESHOLD_TOKENS".into(),
+                "120000".into(),
             ),
             (
                 "BUBBLEPAW_PROVIDERS__OPENCODE__REASONING__REASONING_EFFORT".into(),
@@ -141,11 +137,7 @@ fn env_double_underscore_maps_nested_paths() {
     ))
     .unwrap();
     let settings = config.settings().unwrap();
-    assert!(matches!(
-        settings.context_strategy,
-        ContextStrategy::Classical
-    ));
-    assert_eq!(settings.verbatim_user_tokens, 1000);
+    assert_eq!(settings.compact_threshold_tokens, 120_000);
     assert_eq!(settings.approvals.tools["bash"], "allow");
     assert_eq!(
         settings.endpoints.opencode_reasoning_fields["reasoning_effort"],
@@ -225,4 +217,44 @@ fn unknown_set_key_names_exact_path() {
             .to_string()
             .contains("context.misspelled")
     );
+}
+
+/// Keys removed from the config schema are ignored in every layer; other
+/// unknown keys keep failing.
+#[test]
+fn retired_keys_are_ignored_in_every_layer_and_other_unknown_keys_still_fail() {
+    let file = "[roles]\nchapter='main'\ndecider='main'\n[context]\nstrategy='classical'\n\
+                [context.classical]\nkeep=1\n[context.lcm]\ndecider_enabled=true\n\
+                chapter_summary_max_tokens=1\nchapter_description_tokens=1\n\
+                chapter_rollover_tokens=1\ndecision_context_tokens=1\nchapter_budget_percent=7\n";
+    let root = tempfile::tempdir().unwrap();
+    let opts = options(root.path());
+    write(&opts.workspace.join(".bubblepaw/config.toml"), file);
+    let config = EffectiveConfig::load(opts).unwrap();
+    assert_eq!(
+        config.value["context"]["lcm"]["chapter_budget_percent"].as_integer(),
+        Some(7)
+    );
+    assert!(config.value["context"].get("strategy").is_none());
+    assert!(config.value["context"].get("classical").is_none());
+    assert!(config.value["roles"].get("chapter").is_none());
+
+    let root = tempfile::tempdir().unwrap();
+    let mut opts = options(root.path());
+    opts.env = vec![("BUBBLEPAW_CONTEXT__STRATEGY".into(), "classical".into())];
+    opts.cli = vec![
+        Override::set("roles.decider='main'").unwrap(),
+        Override::set("context.lcm.chapter_rollover_tokens=1").unwrap(),
+    ];
+    EffectiveConfig::load(opts).unwrap();
+
+    for bad in [
+        "context.lcm.chapter_misspelled=1",
+        "context.classicals.keep=1",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut opts = options(root.path());
+        opts.cli = vec![Override::set(bad).unwrap()];
+        assert!(EffectiveConfig::load(opts).is_err(), "{bad}");
+    }
 }

@@ -5,13 +5,8 @@ use bubblepaw_core::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    future::Future,
     sync::{Arc, Mutex},
 };
-
-tokio::task_local! {
-    static ACTIVE_ROUTE: ContextRoute;
-}
 
 type ForkAnnotations = HashMap<String, Vec<(String, Vec<usize>)>>;
 
@@ -51,12 +46,7 @@ impl ContextRoute {
         self.ledger.lock().unwrap().clone()
     }
 
-    /// Context follows a role's async retry chain without changing provider APIs.
-    pub(crate) async fn scope<T>(&self, future: impl Future<Output = T>) -> T {
-        ACTIVE_ROUTE.scope(self.clone(), future).await
-    }
-
-    #[cfg(any(test, feature = "bench"))]
+    #[cfg(test)]
     pub(crate) fn build(
         &self,
         request: ModelRequest,
@@ -144,12 +134,8 @@ impl ContextRoute {
         *self.ledger.lock().unwrap() = ledger;
     }
 
-    /// The route a call inside `scope` builds on: the scoped one, else this.
-    /// Deciders build on it as fresh side calls against the root prefix.
     pub(crate) fn inherited(&self) -> Self {
-        ACTIVE_ROUTE
-            .try_with(Clone::clone)
-            .unwrap_or_else(|_| self.clone())
+        self.clone()
     }
 
     /// Close a side call's row with the response's usage and selected provider.
@@ -313,29 +299,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inherited_route_builds_once_and_keeps_child_and_operation_lineages_separate() {
+    async fn route_builds_once_and_keeps_child_and_operation_lineages_separate() {
         let (parent, sink) = observed();
-        let fallback = ContextRoute::default();
         let request = request();
         let before = serde_json::to_vec(&request).unwrap();
-        parent
-            .scope(async {
-                let built =
-                    fallback
-                        .inherited()
-                        .build_side(request.clone(), "root", "decider", None);
-                assert_eq!(serde_json::to_vec(&built).unwrap(), before);
-                fallback
-                    .inherited()
-                    .build_side(request.clone(), "root", "decider", None);
-                fallback
-                    .inherited()
-                    .build_side(request.clone(), "child", "decider", None);
-                fallback
-                    .inherited()
-                    .build_side(request.clone(), "root", "chapter", None);
-            })
-            .await;
+        let built = parent.build_side(request.clone(), "root", "approver", None);
+        assert_eq!(serde_json::to_vec(&built).unwrap(), before);
+        parent.build_side(request.clone(), "root", "approver", None);
+        parent.build_side(request.clone(), "child", "approver", None);
+        parent.build_side(request.clone(), "root", "summary", None);
         let records = sink.0.lock().unwrap();
         assert_eq!(records.len(), 4);
         assert!(

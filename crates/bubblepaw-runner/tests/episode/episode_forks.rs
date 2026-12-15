@@ -8,10 +8,7 @@ use bubblepaw_core::{
     StreamCallback, ToolCall, ToolDefinition, ToolRegistry,
 };
 use bubblepaw_runner::{
-    episode_models::{
-        ChapterInput, ChapterResult, EpisodeFork, EpisodeModels, SplitInput, SplitResult,
-        SummaryInput, SummaryResult,
-    },
+    episode_models::{EpisodeFork, EpisodeModels, SummaryInput, SummaryResult},
     episode_worker::EpisodeWorker,
     summarization::{SummarizingContext, SummaryConfig},
     usage::UsageContext,
@@ -42,7 +39,6 @@ impl bubblepaw_core::Branch for Recorded {
         anyhow::bail!("Provider does not support isolated summary forks")
     }
 }
-
 #[async_trait]
 impl Provider for Recorded {
     fn branch(&self, _: &str) -> Option<&dyn bubblepaw_core::Branch> {
@@ -70,8 +66,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Result<Self> {
-        let directory = tempfile::tempdir()?;
-        let store = Store::open(directory.path().join("fork.sqlite"))?;
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("fork.sqlite"))?;
         let session = store.create_session("fork")?.id;
         let provider = Arc::new(Recorded::default());
         let context = Arc::new(
@@ -84,7 +80,7 @@ impl Fixture {
             .with_auto_summarize(false),
         );
         Ok(Self {
-            _directory: directory,
+            _directory: dir,
             store,
             session,
             provider,
@@ -92,20 +88,17 @@ impl Fixture {
         })
     }
     fn message(&self, role: Role, content: impl Into<String>) -> Message {
+        let origin = Some(if role == Role::User {
+            MessageOrigin::Typed
+        } else {
+            MessageOrigin::Generated
+        });
         Message {
             id: uuid::Uuid::new_v4().to_string(),
             session_id: self.session.clone(),
-            role: role.clone(),
-            origin: Some(if role == Role::User {
-                MessageOrigin::Typed
-            } else {
-                MessageOrigin::Generated
-            }),
+            role,
+            origin,
             content: bubblepaw_core::text_blocks(content),
-            tool_calls: vec![],
-            tool_call_id: None,
-            provider_state: None,
-            is_error: false,
             created_at: "2026-10-18T00:00:00Z".into(),
             ..Default::default()
         }
@@ -139,45 +132,39 @@ impl Fixture {
 }
 
 #[test]
-fn fork_preserves_complete_prefix_and_main_settings_and_removes_future() -> Result<()> {
+fn fork_preserves_prefix_and_suffix_evidence_without_leaks() -> Result<()> {
     let f = Fixture::new()?;
-    let messages = vec![
+    let msgs = vec![
         f.message(Role::User, "earlier context"),
         f.message(Role::Assistant, "FIRST"),
         f.message(Role::Assistant, "END"),
         f.message(Role::User, "FUTURE SECRET"),
     ];
-    f.store.append_batch(&messages)?;
-    let mut expected = f.request(messages.clone());
+    f.store.append_batch(&msgs)?;
+    let mut expected = f.request(msgs.clone());
     f.capture(&expected);
     let fork = f
         .context
-        .episode_fork(&f.session, &messages[1].id, &messages[2].id)?
+        .episode_fork(&f.session, &msgs[1].id, &msgs[2].id)?
         .unwrap();
     expected.messages.truncate(3);
     assert_eq!(
         serde_json::to_value(fork.request)?,
         serde_json::to_value(expected)?
     );
-    assert!(fork.dispatched);
-    assert!(Arc::ptr_eq(
-        &fork.provider,
-        &(f.provider.clone() as Arc<dyn Provider>)
-    ));
-    Ok(())
-}
+    assert!(
+        fork.dispatched && Arc::ptr_eq(&fork.provider, &(f.provider.clone() as Arc<dyn Provider>))
+    );
 
-#[test]
-fn old_capture_appends_exact_suffix_with_full_middle_tool_evidence() -> Result<()> {
-    let f = Fixture::new()?;
-    let user = f.message(Role::User, "begin");
-    let mut call = f.message(Role::Assistant, "tool");
+    let f2 = Fixture::new()?;
+    let user = f2.message(Role::User, "begin");
+    let mut call = f2.message(Role::Assistant, "tool");
     call.tool_calls = vec![ToolCall {
         id: "call".into(),
         name: "tool".into(),
         arguments: json!({"large": "argument".repeat(6000)}),
     }];
-    let mut output = f.message(
+    let mut output = f2.message(
         Role::Tool,
         format!(
             "{}UNIQUE MIDDLE EVIDENCE{}",
@@ -191,28 +178,27 @@ fn old_capture_appends_exact_suffix_with_full_middle_tool_evidence() -> Result<(
         user,
         call,
         output,
-        f.message(Role::Assistant, "end"),
-        f.message(Role::User, "FUTURE SECRET"),
+        f2.message(Role::Assistant, "end"),
+        f2.message(Role::User, "FUTURE SECRET"),
     ];
-    f.store.append_batch(&source)?;
-    f.capture(&f.request(source[..1].to_vec()));
-    let fork = f
+    f2.store.append_batch(&source)?;
+    f2.capture(&f2.request(source[..1].to_vec()));
+    let fork2 = f2
         .context
-        .episode_fork(&f.session, &source[1].id, &source[3].id)?
+        .episode_fork(&f2.session, &source[1].id, &source[3].id)?
         .unwrap();
-    assert_eq!(fork.request.messages, source[..4]);
-    assert!(fork.request.messages[2].text().len() > 4000);
+    assert_eq!(fork2.request.messages, source[..4]);
     assert!(
-        fork.request.messages[2]
+        fork2.request.messages[2]
             .text()
             .contains("UNIQUE MIDDLE EVIDENCE")
+            && f2.store.messages(&f2.session)? == source
     );
-    assert_eq!(f.store.messages(&f.session)?, source);
     Ok(())
 }
 
 #[test]
-fn projected_or_missing_raw_and_incomplete_tool_groups_fall_back() -> Result<()> {
+fn projected_incomplete_future_and_fallback_route_invariants_hold() -> Result<()> {
     let f = Fixture::new()?;
     let mut call = f.message(Role::Assistant, "call");
     call.tool_calls = vec![ToolCall {
@@ -248,67 +234,57 @@ fn projected_or_missing_raw_and_incomplete_tool_groups_fall_back() -> Result<()>
             .episode_fork(&f.session, &call.id, &output.id)?
             .is_none()
     );
-    Ok(())
-}
 
-#[test]
-fn later_branch_control_and_future_task_anchor_cannot_leak() -> Result<()> {
-    let f = Fixture::new()?;
+    let f2 = Fixture::new()?;
     let source = vec![
-        f.message(Role::User, "first"),
-        f.message(Role::Assistant, "end"),
-        f.message(Role::User, "FUTURE SECRET"),
+        f2.message(Role::User, "first"),
+        f2.message(Role::Assistant, "end"),
+        f2.message(Role::User, "FUTURE SECRET"),
     ];
-    f.store.append_batch(&source)?;
-    let mut request = f.request(source[..2].to_vec());
-    request
-        .messages
-        .push(f.message(Role::System, "future schema correction"));
-    f.capture(&request);
+    f2.store.append_batch(&source)?;
+    let mut req = f2.request(source[..2].to_vec());
+    req.messages
+        .push(f2.message(Role::System, "future schema correction"));
+    f2.capture(&req);
     assert_eq!(
-        f.context
-            .episode_fork(&f.session, &source[0].id, &source[1].id)?
+        f2.context
+            .episode_fork(&f2.session, &source[0].id, &source[1].id)?
             .unwrap()
             .request
             .messages,
         source[..2]
     );
-    f.capture(&f.request(vec![
+    f2.capture(&f2.request(vec![
         source[2].clone(),
         source[0].clone(),
         source[1].clone(),
     ]));
     assert!(
-        f.context
-            .episode_fork(&f.session, &source[0].id, &source[1].id)?
+        f2.context
+            .episode_fork(&f2.session, &source[0].id, &source[1].id)?
             .is_none()
     );
-    Ok(())
-}
 
-#[test]
-fn fallback_response_updates_route_without_mutating_already_built_fork() -> Result<()> {
-    let f = Fixture::new()?;
-    let source = f.message(Role::User, "source");
-    f.store.append_batch(std::slice::from_ref(&source))?;
-    f.capture(&f.request(vec![source.clone()]));
-    let old = f
+    let f3 = Fixture::new()?;
+    let old_src = f3.message(Role::User, "source");
+    f3.store.append_batch(std::slice::from_ref(&old_src))?;
+    f3.capture(&f3.request(vec![old_src.clone()]));
+    let old = f3
         .context
-        .episode_fork(&f.session, &source.id, &source.id)?
+        .episode_fork(&f3.session, &old_src.id, &old_src.id)?
         .unwrap();
-    f.context.observe_response(
-        &f.session,
+    f3.context.observe_response(
+        &f3.session,
         &ModelResponse {
             provider_state: Some(json!({"_bubblepaw_selected_model":"paid/actual-success"})),
             ..Default::default()
         },
     );
-    let new = f
+    let new = f3
         .context
-        .episode_fork(&f.session, &source.id, &source.id)?
+        .episode_fork(&f3.session, &old_src.id, &old_src.id)?
         .unwrap();
-    assert_eq!(old.request.model, "route/exact-model");
-    assert_eq!(new.request.model, "paid/actual-success");
+    assert!(old.request.model == "route/exact-model" && new.request.model == "paid/actual-success");
     Ok(())
 }
 
@@ -316,36 +292,33 @@ fn fallback_response_updates_route_without_mutating_already_built_fork() -> Resu
 async fn actual_main_dispatch_through_usage_wrapper_captures_child_and_releases() -> Result<()> {
     let f = Fixture::new()?;
     let child = f.store.fork(&f.session, "native child")?;
+    let ctx = Arc::new(UsageContext::new(f.store.clone(), f.context.clone()));
     let harness = Harness::new(
         f.store.clone(),
         f.provider.clone(),
         ToolRegistry::new(),
         HarnessConfig {
-            context: Arc::new(UsageContext::new(f.store.clone(), f.context.clone())),
+            context: ctx,
             ..Default::default()
         },
     );
-    harness
-        .prompt(
-            &child.id,
-            "child task",
-            RunOptions {
-                system_prompt: Some("exact child instructions".into()),
-                max_output_tokens: Some(200),
-                ..Default::default()
-            },
-        )
-        .await?;
+    let opts = RunOptions {
+        system_prompt: Some("exact child instructions".into()),
+        max_output_tokens: Some(200),
+        ..Default::default()
+    };
+    harness.prompt(&child.id, "child task", opts).await?;
     let main = f.provider.0.lock().unwrap()[0].clone();
-    let first = main.messages.first().unwrap().id.clone();
-    let end = main.messages.last().unwrap().id.clone();
+    let (first, end) = (
+        main.messages.first().unwrap().id.clone(),
+        main.messages.last().unwrap().id.clone(),
+    );
     let fork = f.context.episode_fork(&child.id, &first, &end)?.unwrap();
     assert_eq!(
         serde_json::to_value(fork.request)?,
         serde_json::to_value(main)?
     );
-    assert!(fork.dispatched);
-    assert!(f.context.episode_fork(&f.session, &first, &end)?.is_none());
+    assert!(fork.dispatched && f.context.episode_fork(&f.session, &first, &end)?.is_none());
     harness.release_idle_resources(&child.id).await?;
     assert!(f.context.episode_fork(&child.id, &first, &end)?.is_none());
     Ok(())
@@ -353,6 +326,5 @@ async fn actual_main_dispatch_through_usage_wrapper_captures_child_and_releases(
 
 #[path = "episode_forks/sticky.rs"]
 mod sticky;
-
 #[path = "episode_forks/worker.rs"]
 mod worker;

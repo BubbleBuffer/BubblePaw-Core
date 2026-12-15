@@ -71,11 +71,7 @@ pub(super) fn merge_at(target: &mut Value, parts: &[&str], value: Value) -> Resu
     }
 }
 pub(super) fn normalize_roles(value: &mut Value, path: &str) {
-    if matches!(
-        path,
-        "roles.summary" | "roles.chapter" | "roles.decider" | "roles.approver"
-    ) && !value.is_table()
-    {
+    if matches!(path, "roles.summary" | "roles.approver") && !value.is_table() {
         let models = if value.is_array() {
             value.clone()
         } else {

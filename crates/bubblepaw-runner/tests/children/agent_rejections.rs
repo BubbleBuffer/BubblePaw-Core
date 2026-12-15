@@ -1,10 +1,10 @@
 //! SCRIPTED dispatch regressions: rejected spawns must not become unknown effects.
+use crate::common::{BridgeTool, call_resp, has_tool_after, last_user, text_resp};
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, Harness, HarnessConfig, ModelRequest, ModelResponse, Provider, Role,
-    RunOptions, Store, StreamCallback, Tool, ToolCall, ToolContext, ToolDefinition, ToolDispatcher,
-    ToolRegistry, ToolResult,
+    RunOptions, Store, StreamCallback, ToolRegistry,
 };
 use bubblepaw_runner::{agents::AgentTools, config::Agents};
 use serde_json::{Value, json};
@@ -15,147 +15,81 @@ struct RejectionProvider;
 impl Provider for RejectionProvider {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: StreamCallback,
-        cancellation: CancellationToken,
+        cancel: CancellationToken,
     ) -> Result<ModelResponse> {
-        let (index, user) = request
-            .messages
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, message)| message.role == Role::User)
-            .unwrap();
-        if user.text() == "block" {
-            cancellation.cancelled().await;
+        let (idx, user) = last_user(&req).unwrap();
+        if user == "block" {
+            cancel.cancelled().await;
             anyhow::bail!("scripted cancellation");
         }
-        if !request.messages[index + 1..]
-            .iter()
-            .any(|message| message.role == Role::Tool)
-        {
-            return Ok(ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: "bridge".into(),
-                    arguments: serde_json::from_str(&user.text())?,
-                }],
-                ..Default::default()
-            });
+        if !has_tool_after(&req, idx) {
+            return Ok(call_resp(
+                "bridge",
+                json!({"target":"agent","input":serde_json::from_str::<Value>(&user)?}),
+            ));
         }
-        Ok(ModelResponse {
-            text: "done".into(),
-            ..Default::default()
-        })
+        Ok(text_resp("done"))
     }
 }
 
-struct Bridge;
-#[async_trait]
-impl Tool for Bridge {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "bridge".into(),
-            description: "scripted host call".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: true,
-            approval: Default::default(),
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        unreachable!("the harness supplies its dispatcher")
-    }
-    async fn invoke_with_dispatcher(
-        &self,
-        context: ToolContext,
-        input: Value,
-        dispatcher: ToolDispatcher,
-    ) -> Result<ToolResult> {
-        let result = dispatcher.invoke(context, "agent", input).await?;
-        // The outer model entrypoint returns the admitted handle immediately;
-        // only the nested spawn remains pending until its child settles.
-        Ok(ToolResult {
-            pending: false,
-            ..result
-        })
-    }
-}
-
-async fn rejected_spawn(input: Value, fill_slots: bool) -> Result<()> {
-    let store = Store::in_memory()?;
-    let parent = store.create_session("rejection regression")?;
-    let provider = Arc::new(RejectionProvider);
-    let child = Harness::new(
-        store.clone(),
-        provider.clone(),
-        ToolRegistry::new(),
-        HarnessConfig::default(),
-    );
-    // The concurrency case depends on the two-active-child cap, now explicit.
-    let agents = Arc::new(
-        AgentTools::new(store.clone(), child, None).with_limits(Agents {
+#[tokio::test]
+async fn rejected_spawns_do_not_leave_unknown_effects() -> Result<()> {
+    let cases = [
+        (
+            json!({"task":"too much", "context":"x".repeat(64 * 1024)}),
+            false,
+        ),
+        (
+            json!({"task":"unknown profile", "profile":"missing"}),
+            false,
+        ),
+        (json!({"task":"third child"}), true),
+    ];
+    for (input, fill_slots) in cases {
+        let store = Store::in_memory()?;
+        let parent = store.create_session("rejection regression")?;
+        let provider = Arc::new(RejectionProvider);
+        let child = Harness::new(
+            store.clone(),
+            provider.clone(),
+            ToolRegistry::new(),
+            HarnessConfig::default(),
+        );
+        let lim = Agents {
             max_active_per_parent: Some(2),
             ..Default::default()
-        }),
-    );
-    let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(Bridge))?;
-    agents.register(&mut tools)?;
-    let harness = Harness::new(store.clone(), provider, tools, HarnessConfig::default());
-    if fill_slots {
-        for _ in 0..2 {
-            harness
-                .prompt(
-                    &parent.id,
-                    json!({"task":"block"}).to_string(),
-                    RunOptions::default(),
-                )
-                .await?;
+        };
+        let agents = Arc::new(AgentTools::new(store.clone(), child, None).with_limits(lim));
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(BridgeTool))?;
+        agents.register(&mut tools)?;
+        let harness = Harness::new(store.clone(), provider, tools, HarnessConfig::default());
+        if fill_slots {
+            for _ in 0..2 {
+                harness
+                    .prompt(
+                        &parent.id,
+                        json!({"task":"block"}).to_string(),
+                        RunOptions::default(),
+                    )
+                    .await?;
+            }
         }
+        let run = harness
+            .prompt(&parent.id, input.to_string(), RunOptions::default())
+            .await?;
+        assert_eq!(run.status, "completed");
+        let rejected = store
+            .messages(&parent.id)?
+            .into_iter()
+            .rev()
+            .find(|m| m.role == Role::Tool)
+            .unwrap();
+        assert!(rejected.is_error, "{}", rejected.text());
+        agents.shutdown().await?;
+        assert!(store.pending_effects(&parent.id)?.is_empty());
     }
-    let run = harness
-        .prompt(&parent.id, input.to_string(), RunOptions::default())
-        .await?;
-    assert_eq!(run.status, "completed");
-    let messages = store.messages(&parent.id)?;
-    let rejected = messages
-        .iter()
-        .rev()
-        .find(|message| message.role == Role::Tool)
-        .unwrap();
-    assert!(
-        rejected.is_error,
-        "ordinary rejection must reach the provider as an error: {}",
-        rejected.text()
-    );
-    agents.shutdown().await?;
-    let unresolved = store.pending_effects(&parent.id)?;
-    assert!(
-        unresolved.is_empty(),
-        "rejected spawn has no external outcome to recover: {unresolved:?}"
-    );
     Ok(())
-}
-
-#[tokio::test]
-async fn oversized_spawn_rejection_does_not_leave_unknown_effect() -> Result<()> {
-    rejected_spawn(
-        json!({"task":"too much", "context":"x".repeat(64 * 1024)}),
-        false,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn unavailable_profile_rejection_does_not_leave_unknown_effect() -> Result<()> {
-    rejected_spawn(
-        json!({"task":"unknown profile", "profile":"missing"}),
-        false,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn concurrency_rejection_does_not_leave_unknown_effect() -> Result<()> {
-    rejected_spawn(json!({"task":"third child"}), true).await
 }

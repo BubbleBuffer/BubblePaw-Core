@@ -1,7 +1,7 @@
 # Release for the public BubblePaw-Core repo: a pushed v* tag builds the
-# bubblepaw binary for Linux and Windows, with default features and with the
-# web feature, plus the bubblepaw-relay binary for both, and attaches the
-# archives and their SHA256SUMS to a GitHub release for that tag.
+# bubblepaw binary for Linux and Windows, plus the bubblepaw-relay binary
+# for both, and attaches the archives and their SHA256SUMS to a GitHub
+# release for that tag.
 #
 name: release
 
@@ -26,9 +26,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, variant: default, features: "" }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, variant: web, features: web }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, variant: default, features: "" }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, variant: web, features: web }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

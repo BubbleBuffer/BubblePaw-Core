@@ -93,7 +93,7 @@ struct JsBridge;
 impl Tool for JsBridge {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: "js".into(),
+            name: crate::CODE_TOOL.into(),
             description: "composition".into(),
             input_schema: json!({"type":"object"}),
             approval: Approval::None,

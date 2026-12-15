@@ -61,24 +61,23 @@ impl Store {
             if let Some(frontier) = view.frontier {
                 let member: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND seq=?2)", params![view.session_id, frontier], |row| row.get(0))?;
                 anyhow::ensure!(member, "View frontier does not belong to the session");
-                if session.context_strategy == ContextStrategy::Classical {
+                // A Classical session is retired: a frontier its checkpoints cover keeps the
+                // old rule, any other frontier follows the boundary rule every session uses.
+                let covered: bool = session.context_strategy == ContextStrategy::Classical && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM context_checkpoints WHERE session_id=?1 AND through_message_seq>=?2)",
+                    params![view.session_id, frontier], |row| row.get(0),
+                )?;
+                if covered {
                     // A ready summary snapshot may be applied while the worker
                     // advances the latest checkpoint. Its frozen prefix owns
                     // that snapshot's text independently of the latest pointer.
-                    let covered: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM context_checkpoints WHERE session_id=?1 AND through_message_seq>=?2)",
-                        params![view.session_id, frontier], |row| row.get(0),
-                    )?;
-                    let source_boundary = Self::imported_history_seed_at(tx,&view.session_id)?.0;
-                    anyhow::ensure!(covered || source_boundary==Some(frontier), "Classical view frontier must be covered by a checkpoint or imported summary");
                     Self::validate_complete_frontier(tx, &view.session_id, frontier)?;
                 } else {
                     let boundary: bool = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM context_episodes WHERE session_id=?1 AND last_message_seq=?2) OR EXISTS(SELECT 1 FROM context_chapters WHERE session_id=?1 AND last_message_seq=?2) OR EXISTS(SELECT 1 FROM context_checkpoints WHERE session_id=?1 AND through_message_seq=?2)",
                         params![view.session_id, frontier], |row| row.get(0),
                     )?;
-                    let source_boundary = Self::imported_history_seed_at(tx,&view.session_id)?.0;
-                    anyhow::ensure!(boundary || source_boundary==Some(frontier), "View frontier must be an episode, legacy or imported coverage boundary");
+                    anyhow::ensure!(boundary, "View frontier must be an episode or legacy coverage boundary");
                 }
             }
             for message_id in &view.masked_tool_output_ids {

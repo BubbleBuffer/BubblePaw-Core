@@ -34,6 +34,11 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum = "0.8"
+tempfile.workspace = true
+
+[[test]]
+name = "providers_wire"
+required-features = ["http"]
 
 [lints]
 workspace = true

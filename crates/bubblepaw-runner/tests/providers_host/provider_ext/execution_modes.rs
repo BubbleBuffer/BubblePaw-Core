@@ -1,61 +1,49 @@
 use super::*;
 
 #[tokio::test]
-async fn extension_wire_tools_match_harness_introspection_in_every_execution_mode() {
-    for execution_mode in [ExecutionMode::Js, ExecutionMode::Native] {
+async fn extension_wire_tools_and_deferred_js_match_execution_mode() {
+    for mode in [ExecutionMode::Js, ExecutionMode::Native] {
         let root = tempfile::tempdir().unwrap();
         let store = Store::in_memory().unwrap();
-        let session = store.create_session("extension tool surface").unwrap().id;
-        let repl = Arc::new(
-            CodeMode::new(
-                root.path().to_owned(),
-                Arc::new(ArtifactStore::new(root.path(), root.path().join("artifacts")).unwrap()),
-            )
-            .unwrap(),
-        );
+        let sid = store.create_session("surface").unwrap().id;
+        let art = Arc::new(ArtifactStore::new(root.path(), root.path().join("art")).unwrap());
+        let repl = Arc::new(CodeMode::new(root.path().to_owned(), art).unwrap());
         let mut tools = ToolRegistry::new();
         tools.register_host(Arc::new(Named("echo"))).unwrap();
         repl.register(&mut tools, &store).unwrap();
-        let provider = Arc::new(fake());
-        provider.start().await.unwrap();
-        let harness = Harness::new(
-            store.clone(),
-            provider,
-            tools,
-            HarnessConfig {
-                model: "code-model".into(),
-                execution_mode,
-                ..Default::default()
-            },
-        );
-        let expected = harness
-            .effective_tool_definitions(&session, &RunOptions::default())
+        let prov = Arc::new(fake());
+        prov.start().await.unwrap();
+        let cfg = HarnessConfig {
+            model: "code-model".into(),
+            execution_mode: mode,
+            ..Default::default()
+        };
+        let h = Harness::new(store.clone(), prov, tools, cfg);
+        let exp: Vec<_> = h
+            .effective_tool_definitions(&sid, &RunOptions::default())
             .unwrap()
             .into_iter()
-            .map(|tool| tool.name)
-            .collect::<Vec<_>>();
+            .map(|t| t.name)
+            .collect();
         assert_eq!(
-            expected.iter().any(|name| name == "echo"),
-            execution_mode == ExecutionMode::Native
+            exp.iter().any(|n| n == "echo"),
+            mode == ExecutionMode::Native
         );
-        assert_eq!(
-            expected.iter().any(|name| name == "js"),
-            execution_mode == ExecutionMode::Js
-        );
-        let run = harness
-            .prompt(&session, "text ready", RunOptions::default())
+        assert_eq!(exp.iter().any(|n| n == "js"), mode == ExecutionMode::Js);
+        let run = h
+            .prompt(&sid, "text ready", RunOptions::default())
             .await
             .unwrap();
-        assert_eq!(run.status, "completed", "{:?}", run.error);
-        let messages = store.messages(&session).unwrap();
-        let state = messages
+        assert_eq!(run.status, "completed");
+        let msgs = store.messages(&sid).unwrap();
+        let st = msgs
             .iter()
-            .find(|message| message.role == Role::Assistant)
+            .find(|m| m.role == Role::Assistant)
             .unwrap()
             .provider_state
             .as_ref()
             .unwrap();
-        assert_eq!(state["tools"], json!(expected));
+        assert_eq!(st["tools"], json!(exp));
         repl.shutdown().await;
     }
 }
