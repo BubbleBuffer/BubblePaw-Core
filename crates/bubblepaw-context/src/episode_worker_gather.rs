@@ -2,15 +2,16 @@
 use super::*;
 
 impl EpisodeWorker {
-    pub(super) async fn drain_inner(
-        &self,
-        session: &str,
-        end_limit: Option<usize>,
-        manual: Option<Option<&str>>,
-        one_episode: bool,
-        expected_coverage: Option<Option<String>>,
-        automatic_wake: bool,
-    ) -> Result<()> {
+    pub(super) async fn drain_inner(&self, session: &str, options: DrainOptions<'_>) -> Result<()> {
+        let DrainOptions {
+            end_limit,
+            manual,
+            one_episode,
+            expected_coverage,
+            automatic_wake,
+            config: override_config,
+        } = options;
+        let config = override_config.as_ref().unwrap_or(&self.config);
         let gate = self
             .gates
             .lock()
@@ -52,7 +53,7 @@ impl EpisodeWorker {
                 coverage_end,
                 end_limit,
                 manual.is_some(),
-                &self.config,
+                config,
             )?
             else {
                 return Ok(());
@@ -80,7 +81,7 @@ impl EpisodeWorker {
                 .find(|c| c.status == SubjectChapterStatus::Open)
                 .cloned();
             let ordinal = episodes.len() + 1;
-            let cap = self.config.summary_target_tokens;
+            let cap = config.summary_target_tokens;
             let input = SummaryInput {
                 session_id: session.into(),
                 focus: manual.flatten().map(str::to_owned),
@@ -98,7 +99,7 @@ impl EpisodeWorker {
                     &snapshot,
                     planned.message_range.start,
                     planned.message_range.end,
-                    self.config.tool_evidence_tokens,
+                    config.tool_evidence_tokens,
                 )?,
                 cap,
             };
@@ -174,7 +175,7 @@ impl EpisodeWorker {
                 (false, true) => ContextTrigger::Manual,
                 (false, false) => ContextTrigger::SourceSize,
             };
-            let events = events::gather_events(&batch, trigger, &self.config);
+            let events = events::gather_events(&batch, trigger, config);
             if !self.session_exists(session)? {
                 return Ok(());
             }

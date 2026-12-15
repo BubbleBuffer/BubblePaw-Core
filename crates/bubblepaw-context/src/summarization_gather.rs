@@ -40,7 +40,8 @@ impl SummarizingContext {
             cancellation,
             saved_frontier,
         } = input;
-        let target = config.lcm.apply_target(config.threshold());
+        let threshold = config.threshold();
+        let target = config.lcm.apply_target(threshold);
         let admitted = |view: &ContextView, request: &ModelRequest| -> Result<bool> {
             Ok(view
                 .frontier
@@ -70,10 +71,15 @@ impl SummarizingContext {
             // Await only the next range needed. Ordinary cadence goes first; a
             // short complete final range is an explicit pressure gather, never
             // a hidden source truncation.
+            let episode_config = config.lcm.episodes.for_compaction(
+                self.estimated_tokens(&request),
+                target,
+                config.lcm.raw_tail_tokens,
+            );
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => anyhow::bail!("Context summarization cancelled"),
-                result = tokio::time::timeout_at(deadline, worker.gather_pressure_step(session, end, force, previous_coverage.clone())) => {
+                result = tokio::time::timeout_at(deadline, worker.gather_pressure_step_with_config(session, end, force, previous_coverage.clone(), Some(episode_config))) => {
                     result
                         .context("Context summarization failed: gathering timed out; view was not changed")?
                         .context("Context summarization failed: gathering failed; view was not changed")?;

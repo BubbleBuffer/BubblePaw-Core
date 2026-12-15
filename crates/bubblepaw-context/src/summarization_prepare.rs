@@ -291,10 +291,16 @@ impl SummarizingContext {
             let worker = worker
                 .as_ref()
                 .context("Manual compaction requires a summary worker")?;
+            let threshold = config.threshold();
+            let episode_config = config.lcm.episodes.for_compaction(
+                threshold,
+                config.lcm.apply_target(threshold),
+                config.lcm.raw_tail_tokens,
+            );
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => anyhow::bail!("Context summarization cancelled"),
-                result = tokio::time::timeout(config.timeout, worker.compact_until(session, tail_start, focus)) => {
+                result = tokio::time::timeout(config.timeout, worker.compact_until_with_config(session, tail_start, focus, Some(episode_config))) => {
                     result.context("Manual compaction timed out")??;
                 }
             }

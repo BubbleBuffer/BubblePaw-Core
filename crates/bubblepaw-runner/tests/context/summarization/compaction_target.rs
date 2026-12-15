@@ -91,3 +91,68 @@ async fn explicit_apply_target_tokens_replaces_the_half_threshold_default() -> R
     assert_eq!(applied(&f)?, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn automatic_compaction_scales_episode_size_with_window_to_cut_summary_calls() -> Result<()> {
+    let f = Fixture::new()?;
+    let history = f.turns(9, 23_000);
+    f.seed(&history)?;
+    let models = Arc::new(Models::default());
+    let policy = Arc::new(SummarizingContext::new(
+        f.store.clone(),
+        Script::normal(),
+        SummaryConfig {
+            threshold_cap: CAP,
+            lcm: LcmConfig {
+                output_reserve_tokens: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+    )?);
+    let worker = new_episode_worker(f.store.clone(), models.clone(), policy.clone());
+    policy.set_episode_worker(&worker);
+    let prepared = f.prepare(&policy).await?;
+    let episodes = f.store.context_episodes(&f.session)?;
+    assert_eq!(episodes.len(), 1);
+    assert!(episodes[0].source_tokens >= 90_000);
+    assert_eq!(models.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(applied(&f)?, 1);
+    assert!(policy.estimated_tokens(&prepared.request) <= CAP / 2);
+    assert_eq!(f.store.messages(&f.session)?, history);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_source_bounds_override_window_scaling_and_default_cap_is_3000() -> Result<()> {
+    let f = Fixture::new()?;
+    let history = f.turns(9, 23_000);
+    f.seed(&history)?;
+    let models = Arc::new(Models::default());
+    let mut lcm = LcmConfig {
+        output_reserve_tokens: 0,
+        ..Default::default()
+    };
+    assert_eq!(lcm.episodes.summary_target_tokens, 3_000);
+    lcm.episodes.source_target_tokens = 24_000;
+    lcm.episodes.source_max_tokens = 32_000;
+    let policy = Arc::new(SummarizingContext::new(
+        f.store.clone(),
+        Script::normal(),
+        SummaryConfig {
+            threshold_cap: CAP,
+            lcm,
+            ..Default::default()
+        },
+        None,
+    )?);
+    let worker = new_episode_worker(f.store.clone(), models.clone(), policy.clone());
+    policy.set_episode_worker(&worker);
+    f.prepare(&policy).await?;
+    let episodes = f.store.context_episodes(&f.session)?;
+    assert!(episodes.len() >= 3);
+    assert_eq!(episodes[0].cap, 3_000);
+    assert!(episodes.iter().all(|ep| ep.source_tokens <= 32_000));
+    Ok(())
+}

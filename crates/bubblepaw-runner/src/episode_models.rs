@@ -48,6 +48,8 @@ pub struct HttpEpisodeModels {
     live: Option<Arc<LiveProviderConfig>>,
     trace: Option<JsonlTrace>,
     context_route: crate::context_routes::ContextRoute,
+    history_tools: bool,
+    history_tools_resolver: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
 }
 struct ChatResult {
     text: String,
@@ -83,6 +85,8 @@ impl HttpEpisodeModels {
             live: None,
             context_route,
             trace,
+            history_tools: false,
+            history_tools_resolver: None,
         })
     }
     /// Resolve role models and their transport together for each new request.
@@ -100,6 +104,23 @@ impl HttpEpisodeModels {
         config.validate()?;
         self.episode_config = config;
         Ok(self)
+    }
+    pub fn with_history_tools(mut self, enabled: bool) -> Self {
+        self.history_tools = enabled;
+        self.history_tools_resolver = None;
+        self
+    }
+    pub fn with_history_tools_resolver(
+        mut self,
+        resolver: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Self {
+        self.history_tools_resolver = Some(resolver);
+        self
+    }
+    pub(crate) fn history_tools_for(&self, session_id: &str) -> bool {
+        self.history_tools_resolver
+            .as_ref()
+            .map_or(self.history_tools, |resolver| resolver(session_id))
     }
     fn current_models(&self) -> (ModelRoles, Arc<ProviderRegistry>) {
         match &self.live {
@@ -318,7 +339,8 @@ impl EpisodeModels for HttpEpisodeModels {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
                 "policy":"explicit", "session_id":input.session_id}));
         }
-        let system = fork_requests::summary_instructions(&input);
+        let system =
+            fork_requests::summary_instructions(&input, self.history_tools_for(&input.session_id));
         let turn = input
             .turn_request
             .as_ref()

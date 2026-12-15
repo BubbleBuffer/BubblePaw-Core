@@ -2,7 +2,7 @@
 use crate::episode_fixture;
 #[allow(unused_imports)]
 use crate::hook;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, EventKind, Harness, HarnessConfig, HarnessEvent, ModelRequest,
@@ -38,21 +38,15 @@ impl Provider for MainModel {
         })
     }
 }
+
+#[derive(Default)]
 struct Models {
     summaries: AtomicUsize,
-    fail: bool,
-    calls: Mutex<Vec<String>>,
-    summarized: tokio::sync::Notify,
 }
 #[async_trait]
 impl EpisodeModels for Models {
-    async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
-        self.calls.lock().unwrap().push(input.session_id);
+    async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
         self.summaries.fetch_add(1, Ordering::SeqCst);
-        self.summarized.notify_one();
-        if self.fail {
-            bail!("scripted exhausted model failure");
-        }
         Ok(SummaryResult {
             title: "Episode".into(),
             summary: "# Episode\nRetained facts.".into(),
@@ -94,57 +88,39 @@ fn mk_harness(
     Harness::new(store.clone(), provider, ToolRegistry::new(), cfg)
 }
 
-async fn exercise(fail: bool) -> Result<()> {
+#[tokio::test]
+async fn turns_below_threshold_do_not_eagerly_summarize_in_background() -> Result<()> {
     let store = Store::in_memory()?;
-    let sid = store.create_session("event hook")?.id;
+    let sid = store.create_session("no eager episodes")?.id;
     let provider: Arc<dyn Provider> = Arc::new(MainModel);
     let summary = mk_summary(&store, provider.clone())?;
-    let models = Arc::new(Models {
-        summaries: AtomicUsize::new(0),
-        fail,
-        calls: Mutex::new(Vec::new()),
-        summarized: tokio::sync::Notify::new(),
-    });
+    let models = Arc::new(Models::default());
     let harness = mk_harness(&store, provider, summary.clone());
-    for (n, text) in [(1usize, "first"), (2, "second")] {
-        let worker = new_episode_worker(store.clone(), models.clone(), summary.clone());
-        let bg = EpisodeBackground::start(
-            harness.subscribe(),
-            store.clone(),
-            summary.clone(),
-            worker,
-            hook::fixed_template(tpl()),
-        );
+    let worker = new_episode_worker(store.clone(), models.clone(), summary.clone());
+    let bg = EpisodeBackground::start(
+        harness.subscribe(),
+        store.clone(),
+        summary.clone(),
+        worker,
+        hook::fixed_template(tpl()),
+    );
+    for text in ["first", "second"] {
         harness.prompt(&sid, text, RunOptions::default()).await?;
-        if n == 2 {
-            let mut req = tpl();
-            req.messages = store.messages(&sid)?;
-            let before = hook::prepare_fresh(&*summary, Arc::new(MainModel), &sid, req.clone())
-                .await?
-                .request;
-            bg.shutdown(Duration::from_secs(10)).await;
-            let after = hook::prepare_fresh(&*summary, Arc::new(MainModel), &sid, req)
-                .await?
-                .request;
-            assert_eq!(serde_json::to_vec(&before)?, serde_json::to_vec(&after)?);
-            assert_eq!(store.messages(&sid)?.len(), 4);
-        } else {
-            bg.shutdown(Duration::from_secs(10)).await;
-        }
-        assert!(models.summaries.load(Ordering::SeqCst) >= 1);
-        assert_eq!(store.context_episodes(&sid)?.len(), n * usize::from(!fail));
-        assert!(store.context_chapters(&sid)?.is_empty());
     }
+    let mut req = tpl();
+    req.messages = store.messages(&sid)?;
+    let before = hook::prepare_fresh(&*summary, Arc::new(MainModel), &sid, req.clone())
+        .await?
+        .request;
+    bg.shutdown(Duration::from_secs(10)).await;
+    let after = hook::prepare_fresh(&*summary, Arc::new(MainModel), &sid, req)
+        .await?
+        .request;
+    assert_eq!(serde_json::to_vec(&before)?, serde_json::to_vec(&after)?);
+    assert_eq!(models.summaries.load(Ordering::SeqCst), 0);
+    assert!(store.context_episodes(&sid)?.is_empty());
+    assert!(store.context_chapters(&sid)?.is_empty());
     Ok(())
-}
-
-#[tokio::test]
-async fn committed_events_wake_worker_without_changing_provider_view() -> Result<()> {
-    exercise(false).await
-}
-#[tokio::test]
-async fn background_model_failure_does_not_fail_main_run() -> Result<()> {
-    exercise(true).await
 }
 
 struct SlowModels {
@@ -190,10 +166,11 @@ async fn finish_one_shot(
         harness.subscribe(),
         store.clone(),
         summary,
-        worker,
+        worker.clone(),
         hook::fixed_template(tpl()),
     );
     harness.prompt(&sid, "first", RunOptions::default()).await?;
+    worker.trigger(&sid, 0, 0);
     bg.shutdown(drain).await;
     Ok((store, sid, models))
 }
@@ -231,7 +208,9 @@ async fn timed_out_drain_traces_the_aborted_call_before_aborting() -> Result<()>
     Ok(())
 }
 
-async fn all_sessions_are_scheduled(lagged: bool, immediate_shutdown: bool) -> Result<()> {
+#[tokio::test]
+async fn session_settled_events_do_not_eagerly_summarize_visible_or_hidden_sessions() -> Result<()>
+{
     let store = Store::in_memory()?;
     let visible = store.create_session("ordinary chat")?;
     let hidden = store.create_session_with_visibility(
@@ -258,14 +237,9 @@ async fn all_sessions_are_scheduled(lagged: bool, immediate_shutdown: bool) -> R
         }
     }
     let summary = mk_summary(&store, provider)?;
-    let models = Arc::new(Models {
-        summaries: AtomicUsize::new(0),
-        fail: false,
-        calls: Mutex::new(Vec::new()),
-        summarized: tokio::sync::Notify::new(),
-    });
+    let models = Arc::new(Models::default());
     let worker = new_episode_worker(store.clone(), models.clone(), summary.clone());
-    let (events, receiver) = tokio::sync::broadcast::channel(if lagged { 1 } else { 16 });
+    let (events, receiver) = tokio::sync::broadcast::channel(16);
     let wake = |s: &str, sequence| HarnessEvent {
         sequence,
         durable: true,
@@ -282,38 +256,23 @@ async fn all_sessions_are_scheduled(lagged: bool, immediate_shutdown: bool) -> R
         receiver,
         store.clone(),
         summary,
-        worker,
+        worker.clone(),
         hook::fixed_template(tpl()),
     );
-    if !immediate_shutdown {
-        tokio::time::timeout(Duration::from_secs(10), models.summarized.notified()).await?;
-    }
+    tokio::task::yield_now().await;
     bg.shutdown(Duration::from_secs(10)).await;
     for s in [&visible.id, &native.id, &hidden.id] {
+        assert!(store.context_episodes(s)?.is_empty());
+    }
+    assert_eq!(models.summaries.load(Ordering::SeqCst), 0);
+
+    // Explicit precompute still summarizes each session on demand.
+    for s in [&visible.id, &native.id, &hidden.id] {
+        worker.precompute(s).await?;
         assert_eq!(store.context_episodes(s)?.len(), 2);
     }
-    assert_eq!(
-        (
-            store.context_subject_chapters(&hidden.id)?.len(),
-            models.summaries.load(Ordering::SeqCst)
-        ),
-        (1, 6)
-    );
-    assert!(models.calls.lock().unwrap().iter().any(|s| s == &hidden.id));
+    assert_eq!(models.summaries.load(Ordering::SeqCst), 6);
     Ok(())
-}
-
-#[tokio::test]
-async fn shared_host_schedules_hidden_worker_wake_events() -> Result<()> {
-    all_sessions_are_scheduled(false, false).await
-}
-#[tokio::test]
-async fn lagged_events_rescan_visible_and_hidden_sessions() -> Result<()> {
-    all_sessions_are_scheduled(true, false).await
-}
-#[tokio::test]
-async fn shutdown_drain_recovers_lagged_hidden_worker_events() -> Result<()> {
-    all_sessions_are_scheduled(true, true).await
 }
 
 #[path = "episode_background/runner_policy.rs"]

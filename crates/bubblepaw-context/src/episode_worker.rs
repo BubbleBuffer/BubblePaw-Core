@@ -273,7 +273,15 @@ impl EpisodeWorker {
 
     async fn run(&self, session: String) {
         loop {
-            let _ = self.drain(&session, None, None, false, None, true).await;
+            let _ = self
+                .drain(
+                    &session,
+                    DrainOptions {
+                        automatic_wake: true,
+                        ..Default::default()
+                    },
+                )
+                .await;
             let mut sessions = self.sessions.lock().unwrap();
             let Some(state) = sessions.get_mut(&session) else {
                 return;
@@ -292,13 +300,19 @@ impl EpisodeWorker {
     /// Synchronous compaction catch-up shares the background worker's session gate.
     /// Only complete planned episodes ending before the unchanged newest tail are made.
     pub async fn catch_up_until(&self, session: &str, newest_tail_start: usize) -> Result<()> {
-        self.drain(session, Some(newest_tail_start), None, false, None, false)
-            .await
+        self.drain(
+            session,
+            DrainOptions {
+                end_limit: Some(newest_tail_start),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// Deterministic background-equivalent work for hosts that need to observe failures.
     pub async fn precompute(&self, session: &str) -> Result<()> {
-        self.drain(session, None, None, false, None, false).await
+        self.drain(session, DrainOptions::default()).await
     }
 
     /// Explicit compaction bypasses activation and episode-size thresholds. Focus
@@ -309,8 +323,28 @@ impl EpisodeWorker {
         end: usize,
         focus: Option<&str>,
     ) -> Result<()> {
-        self.drain(session, Some(end), Some(focus), false, None, false)
+        self.compact_until_with_config(session, end, focus, None)
             .await
+    }
+
+    /// Explicit compaction using window-scaled episode bounds when `config` is supplied.
+    pub async fn compact_until_with_config(
+        &self,
+        session: &str,
+        end: usize,
+        focus: Option<&str>,
+        config: Option<EpisodeConfig>,
+    ) -> Result<()> {
+        self.drain(
+            session,
+            DrainOptions {
+                end_limit: Some(end),
+                manual: Some(focus),
+                config,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// Pressure admission rechecks after each completed episode, so a later
@@ -323,37 +357,36 @@ impl EpisodeWorker {
         force: bool,
         expected_coverage: Option<String>,
     ) -> Result<()> {
+        self.gather_pressure_step_with_config(session, end, force, expected_coverage, None)
+            .await
+    }
+
+    /// Pressure admission step using window-scaled episode bounds when `config` is supplied.
+    pub async fn gather_pressure_step_with_config(
+        &self,
+        session: &str,
+        end: usize,
+        force: bool,
+        expected_coverage: Option<String>,
+        config: Option<EpisodeConfig>,
+    ) -> Result<()> {
         self.models.record_pressure_gather(session, force);
         self.drain(
             session,
-            Some(end),
-            force.then_some(None),
-            true,
-            Some(expected_coverage),
-            false,
+            DrainOptions {
+                end_limit: Some(end),
+                manual: force.then_some(None),
+                one_episode: true,
+                expected_coverage: Some(expected_coverage),
+                config,
+                ..Default::default()
+            },
         )
         .await
     }
 
-    async fn drain(
-        &self,
-        session: &str,
-        end_limit: Option<usize>,
-        manual: Option<Option<&str>>,
-        one_episode: bool,
-        expected_coverage: Option<Option<String>>,
-        automatic_wake: bool,
-    ) -> Result<()> {
-        let result = self
-            .drain_inner(
-                session,
-                end_limit,
-                manual,
-                one_episode,
-                expected_coverage,
-                automatic_wake,
-            )
-            .await;
+    async fn drain(&self, session: &str, options: DrainOptions<'_>) -> Result<()> {
+        let result = self.drain_inner(session, options).await;
         self.store.flush_request_usage(session)?;
         self.settle_calls(session);
         if let Err(error) = &result {
@@ -361,6 +394,16 @@ impl EpisodeWorker {
         }
         result
     }
+}
+
+#[derive(Default)]
+pub(super) struct DrainOptions<'a> {
+    pub end_limit: Option<usize>,
+    pub manual: Option<Option<&'a str>>,
+    pub one_episode: bool,
+    pub expected_coverage: Option<Option<String>>,
+    pub automatic_wake: bool,
+    pub config: Option<EpisodeConfig>,
 }
 
 pub(super) fn new_id() -> String {

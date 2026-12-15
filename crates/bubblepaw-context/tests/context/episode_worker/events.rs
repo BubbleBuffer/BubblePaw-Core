@@ -69,7 +69,7 @@ async fn ordinary_gathers_commit_source_size_facts_with_no_added_transactions() 
             format!(
                 "episode reached {} source tokens, target {}",
                 episode.source_tokens,
-                EpisodeConfig::default().source_target_tokens
+                bubblepaw_context::episodes::EPISODE_TARGET_TOKENS
             )
         );
     }

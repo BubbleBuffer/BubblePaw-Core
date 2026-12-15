@@ -166,7 +166,7 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
     let mut opts = options(root.path());
     opts.cli = [
         "context.window_tokens=64000",
-        "context.lcm.summary_target_tokens=3000",
+        "context.lcm.summary_target_tokens=4500",
         "web.cache_ttl_secs=5",
         "web.cooldown_secs=7",
         "providers.extra={kind='scripted'}",

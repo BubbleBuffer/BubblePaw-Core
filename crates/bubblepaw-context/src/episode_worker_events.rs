@@ -7,19 +7,20 @@ pub(super) fn gather_events(
     config: &EpisodeConfig,
 ) -> Vec<ContextEvent> {
     let episode = &batch.episode;
+    let (source_target_tokens, source_max_tokens) = config.resolved_source_bounds();
     let trigger_text = match trigger {
         ContextTrigger::Manual => "user asked to compact".into(),
         ContextTrigger::Pressure => format!(
             "pressure gather: {} source tokens, target {}, maximum {}",
-            episode.source_tokens, config.source_target_tokens, config.source_max_tokens
+            episode.source_tokens, source_target_tokens, source_max_tokens
         ),
         ContextTrigger::Emergency => format!(
             "emergency gather: {} source tokens, target {}, maximum {}",
-            episode.source_tokens, config.source_target_tokens, config.source_max_tokens
+            episode.source_tokens, source_target_tokens, source_max_tokens
         ),
         ContextTrigger::SourceSize | ContextTrigger::SubjectChange => format!(
             "episode reached {} source tokens, target {}",
-            episode.source_tokens, config.source_target_tokens
+            episode.source_tokens, source_target_tokens
         ),
     };
     vec![ContextEvent {

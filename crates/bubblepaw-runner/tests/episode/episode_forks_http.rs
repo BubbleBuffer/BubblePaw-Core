@@ -153,7 +153,7 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         let msgs = body["messages"].as_array().unwrap();
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
         assert!(
-            control.contains("at most 400 tokens")
+            control.contains("at most 533 tokens")
                 && control.contains("PREVIOUS_SUMMARY_CONTEXT_ONLY")
         );
         assert!(control.contains(
@@ -319,5 +319,45 @@ async fn unsupported_fork_requires_explicit_episode_policy() -> Result<()> {
             && rows[0].1.get("tools").is_none()
             && rows[0].1.to_string().contains("BOUNDED_INPUT_SENTINEL")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_control_gates_history_lookup_on_session_tools() -> Result<()> {
+    for (enabled, expected, unexpected) in [
+        (
+            false,
+            "history retrieval tools are not available",
+            "history_read and history_search are available",
+        ),
+        (
+            true,
+            "history_read and history_search are available",
+            "history retrieval tools are not available",
+        ),
+    ] {
+        let f = fixture(vec![reply("# Fork\nStanding facts kept.\nOpen: none")]).await?;
+        let mut original = request();
+        let mut roles = ModelRoles::for_models("opencode/flash".into());
+        roles.summary.max_output_tokens = Some(1000);
+        let adapter = HttpEpisodeModels::from_registry(
+            EpisodeModelConfig {
+                roles,
+                retry_base_delay: Duration::ZERO,
+            },
+            f.registry.clone(),
+            None,
+        )?
+        .with_history_tools(enabled);
+        original.max_output_tokens = Some(1000);
+        adapter
+            .summarize_fork(input(), fork(f.registry.clone(), original))
+            .await?;
+        let rows = f.wire.requests.lock().unwrap();
+        let msgs = rows[0].1["messages"].as_array().unwrap();
+        let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
+        assert!(control.contains(expected), "missing {expected}");
+        assert!(!control.contains(unexpected), "unexpected {unexpected}");
+    }
     Ok(())
 }

@@ -161,7 +161,7 @@ async fn summary_sends_reasoning_context_and_record_trace() {
     assert!(
         reqs[0]
             .system_prompt
-            .contains("about 2000 tokens (model tokens, not words), at most 2000 tokens")
+            .contains("about 2000 tokens (model tokens, not words), at most 2666 tokens")
     );
 }
 
@@ -321,6 +321,36 @@ async fn summary_role_resolves_and_skips_unavailable_keys() {
         (reqs.len(), reqs[0].reasoning_effort),
         (1, Some(ReasoningEffort::High))
     );
+}
+
+#[tokio::test]
+async fn summary_request_omits_history_lookup_promise_unless_enabled() -> Result<()> {
+    let default_server = serve(vec![chat("# Episode\nStanding facts kept.\nOpen: none")]);
+    models(&default_server).summarize(summary()).await?;
+    let default_system = default_server.requests.lock().unwrap()[0]
+        .system_prompt
+        .clone();
+    assert!(default_system.contains("history retrieval tools are not available"));
+    assert!(!default_system.contains("can retrieve the originals"));
+
+    let with_tools_server = serve(vec![chat("# Episode\nStanding facts kept.\nOpen: none")]);
+    let mut reg = ProviderRegistry::new("main", Arc::new(NoProvider));
+    reg.insert("summary", with_tools_server.clone())?;
+    let with_tools = HttpEpisodeModels::from_registry(
+        EpisodeModelConfig {
+            roles: ModelRoles::for_models("summary/summary-model".into()),
+            ..Default::default()
+        },
+        Arc::new(reg),
+        None,
+    )?
+    .with_history_tools(true);
+    with_tools.summarize(summary()).await?;
+    let tools_system = with_tools_server.requests.lock().unwrap()[0]
+        .system_prompt
+        .clone();
+    assert!(tools_system.contains("history_read and history_search are available"));
+    Ok(())
 }
 
 #[path = "episode_models/manual_focus.rs"]

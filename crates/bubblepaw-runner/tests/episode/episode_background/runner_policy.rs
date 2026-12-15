@@ -103,10 +103,12 @@ async fn runner_explicit_episode_policy_gathers_responses_source_and_applies_at_
             store.context_chapters(&session)?.is_empty()
                 && store.context_decisions(&session)?.is_empty()
         );
-        assert!(
-            !store.context_episodes(&session)?.is_empty()
-                && !store.context_subject_chapters(&session)?.is_empty()
-        );
+        if index < 2 {
+            assert!(
+                store.context_episodes(&session)?.is_empty()
+                    && compactions.load(Ordering::SeqCst) == 0
+            );
+        }
         if index == 1 {
             let est = mk_summary(&store, Arc::new(MainModel))?;
             let mut req = tpl();
@@ -116,9 +118,15 @@ async fn runner_explicit_episode_policy_gathers_responses_source_and_applies_at_
                     && store.context_chapters(&session)?.is_empty()
             );
         } else if index == 3 {
-            assert!(store.context_view(&session)?.is_some());
+            assert!(
+                store.context_view(&session)?.is_some()
+                    && !store.context_episodes(&session)?.is_empty()
+                    && !store.context_subject_chapters(&session)?.is_empty()
+            );
         }
     }
-    assert!(ordinary.load(Ordering::SeqCst) == 4 && compactions.load(Ordering::SeqCst) >= 3);
+    let summary_calls = compactions.load(Ordering::SeqCst);
+    assert_eq!(ordinary.load(Ordering::SeqCst), 4);
+    assert!((1..=2).contains(&summary_calls), "calls={summary_calls}");
     Ok(())
 }

@@ -176,6 +176,11 @@ pub fn apply(full: &ToolRegistry, settings: &ToolsetSettings) -> ToolRegistry {
     view
 }
 
+/// Whether `registry` exposes both `history_read` and `history_search`.
+pub fn has_history_tools(registry: &ToolRegistry) -> bool {
+    registry.get_host("history_read").is_some() && registry.get_host("history_search").is_some()
+}
+
 /// One tool as `tools.list` reports it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolInfo {
@@ -261,5 +266,34 @@ mod tests {
         }
         assert!(validate(&sets(&[]), "missing").is_err());
         assert!(validate(&sets(&[]), "read-only").is_ok());
+    }
+
+    #[test]
+    fn has_history_tools_tracks_host_registration_and_toolset_filtering() {
+        let store = bubblepaw_core::Store::in_memory().unwrap();
+        let empty = ToolRegistry::new();
+        assert!(!has_history_tools(&empty));
+
+        let mut full = ToolRegistry::new();
+        crate::tools::register_history_tools(&mut full, store).unwrap();
+        assert!(has_history_tools(&full));
+
+        let read_only = apply(
+            &full,
+            &ToolsetSettings {
+                main: READ_ONLY.into(),
+                sets: BTreeMap::new(),
+            },
+        );
+        assert!(has_history_tools(&read_only));
+
+        let filtered = apply(
+            &full,
+            &ToolsetSettings {
+                main: "files-only".into(),
+                sets: sets(&[("files-only", &["category:files"])]),
+            },
+        );
+        assert!(!has_history_tools(&filtered));
     }
 }

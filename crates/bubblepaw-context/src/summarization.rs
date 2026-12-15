@@ -70,7 +70,7 @@ impl LcmConfig {
     }
     /// Automatic apply summarizes complete episodes until the request is at or
     /// below this: `apply_target_tokens` when set, else half the threshold.
-    fn apply_target(&self, threshold: usize) -> usize {
+    pub(crate) fn apply_target(&self, threshold: usize) -> usize {
         self.apply_target_tokens
             .unwrap_or(threshold / 2)
             .min(threshold)
