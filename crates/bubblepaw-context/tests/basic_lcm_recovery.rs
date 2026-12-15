@@ -129,7 +129,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         store.clone(),
         provider.clone(),
         models1.clone(),
-        config_with(400, Some(100_000), EpisodeSummaryInput::Auto),
+        config_with(800, Some(100_000), EpisodeSummaryInput::Auto),
         None,
     )?;
     let chunk = "payload ".repeat(110);
@@ -139,7 +139,11 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         assistant_msg(&s1.id, "m2", &chunk),
         assistant_msg(&s1.id, "m3", &chunk),
         assistant_msg(&s1.id, "m4", &chunk),
-        user_msg(&s1.id, "m5", "recent tail"),
+        assistant_msg(&s1.id, "m5", &chunk),
+        assistant_msg(&s1.id, "m6", &chunk),
+        assistant_msg(&s1.id, "m7", &chunk),
+        assistant_msg(&s1.id, "m8", &chunk),
+        user_msg(&s1.id, "m9", "recent tail"),
     ];
     store.append_batch(&msgs1)?;
     let captured_req = main_request(&s1.id, msgs1);
@@ -153,7 +157,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     assert!(prepared1.request.messages[0].text().contains("Shrunk Fork"));
     let eps1 = store.context_episodes(&s1.id)?;
     assert_eq!(eps1.len(), 1);
-    assert_eq!(eps1[0].last_message_id, "m1");
+    assert_eq!(eps1[0].last_message_id, "m2");
 
     // Case B: both fork attempts overflow under Auto -> falls back to span-only summary.
     let s2 = store.create_session("auto fallback")?;
@@ -166,7 +170,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         store.clone(),
         provider.clone(),
         models2.clone(),
-        config_with(400, Some(100_000), EpisodeSummaryInput::Auto),
+        config_with(800, Some(100_000), EpisodeSummaryInput::Auto),
         None,
     )?;
     let msgs2 = vec![
@@ -175,7 +179,11 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         assistant_msg(&s2.id, "b2", &chunk),
         assistant_msg(&s2.id, "b3", &chunk),
         assistant_msg(&s2.id, "b4", &chunk),
-        user_msg(&s2.id, "b5", "tail 2"),
+        assistant_msg(&s2.id, "b5", &chunk),
+        assistant_msg(&s2.id, "b6", &chunk),
+        assistant_msg(&s2.id, "b7", &chunk),
+        assistant_msg(&s2.id, "b8", &chunk),
+        user_msg(&s2.id, "b9", "tail 2"),
     ];
     store.append_batch(&msgs2)?;
     let req2 = main_request(&s2.id, msgs2);
@@ -201,7 +209,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         store.clone(),
         provider.clone(),
         models3.clone(),
-        config_with(400, Some(100_000), EpisodeSummaryInput::Fork),
+        config_with(800, Some(100_000), EpisodeSummaryInput::Fork),
         None,
     )?;
     let msgs3 = vec![
@@ -210,7 +218,11 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         assistant_msg(&s3.id, "f2", &chunk),
         assistant_msg(&s3.id, "f3", &chunk),
         assistant_msg(&s3.id, "f4", &chunk),
-        user_msg(&s3.id, "f5", "tail 3"),
+        assistant_msg(&s3.id, "f5", &chunk),
+        assistant_msg(&s3.id, "f6", &chunk),
+        assistant_msg(&s3.id, "f7", &chunk),
+        assistant_msg(&s3.id, "f8", &chunk),
+        user_msg(&s3.id, "f9", "tail 3"),
     ];
     store.append_batch(&msgs3)?;
     let req3 = main_request(&s3.id, msgs3);

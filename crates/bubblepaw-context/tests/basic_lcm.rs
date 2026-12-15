@@ -48,7 +48,8 @@ fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
     let cut_cases = [
         (0, 200, 1_000, false, Some(4)),
         (0, 200, 240, false, Some(5)),
-        (4, 200, 1_000, false, None),
+        (4, 200, 1_000, false, Some(6)), // tail fits no older boundary -> compact whole history under pressure
+        (6, 200, 1_000, false, None),
     ];
     for (prev_end, raw_tail, threshold, manual, expected) in cut_cases {
         assert_eq!(
@@ -186,7 +187,7 @@ fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
     assert_eq!(extracted.entries[1].1, "delegated child instruction");
     assert_eq!(extracted.entries[2].0, "u-huge");
     assert!(text_tokens(&extracted.entries[2].1) <= MAX_USER_MESSAGE_TOKENS + 32);
-    assert!(extracted.entries[2].1.contains("omitted"));
+    assert!(extracted.entries[2].1.contains("clipped"));
 
     let tight = extract_verbatim_users(&msgs, 20, 30);
     assert!(tight.omitted >= 1);

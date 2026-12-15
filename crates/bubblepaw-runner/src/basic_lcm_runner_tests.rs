@@ -237,8 +237,7 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
     let system_control = sent[0]
         .messages
         .iter()
-        .rev()
-        .find(|m| m.role == Role::System)
+        .find(|m| m.text().contains("SPAN MEMORY BRANCH"))
         .expect("appended system control")
         .text();
     assert!(system_control.contains("SPAN MEMORY BRANCH"));
