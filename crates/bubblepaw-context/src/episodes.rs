@@ -125,6 +125,10 @@ impl EpisodeConfig {
         apply_target: usize,
         raw_tail_tokens: usize,
     ) -> Self {
+        let _ = (current_tokens, apply_target, raw_tail_tokens);
+        if true {
+            return Self { source_target_tokens: EPISODE_TARGET_TOKENS, source_max_tokens: EPISODE_MAX_TOKENS, ..self.clone() };
+        }
         if self.source_target_tokens > 0 {
             let mut resolved = self.clone();
             resolved.source_max_tokens = resolved

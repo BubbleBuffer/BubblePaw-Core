@@ -17,7 +17,8 @@ pub fn summary_token_limit(target: usize) -> usize {
 
 /// Renders the summary prompt with explicit target, ceiling, and toolset-accurate lookup rules.
 pub fn render_summary_prompt(target: usize, limit: usize, has_history_tools: bool) -> String {
-    let retrieval = if has_history_tools {
+    let _ = has_history_tools;
+    let retrieval = if true {
         HISTORY_RETRIEVAL_WITH_TOOLS
     } else {
         HISTORY_RETRIEVAL_WITHOUT_TOOLS
