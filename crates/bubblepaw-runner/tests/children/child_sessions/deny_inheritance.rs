@@ -224,3 +224,76 @@ async fn real_child_honours_host_hardline_floor() -> Result<()> {
     assert!(blocked.text().contains("Blocked by hardline rule"));
     mgr.shutdown().await
 }
+
+#[test]
+fn profile_cannot_drop_the_host_hardline_floor() {
+    let off = ApprovalPolicy {
+        hardline: false,
+        ..allow()
+    };
+    let clamp = bubblepaw_runner::agents::clamp_approval;
+    assert!(clamp(&allow(), None).hardline);
+    assert!(clamp(&allow(), Some(&off)).hardline);
+    assert!(!clamp(&off, Some(&allow())).hardline);
+}
+
+#[tokio::test]
+async fn worker_spawn_keeps_host_hardline_floor_against_profile_override() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_data_dir(dir.path())?;
+    let exec_calls = Arc::new(AtomicUsize::new(0));
+    let mut ctools = ToolRegistry::new();
+    ctools.register(Arc::new(CounterTool {
+        name: "exec",
+        approval: Approval::Confirm,
+        calls: exec_calls.clone(),
+    }))?;
+    let cprov = Arc::new(SyncProvider(|req: ModelRequest| {
+        if req.messages.iter().any(|m| m.role == Role::Tool) {
+            return Ok(text_resp("done"));
+        }
+        Ok(ModelResponse {
+            tool_calls: vec![ToolCall {
+                id: "hardline-rm".into(),
+                name: "exec".into(),
+                arguments: json!({"command": "rm -rf /"}),
+            }],
+            ..Default::default()
+        })
+    }));
+    let child_h = Arc::new(Harness::new(
+        store.clone(),
+        cprov,
+        ctools,
+        HarnessConfig {
+            approval: allow(),
+            ..Default::default()
+        },
+    ));
+    // The profile tries to turn the floor off; the host keeps it on.
+    let off = ApprovalPolicy {
+        hardline: false,
+        ..allow()
+    };
+    let prof = ro_profile("floor-off", child_h, Some(12), Some(off));
+    let mgr = Arc::new(
+        AgentTools::from_profiles(store.clone(), vec![prof.clone()])?
+            .with_limits(Agents::default()),
+    );
+    let session = store.create_session("hardline worker")?;
+    let mut owner = owner_ctx(&session.id);
+    owner.extensions = allow().into_extensions();
+    let child = mgr.start_worker(&owner, prof, json!({"task": "hardline"}))?;
+    assert_eq!(
+        mgr.wait(&session.id, sid(&child), Some(5000)).await?["status"],
+        "completed"
+    );
+    assert_eq!(exec_calls.load(Ordering::SeqCst), 0);
+    let blocked = store
+        .messages(sid(&child))?
+        .into_iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("hardline-rm"))
+        .unwrap();
+    assert!(blocked.is_error && blocked.text().contains("Blocked by hardline rule"));
+    mgr.shutdown().await
+}

@@ -40,18 +40,24 @@ async fn forced_bash_runs_bash_and_refuses_hardline() {
     let store = Store::in_memory().unwrap();
     store.bind_workspace(victim.as_path()).unwrap();
     let session = store.create_session("hardline").unwrap().id;
-    let mut tools = ToolRegistry::new();
-    f.processes.register_without_store(&mut tools).unwrap();
-    let res = crate::test_support::dispatch_one(
-        &store,
-        tools,
-        &session,
-        "exec",
-        json!({"command": format!("rm -rf '{msys}'")}),
-        HarnessConfig::default(),
-    )
-    .await
-    .unwrap();
-    assert!(res.is_error && res.text_has("hardline") && victim.exists());
+    // The MSYS spelling and the quoted drive-letter spelling.
+    for command in [format!("rm -rf '{msys}'"), format!("rm -rf \"{plain}\"")] {
+        let mut tools = ToolRegistry::new();
+        f.processes.register_without_store(&mut tools).unwrap();
+        let res = crate::test_support::dispatch_one(
+            &store,
+            tools,
+            &session,
+            "exec",
+            json!({ "command": command }),
+            HarnessConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            res.is_error && res.text_has("hardline") && victim.exists(),
+            "{command}"
+        );
+    }
     f.processes.shutdown().await;
 }

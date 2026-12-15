@@ -96,31 +96,33 @@ async fn file_tools_scratchpads_traversal_isolation_and_links() -> Result<()> {
         .await;
 
     fs::write(f.root.path().join("target.txt"), "original")?;
-    let escape = paths.chat.join("escape");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(f.root.path(), &escape)?;
-    #[cfg(windows)]
-    {
-        let plain =
-            |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-        assert!(
-            std::process::Command::new("cmd.exe")
-                .args(["/d", "/c", "mklink", "/J"])
-                .arg(plain(&escape))
-                .arg(plain(f.root.path()))
-                .output()?
-                .status
-                .success()
-        );
+    for pad in [&paths.chat, &paths.workspace] {
+        let escape = pad.join("escape");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(f.root.path(), &escape)?;
+        #[cfg(windows)]
+        {
+            let plain =
+                |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+            assert!(
+                std::process::Command::new("cmd.exe")
+                    .args(["/d", "/c", "mklink", "/J"])
+                    .arg(plain(&escape))
+                    .arg(plain(f.root.path()))
+                    .output()?
+                    .status
+                    .success()
+            );
+        }
+        let esc_f = escape.join("target.txt");
+        f.deny("read", json!({"path":&esc_f})).await;
+        f.deny("write", json!({"path":&esc_f,"content":"x"})).await;
+        f.deny(
+            "edit",
+            json!({"path":&esc_f,"old_string":"original","new_string":"x"}),
+        )
+        .await;
     }
-    let esc_f = escape.join("target.txt");
-    f.deny("read", json!({"path":&esc_f})).await;
-    f.deny("write", json!({"path":&esc_f,"content":"x"})).await;
-    f.deny(
-        "edit",
-        json!({"path":&esc_f,"old_string":"original","new_string":"x"}),
-    )
-    .await;
 
     let outside = tempfile::tempdir()?;
     let out_f = outside.path().join("outside.txt");

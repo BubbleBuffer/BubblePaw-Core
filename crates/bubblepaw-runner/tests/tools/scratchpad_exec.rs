@@ -95,28 +95,30 @@ async fn scratch_scripts_execute_and_refuse_traversal_conflicts_and_links() -> R
         assert!(call("exec", bad).await?.is_error);
     }
 
-    let escape = paths.chat.join("escape");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(root.path(), &escape)?;
-    #[cfg(windows)]
-    assert!(
-        std::process::Command::new("cmd.exe")
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(plain(&escape))
-            .arg(plain(root.path()))
-            .output()?
-            .status
-            .success()
-    );
-    assert!(
-        call(
-            "exec",
-            json!({"command":"echo bad > escaped.txt","workdir":escape,"timeoutMs":1000})
-        )
-        .await?
-        .is_error
-    );
-    assert!(!root.path().join("escaped.txt").exists());
+    for pad in [&paths.chat, &paths.workspace] {
+        let escape = pad.join("escape");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path(), &escape)?;
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(plain(&escape))
+                .arg(plain(root.path()))
+                .output()?
+                .status
+                .success()
+        );
+        assert!(
+            call(
+                "exec",
+                json!({"command":"echo bad > escaped.txt","workdir":escape,"timeoutMs":1000})
+            )
+            .await?
+            .is_error
+        );
+        assert!(!root.path().join("escaped.txt").exists());
+    }
     procs.shutdown().await;
     Ok(())
 }

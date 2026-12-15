@@ -318,3 +318,29 @@ async fn nested_visible_parent_eviction_and_terminal_mixed_wakes() -> Result<()>
     procs.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn unfinished_exec_is_not_replayed_or_claimed_complete_on_recovery() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let procs = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
+    let fm = Fixture::new(10, None, Some(&procs))?;
+    fm.tools
+        .get("exec")
+        .unwrap()
+        .invoke(
+            owner_ctx(&fm.parent),
+            json!({"command": gated_cmd(workspace.path()), "background": true}),
+        )
+        .await?;
+    let restored = ProcessTools::new(WorkspaceTools::new(workspace.path())?);
+    restored.set_store(fm.store.clone());
+    assert!(restored.take_reminders(&fm.parent).is_empty());
+    assert!(
+        restored.jobs(&fm.parent)?["jobs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    procs.shutdown().await;
+    Ok(())
+}

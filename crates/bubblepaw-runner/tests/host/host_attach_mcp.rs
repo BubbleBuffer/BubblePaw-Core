@@ -212,13 +212,14 @@ async fn two_attached_sessions_keep_their_own_client_values() {
             .contains("required MCP HTTP credential environment variable is missing")
     );
 
-    let calls = calls_log.lock().unwrap();
-    for (s, tok) in [("session-a", a_http), ("session-b", b_http)] {
-        let seen: Vec<_> = calls.iter().filter(|c| c["text"] == s).collect();
-        assert!(!seen.is_empty() && seen.iter().all(|c| c["token"] == tok));
+    {
+        let calls = calls_log.lock().unwrap();
+        for (s, tok) in [("session-a", a_http), ("session-b", b_http)] {
+            let seen: Vec<_> = calls.iter().filter(|c| c["text"] == s).collect();
+            assert!(!seen.is_empty() && seen.iter().all(|c| c["token"] == tok));
+        }
+        assert!(calls.iter().all(|c| c["text"] != "missing-session"));
     }
-    assert!(calls.iter().all(|c| c["text"] != "missing-session"));
-    drop(calls);
 
     let children: Vec<(u32, String)> = fs::read_dir(root.join("stdio-env"))
         .unwrap()
