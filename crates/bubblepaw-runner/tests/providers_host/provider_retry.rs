@@ -158,7 +158,7 @@ fn quick_registry(adapter: Adapter, base: String) -> ProviderRegistry {
         yield_rate_limits: false,
     })
 }
-async fn gen(p: &impl Provider, r: ModelRequest) -> anyhow::Result<ModelResponse> {
+async fn generate(p: &impl Provider, r: ModelRequest) -> anyhow::Result<ModelResponse> {
     p.generate(r, Arc::new(|_| {}), CancellationToken::new())
         .await
 }
@@ -198,10 +198,13 @@ async fn transient_and_unstructured_400_retry_while_structured_400_and_messages_
             ),
         ] {
             let (base, calls, srv) = raw_server(first, ok_reply(adapter)).await;
-            let resp = gen(&quick_registry(adapter, base), request())
+            let resp = generate(&quick_registry(adapter, base), request())
                 .await
                 .unwrap();
-            assert_eq!((resp.text.as_str(), calls.load(Ordering::SeqCst)), ("done", 2));
+            assert_eq!(
+                (resp.text.as_str(), calls.load(Ordering::SeqCst)),
+                ("done", 2)
+            );
             srv.abort();
         }
     }
@@ -216,10 +219,13 @@ async fn transient_and_unstructured_400_retry_while_structured_400_and_messages_
         ] {
             let (base, calls, srv) =
                 raw_server(http_reply("400 Bad Request", "", body), ok_reply(adapter)).await;
-            let resp = gen(&quick_registry(adapter, base), request())
+            let resp = generate(&quick_registry(adapter, base), request())
                 .await
                 .unwrap();
-            assert_eq!((resp.text.as_str(), calls.load(Ordering::SeqCst)), ("done", 2));
+            assert_eq!(
+                (resp.text.as_str(), calls.load(Ordering::SeqCst)),
+                ("done", 2)
+            );
             srv.abort();
         }
 
@@ -230,7 +236,7 @@ async fn transient_and_unstructured_400_retry_while_structured_400_and_messages_
             exhaust_body,
         );
         let (base, calls, srv) = raw_server(reply.clone(), reply).await;
-        let err = gen(&quick_registry(adapter, base), request())
+        let err = generate(&quick_registry(adapter, base), request())
             .await
             .unwrap_err()
             .context("host context");
@@ -264,7 +270,7 @@ async fn transient_and_unstructured_400_retry_while_structured_400_and_messages_
                 ok_reply(adapter),
             )
             .await;
-            let err = gen(&quick_registry(adapter, base), request())
+            let err = generate(&quick_registry(adapter, base), request())
                 .await
                 .unwrap_err();
             let typed = ProviderError::of(&err).unwrap();
@@ -287,7 +293,7 @@ async fn transient_and_unstructured_400_retry_while_structured_400_and_messages_
         ok_reply(Adapter::Messages),
     )
     .await;
-    let err = gen(&quick_registry(Adapter::Messages, base), request())
+    let err = generate(&quick_registry(Adapter::Messages, base), request())
         .await
         .unwrap_err();
     assert_eq!(
@@ -304,7 +310,7 @@ async fn transient_and_unstructured_400_retry_while_structured_400_and_messages_
 async fn never_retries_after_text_reached_the_listener() {
     for adapter in [Adapter::Chat, Adapter::Messages, Adapter::Responses] {
         let (base, calls, srv) = raw_server(cut_reply(adapter), ok_reply(adapter)).await;
-        let err = gen(&quick_registry(adapter, base), request())
+        let err = generate(&quick_registry(adapter, base), request())
             .await
             .unwrap_err();
         assert!(ProviderError::of(&err).is_some_and(|t| t.published));
@@ -378,7 +384,10 @@ async fn retry_after_max_delay_and_precancel() {
         } else {
             Box::new(ResponsesProvider::api_key("s", base).unwrap())
         };
-        let err = gen(&*prov, request()).await.unwrap_err().context("host");
+        let err = generate(&*prov, request())
+            .await
+            .unwrap_err()
+            .context("host");
         srv.abort();
         let d = provider_retry_after(&err).unwrap();
         assert!(
@@ -389,7 +398,7 @@ async fn retry_after_max_delay_and_precancel() {
     }
 
     let (base, calls, srv) = spawn_503("/responses", "120".into()).await;
-    let err = gen(&quick_registry(Adapter::Responses, base), request())
+    let err = generate(&quick_registry(Adapter::Responses, base), request())
         .await
         .unwrap_err();
     srv.abort();
@@ -467,14 +476,14 @@ async fn configured_fallback_is_sticky_metered_and_skips_published_errors() {
     let mut req = request();
     req.model = "opencode-free/deepseek-v4.1-flash-free".into();
     let reg = mk_reg(base.clone());
-    let res = gen(&reg, req.clone()).await.unwrap();
+    let res = generate(&reg, req.clone()).await.unwrap();
     assert!(
         ProviderRegistry::selected_model(&res) == Some("opencode/deepseek-v4.1-flash")
             && res.text == "done"
             && res.usage.unwrap().input_tokens == 14
             && res.last_request_usage.unwrap().input_tokens == Some(11)
     );
-    gen(&reg, req.clone()).await.unwrap();
+    generate(&reg, req.clone()).await.unwrap();
     assert_eq!(
         *seen.lock().unwrap(),
         [
@@ -484,7 +493,7 @@ async fn configured_fallback_is_sticky_metered_and_skips_published_errors() {
         ]
     );
     publish_partial.store(true, Ordering::SeqCst);
-    let err = gen(&mk_reg(base), req).await.unwrap_err();
+    let err = generate(&mk_reg(base), req).await.unwrap_err();
     srv.abort();
     assert!(ProviderError::of(&err).unwrap().published && seen.lock().unwrap().len() == 4);
 }

@@ -216,8 +216,14 @@ async fn device_login_credentials_redaction_and_go_status() {
             && readings[3].balance.as_deref() == Some("10.32")
     );
     assert!(
-        parse_go_status("opencode", "opencode", &json!({"access":{"meters":{}}}), None, now())
-            .is_empty()
+        parse_go_status(
+            "opencode",
+            "opencode",
+            &json!({"access":{"meters":{}}}),
+            None,
+            now()
+        )
+        .is_empty()
     );
 }
 
