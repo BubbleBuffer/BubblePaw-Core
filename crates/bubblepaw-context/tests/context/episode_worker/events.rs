@@ -1,5 +1,4 @@
 use super::*;
-use bubblepaw_context::episodes::EpisodeConfig;
 use bubblepaw_core::{ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger};
 
 fn assert_safe_fact(event: &ContextEvent, session: &str) {

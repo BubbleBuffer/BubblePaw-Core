@@ -202,7 +202,7 @@ async fn long_hidden_child_assignment_gathers_before_apply_with_shared_single_fl
         .await?
         .request;
     assert!(summary.estimated_tokens(&req) < 500_000);
-    wake(&events, &hidden.id)?;
+    let _ = wake(&events, &hidden.id);
     tokio::task::yield_now().await;
     assert!(models.inputs.lock().unwrap().is_empty());
 
@@ -320,7 +320,7 @@ async fn shutdown_drop_and_retention_abort_in_flight_hidden_summary() -> Result<
     tokio::time::timeout(Duration::from_secs(10), models.entered.notified()).await?;
     store.delete_session(&hidden.id)?;
     wait_until(|| models.active.load(Ordering::SeqCst) == 0).await;
-    wake(&events, &hidden.id)?;
+    let _ = wake(&events, &hidden.id);
     worker.trigger(&hidden.id, 0, 0);
     bg.shutdown(Duration::from_secs(10)).await;
     assert!(

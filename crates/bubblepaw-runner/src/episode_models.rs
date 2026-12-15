@@ -40,6 +40,9 @@ impl Default for EpisodeModelConfig {
     }
 }
 
+/// Tells whether a session's main toolset offers history lookup.
+type HistoryToolsResolver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct HttpEpisodeModels {
     config: EpisodeModelConfig,
     episode_config: crate::episodes::EpisodeConfig,
@@ -49,7 +52,7 @@ pub struct HttpEpisodeModels {
     trace: Option<JsonlTrace>,
     context_route: crate::context_routes::ContextRoute,
     history_tools: bool,
-    history_tools_resolver: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    history_tools_resolver: Option<HistoryToolsResolver>,
 }
 struct ChatResult {
     text: String,
@@ -110,10 +113,7 @@ impl HttpEpisodeModels {
         self.history_tools_resolver = None;
         self
     }
-    pub fn with_history_tools_resolver(
-        mut self,
-        resolver: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    ) -> Self {
+    pub fn with_history_tools_resolver(mut self, resolver: HistoryToolsResolver) -> Self {
         self.history_tools_resolver = Some(resolver);
         self
     }

@@ -110,6 +110,11 @@ fn summary_prompt_gates_history_lookup_promise_on_tool_presence() {
     assert!(!with_tools.contains(crate::episodes::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
 
     let without_tools = fork_requests::summary_instructions(&input, false);
+    for rendered in [&with_tools, &without_tools] {
+        for placeholder in ["{retrieval}", "{target}", "{limit}"] {
+            assert!(!rendered.contains(placeholder), "left {placeholder}");
+        }
+    }
     assert!(without_tools.contains(crate::episodes::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
     assert!(without_tools.contains("history retrieval tools are not available"));
     assert!(!without_tools.contains("can retrieve the originals"));
