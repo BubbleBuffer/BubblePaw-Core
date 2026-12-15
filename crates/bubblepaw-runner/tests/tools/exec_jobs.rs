@@ -209,7 +209,8 @@ async fn user_background_releases_only_owned_sync_wait() {
 async fn unix_cwd_reset_note_and_missing_marker() {
     let f = Fixture::new(ExecConfig::default());
     let start = std::fs::canonicalize(f._ws.path()).unwrap();
-    let other = std::fs::canonicalize(tempfile::tempdir().unwrap().path()).unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = std::fs::canonicalize(other_dir.path()).unwrap();
     let q = |p: &Path| format!("'{}'", p.display());
     let moved = f
         .exec(

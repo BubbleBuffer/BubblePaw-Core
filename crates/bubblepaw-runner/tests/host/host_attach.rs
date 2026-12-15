@@ -172,6 +172,8 @@ async fn second_run_attaches_with_own_config_workspace_and_permissions() {
     client
         .until("client step", || !lab.steps(wr).is_empty())
         .await;
+    // The host is still serving its own delayed run here; its endpoint goes away with it.
+    assert!(data.join("host.sock").exists(), "host endpoint is gone");
     let host_out = host.out.clone();
     host.until("host result", || {
         std::fs::read_to_string(&host_out)
@@ -179,10 +181,17 @@ async fn second_run_attaches_with_own_config_workspace_and_permissions() {
             .contains("\"type\":\"result\"")
     })
     .await;
+    let client_status = client.finish().await;
     assert!(
-        data.join("host.sock").exists()
-            && client.finish().await.success()
-            && host.finish().await.success()
+        client_status.success(),
+        "client {client_status}: {}",
+        client.stderr()
+    );
+    let host_status = host.finish().await;
+    assert!(
+        host_status.success(),
+        "host {host_status}: {}",
+        host.stderr()
     );
     assert!(
         result_record(&host.stdout())["run"]["text"] == "host-reply"

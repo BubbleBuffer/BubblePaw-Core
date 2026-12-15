@@ -72,7 +72,7 @@ fn scan_secrets(dir: &Path, secrets: &[&str], hits: &mut Vec<String>) {
     {
         if p.is_dir() {
             scan_secrets(&p, secrets, hits);
-        } else {
+        } else if p.is_file() {
             let text = String::from_utf8_lossy(&fs::read(&p).unwrap()).into_owned();
             hits.extend(
                 secrets

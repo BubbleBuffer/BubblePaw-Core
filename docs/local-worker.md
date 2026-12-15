@@ -60,8 +60,7 @@ See [verification](verification.md) for the checks that run.
 The example permits unattended tools for the caller's authorized workspace task.
 `--read-only` removes commands and writes. It retains ordinary repository memory
 and skills; it does not erase project instructions to reduce the prompt.
-Use `--set agent.max_rounds=48 --set context.strategy=classical` for layered
-overrides. Root prompt replacement, reasoning fields, approvals and context
+Use `--set agent.max_rounds=48` for layered overrides. Root prompt replacement, reasoning fields, approvals and context
 settings are described in [configuration](config.md).
 
 Pass `--data-dir <path>` for an archive separate from the central

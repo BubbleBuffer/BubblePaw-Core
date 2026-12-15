@@ -116,9 +116,24 @@ impl Store {
                         anyhow::ensure!(!unresolved, "Cannot delete a session with unresolved effects");
                     }
                 }
+                let imported: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='imported_derived')",
+                    [],
+                    |row| row.get(0),
+                )?;
                 for session in &removed {
                     Self::delete_execution_mode_tx(tx, session)?;
                     Self::clear_quota_wait_tx(tx, session, None)?;
+                    if imported {
+                        tx.execute(
+                            "DELETE FROM imported_derived WHERE session_id=?1",
+                            [session],
+                        )?;
+                    }
+                    tx.execute(
+                        "DELETE FROM metadata WHERE key=?1",
+                        [format!("import:{session}")],
+                    )?;
                     tx.execute(
                         "DELETE FROM metadata WHERE key=?1",
                         [format!("cold_compressed_through:{session}")],

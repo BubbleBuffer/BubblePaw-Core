@@ -83,6 +83,21 @@ impl Store {
                 }
             }
         }
+        // The source's retained import summary is its own derived record,
+        // including when the host embeds it beside new native summaries.
+        for summary in Self::imported_history_seed_at(conn, session_id)?.1 {
+            let id = summary
+                .id
+                .strip_prefix("import-summary:")
+                .context("Invalid import summary identity")?;
+            Self::match_view_source(
+                &mut sources,
+                "imported_derived",
+                id,
+                "summary",
+                &summary.text(),
+            );
+        }
         // Supported canonical provenance is an actual prefix message ID or a
         // host-rendered typed-user header: [id | date] / [id]. Older-ID-only
         // indexes do not select bodies. Anonymous custom template text remains
