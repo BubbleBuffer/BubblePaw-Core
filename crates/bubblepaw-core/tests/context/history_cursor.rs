@@ -2,8 +2,8 @@
 use crate::support::{CounterTool, call, calls_reply, reply};
 use anyhow::Result;
 use bubblepaw_core::{
-    ContextPreparation, Harness, HarnessConfig, HistoryCursor, Message, ModelRequest, Role,
-    RunOptions, Store, ToolRegistry,
+    ContextPreparation, Harness, HarnessConfig, HistoryCursor, Message, Role, RunOptions, Store,
+    ToolRegistry,
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};

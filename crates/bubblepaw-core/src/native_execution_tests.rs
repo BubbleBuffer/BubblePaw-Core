@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{FakeTool, ScriptProvider, answer, call, calls_reply};
+use crate::test_support::{ScriptProvider, answer, call, calls_reply};
 use serde_json::json;
 use std::future::{Future, poll_fn};
 use std::sync::{

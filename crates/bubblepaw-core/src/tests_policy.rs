@@ -6,10 +6,7 @@ use crate::*;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicUsize};
 use std::time::Duration;
 
 struct HostBridge;

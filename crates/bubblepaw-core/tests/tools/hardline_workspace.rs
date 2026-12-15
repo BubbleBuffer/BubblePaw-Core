@@ -101,7 +101,7 @@ async fn protected_workspace_and_worktree_roots_are_resolved_against_exec_cwd() 
         let resolved = worktree_root.clone();
         let config = HarnessConfig {
             workspace_resolver: use_worktree
-                .then(|| Arc::new(move |_| Some(resolved.clone())) as _),
+                .then(|| Arc::new(move |_: &str| Some(resolved.clone())) as _),
             ..Default::default()
         };
         let harness = Harness::new(

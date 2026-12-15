@@ -387,7 +387,7 @@ async fn cancellation_preserves_partial_text_signals_before_hook_and_marks_pendi
                 name: None
             })
         ))
-        .await??
+        .await?
     );
     waiter.await??;
     assert_eq!(agent2.wait_for_idle(&s2.id).await?.status, "cancelled");

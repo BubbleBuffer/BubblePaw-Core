@@ -584,7 +584,7 @@ async fn auto_approval_approves_or_fails_closed_and_updates_resolver() -> Result
         assert_eq!(
             (
                 decider_usage.len(),
-                decider_usage[0].usage,
+                decider_usage[0].usage.clone(),
                 decider_usage[0].failed
             ),
             (1, auto_usage(), false)
@@ -750,7 +750,7 @@ async fn cancellation_during_auto_or_pending_wait_leaves_no_effects() -> Result<
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn timeout_expires_approval_and_denies_call() -> Result<()> {
     let store = Store::in_memory()?;
     let s = store.create_session("timeout")?;
