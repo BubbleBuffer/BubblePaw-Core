@@ -272,7 +272,7 @@ async fn quota_wait_guards_busy_stale_and_worker_retention() -> Result<()> {
 
     let dir2 = tempfile::tempdir()?;
     let (store2, worker_session, _) = restored_wait(dir2.path(), "internal-worker-gone", true)?;
-    let manager2 = manager(&store2, Arc::new(Probe(AtomicUsize::new(0))))?;
+    let manager2 = self::manager(&store2, Arc::new(Probe(AtomicUsize::new(0))))?;
     let removed = cleanup_workers_at(
         &store2,
         &manager2.registry,

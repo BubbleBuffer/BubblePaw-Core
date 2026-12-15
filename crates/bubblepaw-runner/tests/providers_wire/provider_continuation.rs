@@ -153,7 +153,7 @@ fn chat_ev(text: &str, finish: &str, tool_frag: bool, usage: Option<Value>) -> S
 
 #[tokio::test]
 async fn length_stop_continues_drops_partial_calls_respects_limit_and_tracks_usage() {
-    let noop = Arc::new(|_| {});
+    let noop: bubblepaw_core::StreamCallback = Arc::new(|_| {});
     for (api, model, replies, last_u) in [
         (
             Api::Messages,
@@ -403,7 +403,7 @@ async fn messages_unsigned_cut_thinking_omitted_and_stays_excluded() {
     ])
     .await;
     let provider = MessagesProvider::api_key("synthetic-key", base).unwrap();
-    let noop = Arc::new(|_| {});
+    let noop: bubblepaw_core::StreamCallback = Arc::new(|_| {});
     let first = req("claude-haiku-5-5", true);
     let round = provider
         .generate(first.clone(), noop.clone(), CancellationToken::new())
