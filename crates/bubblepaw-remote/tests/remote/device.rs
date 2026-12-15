@@ -3,6 +3,7 @@ use curve25519_dalek::{
     constants::EIGHT_TORSION, edwards::CompressedEdwardsY, montgomery::MontgomeryPoint,
 };
 use ed25519_dalek::{Signature, VerifyingKey};
+use serde_json::Value;
 
 fn bytes<const N: usize>(hex: &str) -> [u8; N] {
     assert_eq!(hex.len(), N * 2);
@@ -105,5 +106,34 @@ fn noise_conversion_rejects_malformed_small_order_and_torsion_keys() {
         assert!(!mixed.is_small_order());
         assert!(!mixed.is_torsion_free());
         assert!(noise_public_key(&mixed.compress().to_bytes()).is_err());
+    }
+}
+
+#[test]
+fn upstream_plain_and_encrypted_contract_files_preserve_exact_bytes() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/device-keys-contract.json"))
+            .expect("fixture");
+    for name in ["plain", "passphrase"] {
+        let vector = &fixture["keyFiles"][name];
+        let parsed = KeyFile::parse(&vector["file"].to_string()).expect("upstream key file");
+        let seed = bytes::<32>(vector["seedHex"].as_str().expect("seed"));
+        let device = parsed
+            .unlock_device(vector["passphrase"].as_str())
+            .expect("unlock");
+        assert_eq!(
+            device.public_key(),
+            DeviceKey::from_seed(&seed).public_key()
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&parsed.to_json().expect("serialize")).expect("JSON"),
+            vector["file"]
+        );
+        if name == "passphrase" {
+            assert_eq!(
+                parsed.aad_for_contract().expect("protected AAD"),
+                vector["aadUtf8"].as_str().expect("AAD").as_bytes()
+            );
+        }
     }
 }

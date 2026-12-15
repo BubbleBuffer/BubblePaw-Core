@@ -141,7 +141,7 @@ mod provider_keys;
 
 #[tokio::test]
 async fn paired_relay_and_direct_devices_run_turns_probe_and_record_metadata() -> Result<()> {
-    lists_sessions_and_runs_a_turn(fixture().await?, false).await?;
+    lists_sessions_and_runs_a_turn(fixture().await?).await?;
 
     let direct = direct_fixture().await?;
     let RemoteAddress::Direct(url) = &direct.address else {
@@ -149,13 +149,13 @@ async fn paired_relay_and_direct_devices_run_turns_probe_and_record_metadata() -
     };
     assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
     assert!(direct.server.local_port().is_some());
-    lists_sessions_and_runs_a_turn(direct, true).await
+    lists_sessions_and_runs_a_turn(direct).await
 }
 
 #[path = "remote/settings.rs"]
 mod settings;
 
-async fn lists_sessions_and_runs_a_turn(fixture: Fixture, probe_offline: bool) -> Result<()> {
+async fn lists_sessions_and_runs_a_turn(fixture: Fixture) -> Result<()> {
     let (connect, device) = fixture.pair("phone", Profile::Full).await?;
     assert_eq!(device.kind, DeviceKind::Phone);
     assert_eq!(device.last_seen, None);
@@ -218,11 +218,15 @@ async fn lists_sessions_and_runs_a_turn(fixture: Fixture, probe_offline: bool) -
 
     client.close().await?;
     fixture.server.shutdown().await;
-    if probe_offline {
-        assert_eq!(
-            remote::probe_host(&host, &key_file, Limits::default(), wait).await?,
-            HostPresence::Offline
-        );
+    // A relay needs a moment to notice the host left, so poll.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = remote::probe_host(&host, &key_file, Limits::default(), wait).await?;
+        if now == HostPresence::Offline {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "still online");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(remote::forget_host(&hosts_file, &host.id)?);
     assert!(!remote::forget_host(&hosts_file, &host.id)?);
