@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn ids_match_fixture_vectors_and_parse_aliases() {
+    fn ids_match_vectors_and_reject_malformed_or_non_ascii_inputs() {
         let fixture = fixture();
         for vector in fixture["ids"].as_array().expect("ids") {
             let seed = seed_of(str_of(&vector["seedHex"]));
@@ -152,10 +152,7 @@ mod tests {
         let parsed = DeviceId::parse(str_of(&alias["input"])).expect("aliases");
         assert_eq!(parsed.to_string(), str_of(&alias["canonical"]));
         assert_eq!(parsed.to_string(), str_of(&fixture["ids"][2]["id"]));
-    }
 
-    #[test]
-    fn id_parse_rejects_wrong_length_and_foreign_symbols() {
         for input in [
             "",
             "B7QK2M9XH4PDR8T",
@@ -170,18 +167,14 @@ mod tests {
                 "accepted {input:?}"
             );
         }
-    }
 
-    #[test]
-    fn id_parse_is_ascii_only_and_rejects_non_ascii_lookalikes() {
-        // Go and JS fold some of these; we do not, and they are not Crockford digits.
+        // Non-ASCII lookalikes are not Crockford digits and must never be folded.
         for symbol in ['ß', 'ı', 'ſ', 'ﬁ', 'é', 'İ', 'ᵽ'] {
             let single = symbol.to_string();
             assert!(
                 matches!(DeviceId::parse(&single), Err(DeviceKeyError::InvalidId)),
                 "accepted {single:?}"
             );
-            // Inside an otherwise valid ID, both first and last.
             for position in [0usize, 15] {
                 let mut chars: Vec<char> = "B7QK2M9XH4PDR8TN".chars().collect();
                 chars[position] = symbol;
@@ -191,7 +184,6 @@ mod tests {
                     "accepted {input:?}"
                 );
             }
-            // Never accepted as an extra character either.
             let with_symbol = format!("B7QK{single}M9XH4PD8TN");
             assert!(
                 matches!(
@@ -201,7 +193,6 @@ mod tests {
                 "accepted {with_symbol:?}"
             );
         }
-        // Sanity: the canonical form and the ASCII aliases still parse.
         assert!(DeviceId::parse("47Z3-3QX1-AJH6-2RKB").is_ok());
         assert!(DeviceId::parse("47z33qx1ajh62rkb").is_ok());
         assert_eq!(

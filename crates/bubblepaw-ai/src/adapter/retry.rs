@@ -220,70 +220,51 @@ mod tests {
     }
 
     #[test]
-    fn published_failures_are_never_retried() {
-        let token = CancellationToken::new();
-        assert!(retry_delay(&policy(), 0, &transient(), false, &token).is_some());
-        assert_eq!(retry_delay(&policy(), 0, &transient(), true, &token), None);
+    fn retry_delay_respects_published_cancel_quota_retry_after_and_limits() {
+        let live = CancellationToken::new();
+        assert!(retry_delay(&policy(), 0, &transient(), false, &live).is_some());
+        assert_eq!(retry_delay(&policy(), 0, &transient(), true, &live), None);
         let published: anyhow::Error = ProviderError::new(ProviderErrorKind::Transient, "cut")
             .with_published(true)
             .into();
-        assert_eq!(retry_delay(&policy(), 0, &published, false, &token), None);
-    }
+        assert_eq!(retry_delay(&policy(), 0, &published, false, &live), None);
 
-    #[test]
-    fn cancelled_calls_are_never_retried() {
-        let token = CancellationToken::new();
-        token.cancel();
-        assert_eq!(retry_delay(&policy(), 0, &transient(), false, &token), None);
-        let cancelled: anyhow::Error =
+        let cancelled_token = CancellationToken::new();
+        cancelled_token.cancel();
+        assert_eq!(
+            retry_delay(&policy(), 0, &transient(), false, &cancelled_token),
+            None
+        );
+        let cancelled_err: anyhow::Error =
             ProviderError::new(ProviderErrorKind::Transient, "cancelled").into();
-        let live = CancellationToken::new();
-        assert_eq!(retry_delay(&policy(), 0, &cancelled, false, &live), None);
-    }
+        assert_eq!(
+            retry_delay(&policy(), 0, &cancelled_err, false, &live),
+            None
+        );
 
-    #[test]
-    fn rate_limits_are_left_to_a_quota_host() {
-        let token = CancellationToken::new();
         let limited = rate_limit(Vec::new());
-        assert!(retry_delay(&policy(), 0, &limited, false, &token).is_some());
+        assert!(retry_delay(&policy(), 0, &limited, false, &live).is_some());
         let hosted = RetryPolicy {
             yield_rate_limits: true,
             ..policy()
         };
-        assert_eq!(retry_delay(&hosted, 0, &limited, false, &token), None);
-    }
+        assert_eq!(retry_delay(&hosted, 0, &limited, false, &live), None);
 
-    #[test]
-    fn exhausted_windows_are_not_retried_inline_but_credits_are_ignored() {
-        let token = CancellationToken::new();
         let exhausted = rate_limit(vec![reading("five_hour", 100.0)]);
-        assert_eq!(retry_delay(&policy(), 0, &exhausted, false, &token), None);
+        assert_eq!(retry_delay(&policy(), 0, &exhausted, false, &live), None);
         let credits = rate_limit(vec![reading("credits", 100.0)]);
-        assert!(retry_delay(&policy(), 0, &credits, false, &token).is_some());
-    }
+        assert!(retry_delay(&policy(), 0, &credits, false, &live).is_some());
 
-    #[test]
-    fn server_waits_above_the_cap_are_not_retried_inline() {
-        let token = CancellationToken::new();
         let long = attach_retry_after(transient(), 503, Some(Duration::from_secs(120)));
-        assert_eq!(retry_delay(&policy(), 0, &long, false, &token), None);
-    }
-
-    #[test]
-    fn server_waits_below_the_cap_are_honored() {
-        let token = CancellationToken::new();
+        assert_eq!(retry_delay(&policy(), 0, &long, false, &live), None);
         let short = attach_retry_after(transient(), 503, Some(Duration::from_secs(2)));
-        let delay = retry_delay(&policy(), 0, &short, false, &token).unwrap();
+        let delay = retry_delay(&policy(), 0, &short, false, &live).unwrap();
         assert!(delay >= Duration::from_secs(1), "{delay:?}");
-    }
 
-    #[test]
-    fn the_last_attempt_and_one_shot_policies_are_not_retried() {
-        let token = CancellationToken::new();
-        assert!(retry_delay(&policy(), 2, &transient(), false, &token).is_some());
-        assert_eq!(retry_delay(&policy(), 3, &transient(), false, &token), None);
+        assert!(retry_delay(&policy(), 2, &transient(), false, &live).is_some());
+        assert_eq!(retry_delay(&policy(), 3, &transient(), false, &live), None);
         assert_eq!(
-            retry_delay(&RetryPolicy::once(), 0, &transient(), false, &token),
+            retry_delay(&RetryPolicy::once(), 0, &transient(), false, &live),
             None
         );
     }

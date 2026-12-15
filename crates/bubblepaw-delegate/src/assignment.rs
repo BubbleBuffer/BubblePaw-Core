@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_complete_front_matter() {
+    fn parses_front_matter_ranges_defaults_and_named_model() {
         let a = parse(
             "+++\ncategory = \"fix\"\ntags = [\"rust\"]\nchecks = [\"cargo test\"]\nrework = 2\nroute = { class = \"small\" }\nparent = \"abc\"\nreason = \"reframe\"\n+++\n\nFix the bug.\n",
         )
@@ -206,47 +206,47 @@ mod tests {
         assert_eq!(a.parent, Some(("abc".into(), FollowUp::Reframe)));
         assert_eq!(a.body, "Fix the bug.");
         assert_eq!(a.hash.len(), 64);
-    }
 
-    #[test]
-    fn parses_read_first_with_and_without_ranges() {
-        let a = parse(
+        let rf = parse(
             "+++\ncategory = \"fix\"\nroute = { class = \"small\" }\nread_first = [\"docs/x.md\", \"crates/a/src/lib.rs:10-80\"]\n+++\nFix it.\n",
         )
         .unwrap();
-        assert_eq!(a.read_first.len(), 2);
-        assert_eq!(a.read_first[0].path, "docs/x.md");
-        assert_eq!(a.read_first[0].lines, None);
-        assert_eq!(a.read_first[1].entry, "crates/a/src/lib.rs:10-80");
-        assert_eq!(a.read_first[1].path, "crates/a/src/lib.rs");
-        assert_eq!(a.read_first[1].lines, Some((10, 80)));
-        let none = parse("+++\ncategory = \"fix\"\nroute = { class = \"small\" }\n+++\nFix it.\n")
-            .unwrap();
-        assert!(none.read_first.is_empty());
+        assert_eq!(rf.read_first.len(), 2);
+        assert_eq!(
+            (rf.read_first[0].path.as_str(), rf.read_first[0].lines),
+            ("docs/x.md", None)
+        );
+        assert_eq!(
+            (
+                rf.read_first[1].entry.as_str(),
+                rf.read_first[1].path.as_str(),
+                rf.read_first[1].lines
+            ),
+            (
+                "crates/a/src/lib.rs:10-80",
+                "crates/a/src/lib.rs",
+                Some((10, 80))
+            )
+        );
+
+        let named = parse("+++\r\ncategory = \"research\"\r\nroute = { model = \"opencode/deepseek-v4.1-flash\" }\r\n+++\r\nLook.\r\n").unwrap();
+        assert_eq!(named.rework, 1);
+        assert!(named.checks.is_empty() && named.read_first.is_empty());
+        assert_eq!(
+            named.route,
+            Route::Model("opencode/deepseek-v4.1-flash".into())
+        );
+        assert_eq!(named.parent, None);
     }
 
     #[test]
-    fn rejects_malformed_read_first_entries() {
+    fn rejects_malformed_assignments_and_read_first_entries() {
         let route = "route = { class = \"small\" }";
         for entry in ["/etc/passwd", "a.md:5-3", "a.md:x", "a.md:0-2", ""] {
             let text =
                 format!("+++\ncategory = \"fix\"\n{route}\nread_first = [\"{entry}\"]\n+++\nx");
             assert!(parse(&text).is_err(), "{entry} should be rejected");
         }
-    }
-
-    #[test]
-    fn defaults_rework_and_accepts_named_model() {
-        let a = parse("+++\r\ncategory = \"research\"\r\nroute = { model = \"opencode/deepseek-v4.1-flash\" }\r\n+++\r\nLook.\r\n").unwrap();
-        assert_eq!(a.rework, 1);
-        assert!(a.checks.is_empty());
-        assert_eq!(a.route, Route::Model("opencode/deepseek-v4.1-flash".into()));
-        assert_eq!(a.parent, None);
-    }
-
-    #[test]
-    fn rejects_malformed_input() {
-        let route = "route = { class = \"small\" }";
         let cases = [
             ("no front matter", "Fix it.".to_owned()),
             ("unclosed", format!("+++\ncategory = \"fix\"\n{route}\nFix")),

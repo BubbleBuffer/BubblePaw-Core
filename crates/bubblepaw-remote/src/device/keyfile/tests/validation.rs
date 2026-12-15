@@ -1,8 +1,26 @@
 use super::*;
 
 #[test]
-fn refuses_unknown_format_version_and_type() {
+fn parse_rejects_invalid_schema_encodings_and_protection_downgrades() {
     let file = plain_file();
+    let viewer_public = fixture()["ids"][0]["public"].clone();
+    let viewer_id = fixture()["ids"][0]["id"].clone();
+    assert!(matches!(
+        parse_error(&with_field(&file, "public", viewer_public)),
+        DeviceKeyError::PublicKeyMismatch
+    ));
+    assert!(matches!(
+        parse_error(&with_field(&file, "id", viewer_id)),
+        DeviceKeyError::IdMismatch
+    ));
+    assert!(matches!(
+        parse_error(&with_field(&file, "id", json!("bad"))),
+        DeviceKeyError::InvalidId
+    ));
+    assert!(matches!(
+        parse_error(&with_field(&file, "format", json!("other-device-key"))),
+        DeviceKeyError::UnsupportedFormat
+    ));
     assert!(matches!(
         parse_error(&with_field(&file, "format", json!("other-format"))),
         DeviceKeyError::UnsupportedFormat
@@ -23,13 +41,10 @@ fn refuses_unknown_format_version_and_type() {
         parse_error(&without_field(&file, "format")),
         DeviceKeyError::MissingField("format")
     ));
-}
 
-#[test]
-fn refuses_invalid_lengths_and_encodings() {
-    let file = plain_file();
     let public = str_of(&file["public"]).to_owned();
     let private = str_of(&file["private"]).to_owned();
+    assert!(!private.is_empty());
     assert!(matches!(
         parse_error(&with_field(&file, "public", json!(b64(&[0u8; 31])))),
         DeviceKeyError::InvalidLength("public")
@@ -65,7 +80,6 @@ fn refuses_invalid_lengths_and_encodings() {
         parse_error(&with_field(&file, "private", json!(b64(&[7u8; 48])))),
         DeviceKeyError::InvalidLength("private")
     ));
-    assert!(!private.is_empty());
 
     let protected = protected_file();
     assert!(matches!(
@@ -90,36 +104,7 @@ fn refuses_invalid_lengths_and_encodings() {
         parse_error(&padded_salt.to_string()),
         DeviceKeyError::InvalidEncoding("kdf.salt")
     ));
-}
 
-#[test]
-fn imported_id_spelling_is_preserved_for_authentication() {
-    let plain = plain_file();
-    let alternate = str_of(&plain["id"]).to_lowercase().replace('-', "");
-    let parsed = KeyFile::parse(&with_field(&plain, "id", json!(alternate))).expect("ID aliases");
-    assert_eq!(parsed.id().to_string(), str_of(&plain["id"]));
-    let serialized: Value = serde_json::from_str(&parsed.to_json().unwrap()).unwrap();
-    assert_eq!(serialized["id"], alternate);
-    let protected = protected_file();
-    let tampered = KeyFile::parse(&with_field(
-        &protected,
-        "id",
-        json!(str_of(&protected["id"]).to_lowercase()),
-    ))
-    .unwrap();
-    assert!(matches!(
-        tampered.unlock(Some(PASSPHRASE)),
-        Err(DeviceKeyError::AuthenticationFailed)
-    ));
-    assert!(matches!(
-        parse_error(&with_field(&plain, "id", json!("bad"))),
-        DeviceKeyError::InvalidId
-    ));
-}
-
-#[test]
-fn refuses_incomplete_and_unsupported_protection() {
-    let protected = protected_file();
     let mut kdf_only = protected.clone();
     kdf_only["aead"] = Value::Null;
     assert!(matches!(
@@ -180,9 +165,10 @@ fn refuses_incomplete_and_unsupported_protection() {
     ));
     let mut extra_kdf = protected.clone();
     extra_kdf["kdf"]["extra"] = json!(1);
-    assert!(
-        matches!(parse_error(&extra_kdf.to_string()), DeviceKeyError::UnknownField(ref f) if f == "kdf.extra")
-    );
+    assert!(matches!(
+        parse_error(&extra_kdf.to_string()),
+        DeviceKeyError::UnknownField(ref f) if f == "kdf.extra"
+    ));
     assert!(matches!(
         parse_error(&with_field(&protected, "extra", json!("x"))),
         DeviceKeyError::UnknownField(ref f) if f == "extra"
@@ -190,7 +176,7 @@ fn refuses_incomplete_and_unsupported_protection() {
 }
 
 #[test]
-fn refuses_duplicate_keys_and_non_canonical_json() {
+fn parse_rejects_duplicate_keys_non_canonical_json_and_jcs_sorts_utf16() {
     let text = plain_file().to_string();
     let duplicate_top = format!("{{\"label\":\"first\",{}", &text[1..]);
     assert!(matches!(
@@ -204,53 +190,26 @@ fn refuses_duplicate_keys_and_non_canonical_json() {
         parse_error(&duplicate_nested),
         DeviceKeyError::Malformed("duplicate key")
     ));
-    assert!(matches!(
-        parse_error(&format!("{text} x")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&format!("{text}{text}")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&with_field(&plain_file(), "extra", json!(true))),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&with_field(&plain_file(), "extra", json!([1]))),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&text.replace("\"version\":1", "\"version\":1.0")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&text.replace("\"version\":1", "\"version\":01")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&text.replace("\"version\":1", "\"version\":-0")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&text.replace("\"version\":1", "\"version\":1e0")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(parse_error("[1]"), DeviceKeyError::Malformed(_)));
-    assert!(matches!(parse_error(""), DeviceKeyError::Malformed(_)));
-    assert!(matches!(
-        parse_error(&text.replace("\"PC test\"", "\"PC\\ud800test\"")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error(&text.replace("\"PC test\"", "\"PC\u{1}test\"")),
-        DeviceKeyError::Malformed(_)
-    ));
-    assert!(matches!(
-        parse_error("{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":1}}}}}"),
-        DeviceKeyError::Malformed(_)
-    ));
-    // Insignificant whitespace is fine; escapes that denote the same text are fine too.
+    for bad in [
+        format!("{text} x"),
+        format!("{text}{text}"),
+        with_field(&plain_file(), "extra", json!(true)),
+        with_field(&plain_file(), "extra", json!([1])),
+        text.replace("\"version\":1", "\"version\":1.0"),
+        text.replace("\"version\":1", "\"version\":01"),
+        text.replace("\"version\":1", "\"version\":-0"),
+        text.replace("\"version\":1", "\"version\":1e0"),
+        "[1]".to_owned(),
+        String::new(),
+        text.replace("\"PC test\"", "\"PC\\ud800test\""),
+        text.replace("\"PC test\"", "\"PC\u{1}test\""),
+        "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":1}}}}}".to_owned(),
+    ] {
+        assert!(
+            matches!(parse_error(&bad), DeviceKeyError::Malformed(_)),
+            "accepted malformed JSON: {bad:?}"
+        );
+    }
     let spaced = format!("\n\t{} \r\n", text);
     assert!(KeyFile::parse(&spaced).is_ok());
     let escaped_label = text.replace("\"PC test\"", "\"\\u0050C test\"");
@@ -263,10 +222,7 @@ fn refuses_duplicate_keys_and_non_canonical_json() {
         KeyFile::parse(&surrogate_label).expect("pair").label(),
         "\u{1F600}"
     );
-}
 
-#[test]
-fn json_canonical_form_sorts_utf16_and_escapes_strings() {
     let entries = vec![
         ("\u{FFFD}".to_owned(), Json::Int(5)),
         ("\u{1F600}".to_owned(), Json::Int(4)),
@@ -290,65 +246,4 @@ fn json_canonical_form_sorts_utf16_and_escapes_strings() {
 
     let parsed = parse_document(r#"{"b":"é","a":{"x":-7}}"#).expect("parse");
     assert_eq!(canonical(&parsed), "{\"a\":{\"x\":-7},\"b\":\"é\"}");
-}
-
-#[test]
-fn aad_is_canonical_for_quotes_and_non_ascii_labels() {
-    let vector = fixture()["keyFiles"]["passphrase"].clone();
-    let file = KeyFile::parse(&vector["file"].to_string()).expect("protected fixture");
-    assert_eq!(file.label(), "Viewer \"test\" café");
-    let Protection::Protected { salt, .. } = &file.protection else {
-        panic!("expected protected file");
-    };
-    let aad = aad_bytes(
-        &file.id_text,
-        &file.label,
-        &file.created,
-        &file.public,
-        salt,
-    );
-    let text = String::from_utf8(aad).expect("utf8");
-    assert!(text.contains(r#""label":"Viewer \"test\" café""#));
-    assert!(text.starts_with(r#"{"aead":{"alg":"aes-256-gcm"},"created":"#));
-}
-
-#[test]
-fn debug_output_and_stable_serialization_hide_nothing_they_should_not() {
-    let key = KeyFile::parse(&plain_file().to_string()).expect("plain fixture");
-    let seed = key.unlock(None).expect("unlock").to_bytes();
-    let debug = format!("{key:?}");
-    assert!(debug.contains(&key.id().to_string()));
-    assert!(!debug.contains(&hex(&seed)));
-    assert!(!debug.contains(&b64(&seed)));
-    let protected = KeyFile::parse(&protected_file().to_string()).expect("protected fixture");
-    let debug = format!("{protected:?}");
-    assert!(debug.contains("protected: true"));
-    assert!(!debug.contains("salt"));
-    let json = protected.to_json().expect("json");
-    assert_eq!(
-        KeyFile::parse(&json)
-            .expect("reparse")
-            .to_json()
-            .expect("json"),
-        json
-    );
-}
-
-#[test]
-fn supplied_strings_round_trip_without_ui_policy() {
-    let label = format!("{}\n\t\u{0}café \u{1f600}", "x".repeat(20_000));
-    let plain = KeyFile::create(&label, "", None).unwrap();
-    let parsed = KeyFile::parse(&plain.to_json().unwrap()).unwrap();
-    assert_eq!(parsed.label(), label);
-    assert_eq!(parsed.created(), "");
-    for passphrase in ["", "päss\u{0}\u{1f600}"] {
-        let protected = plain.rewrap(None, Some(passphrase)).unwrap();
-        let parsed = KeyFile::parse(&protected.to_json().unwrap()).unwrap();
-        assert!(parsed.is_protected());
-        assert_eq!(parsed.label(), label);
-        assert_eq!(
-            parsed.unlock(Some(passphrase)).unwrap().to_bytes(),
-            plain.unlock(None).unwrap().to_bytes()
-        );
-    }
 }

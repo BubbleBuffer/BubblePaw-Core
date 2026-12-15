@@ -2,7 +2,7 @@ use super::*;
 use bubblepaw_core::{EventKind, HarnessEvent, ObservationScope, ToolCall, ToolResult};
 use serde_json::json;
 
-fn event(kind: EventKind) -> HarnessEvent {
+fn ev(kind: EventKind) -> HarnessEvent {
     HarnessEvent {
         sequence: 0,
         durable: false,
@@ -19,7 +19,7 @@ fn at(seconds: i64) -> DateTime<Utc> {
 fn started(observed: &mut Observed, t: i64, id: &str, name: &str, arguments: Value) {
     observed.push(
         at(t),
-        &event(EventKind::ToolStarted {
+        &ev(EventKind::ToolStarted {
             call: ToolCall {
                 id: id.into(),
                 name: name.into(),
@@ -31,7 +31,7 @@ fn started(observed: &mut Observed, t: i64, id: &str, name: &str, arguments: Val
 fn finished(observed: &mut Observed, t: i64, id: &str, content: Value, is_error: bool) {
     observed.push(
         at(t),
-        &event(EventKind::ToolFinished {
+        &ev(EventKind::ToolFinished {
             call_id: id.into(),
             name: String::new(),
             result: ToolResult {
@@ -42,7 +42,7 @@ fn finished(observed: &mut Observed, t: i64, id: &str, content: Value, is_error:
         }),
     );
 }
-fn record(
+fn rec(
     t: i64,
     kind: &str,
     request: Option<&str>,
@@ -111,97 +111,95 @@ fn process_signals_and_call_rows_come_from_recorded_facts() {
     let execs = observed.execs();
     assert_eq!(execs.len(), 2);
     assert_eq!(execs[0].0.exit_code, Some(101));
-    assert_eq!(execs[1].0.exit_code, Some(0));
-    assert_eq!(execs[1].1, Some(at(9)));
+    assert_eq!((execs[1].0.exit_code, execs[1].1), (Some(0), Some(at(9))));
 
     let usage = |input: u64, read: u64, output: u64| json!({"input_tokens":input,"cache_read_tokens":read,"output_tokens":output});
     let records = vec![
-        record(
+        rec(
             0,
             "model_started",
             Some("m1"),
             None,
             json!({"model":"opencode/deepseek-v4.1-flash","wire_bytes":4096}),
         ),
-        record(
+        rec(
             1,
             "model_finished",
             Some("m1"),
             None,
             json!({"elapsed_ms":1000,"first_text_ms":200,"usage":usage(100, 50, 400),"cache_group":{"provider":"opencode-go","model":"deepseek-v4.1-flash","kind":"main"},"expected_cacheable_tokens":64,"measured_cache_read_tokens":50,"unexplained_miss_tokens":14,"prefix_break":"undeclared"}),
         ),
-        // An undeclared main-loop break: counted; the declared one below is not.
-        record(
+        rec(
             1,
             "cache_bust",
             Some("m1"),
             None,
             json!({"provider":"opencode-go","model":"deepseek-v4.1-flash","declared":false,"reason":"undeclared","expected_cacheable_tokens":64,"expected_uncached_tokens":36}),
         ),
-        record(
+        rec(
             1,
             "tool_started",
             None,
             Some("js1"),
             json!({"tool":"js","nested":false}),
         ),
-        record(
+        rec(
             1,
             "tool_started",
             None,
             Some("e1"),
             json!({"tool":"exec","nested":true}),
         ),
-        record(
+        rec(
             2,
             "tool_finished",
             None,
             Some("e1"),
             json!({"elapsed_ms":900,"is_error":false}),
         ),
-        record(
+        rec(
             9,
             "tool_finished",
             None,
             Some("js1"),
             json!({"elapsed_ms":8000,"is_error":true}),
         ),
-        record(
+        rec(
             9,
             "tool_failed",
             None,
             Some("x"),
             json!({"elapsed_ms":1,"error_category":"dispatch_error"}),
         ),
-        record(
+        rec(
             9,
             "model_started",
             Some("m2"),
             None,
             json!({"model":"opencode/deepseek-v4.1-flash"}),
         ),
-        record(
+        rec(
             10,
             "model_failed",
             Some("m2"),
             None,
             json!({"elapsed_ms":300,"error_category":"provider_error"}),
         ),
-        record(
+        rec(
             11,
             "model_started",
             Some("m3"),
             None,
             json!({"model":"opencode/deepseek-v4.1-flash"}),
         ),
-        record(
+        rec(
             12,
             "model_finished",
             Some("m3"),
             None,
             json!({"elapsed_ms":500,"usage":usage(300, 250, 100),"fallback_from":"a/b","fallback_reasons":["rate_limited"],"cache_group":{"provider":"opencode-go","model":"deepseek-v4.1-flash","kind":"main"},"expected_cacheable_tokens":null,"measured_cache_read_tokens":250,"unexplained_miss_tokens":null,"prefix_break":"lcm_apply"}),
         ),
-        record(
+        rec(
             12,
             "cache_bust",
             Some("m3"),
@@ -246,10 +244,17 @@ fn process_signals_and_call_rows_come_from_recorded_facts() {
     let m = &collected.attempt;
     assert_eq!(collected.calls.len(), 3);
     let first = &collected.calls[0];
-    assert_eq!((first.ttft_ms, first.generation_ms), (Some(200), Some(800)));
-    assert_eq!(first.tokens_per_s, Some(500.0));
-    assert_eq!(collected.calls[1].outcome, "error");
-    assert_eq!(collected.calls[1].tokens, None);
+    assert_eq!(
+        (first.ttft_ms, first.generation_ms, first.tokens_per_s),
+        (Some(200), Some(800), Some(500.0))
+    );
+    assert_eq!(
+        (
+            collected.calls[1].outcome.as_str(),
+            &collected.calls[1].tokens
+        ),
+        ("error", &None)
+    );
     assert_eq!(collected.calls[2].outcome, "fallback");
     assert!(
         collected.calls[2]
@@ -258,59 +263,77 @@ fn process_signals_and_call_rows_come_from_recorded_facts() {
             .unwrap()
             .contains("rate_limited")
     );
-    assert_eq!(m.call_count, 3);
-    assert_eq!(m.model_ms, Some(1800));
     assert_eq!(
-        m.tool_ms,
-        Some(8001),
-        "nested exec time is inside the js cell"
+        (m.call_count, m.model_ms, m.tool_ms),
+        (3, Some(1800), Some(8001))
     );
-    assert_eq!(m.tool_calls_by_name["exec"], 1);
-    assert_eq!((m.tool_errors, m.malformed_calls), (2, 1));
     assert_eq!(
-        m.repeated_calls, 1,
-        "the second identical read; waits are excluded"
+        (
+            m.tool_calls_by_name["exec"],
+            m.tool_errors,
+            m.malformed_calls,
+            m.repeated_calls
+        ),
+        (1, 2, 1, 1)
     );
     assert!(!m.done_without_check);
-    assert_eq!(m.ms_to_first_pass, Some(9000));
-    assert_eq!(m.tokens_to_first_pass, None, "a failed call has no usage");
-    assert_eq!(m.cache_hit_ratio, Some(0.75));
-    assert_eq!(m.median_tps, Some(500.0));
-    assert_eq!(m.reliability.provider_errors, 1);
-    assert_eq!(m.reliability.fallbacks, Some(1));
-    assert_eq!(m.reliability.retries, None);
+    assert_eq!(
+        (
+            m.ms_to_first_pass,
+            m.tokens_to_first_pass,
+            m.cache_hit_ratio,
+            m.median_tps
+        ),
+        (Some(9000), None, Some(0.75), Some(500.0))
+    );
+    assert_eq!(
+        (
+            m.reliability.provider_errors,
+            m.reliability.fallbacks,
+            m.reliability.retries,
+            m.reliability.no_final_report
+        ),
+        (1, Some(1), None, false)
+    );
     assert_eq!(
         (m.files_changed, m.lines_added, m.lines_removed),
         (Some(1), Some(3), Some(1))
     );
-    assert!(!m.reliability.no_final_report);
-    // Cache fields: the route comes from the cache group, wire size from model_started.
     assert_eq!(
-        first.provider_route.as_deref(),
-        Some("opencode-go/deepseek-v4.1-flash")
-    );
-    assert_eq!(first.expected_cacheable_tokens, Some(64));
-    assert_eq!(first.unexplained_miss_tokens, Some(14));
-    assert_eq!(first.prefix_break.as_deref(), Some("undeclared"));
-    assert_eq!(first.wire_bytes, Some(4096));
-    assert_eq!(
-        collected.calls[1].provider_route, None,
-        "no cache group, no route origin"
-    );
-    assert_eq!(collected.calls[1].wire_bytes, None);
-    assert_eq!(
-        collected.calls[2].unexplained_miss_tokens, None,
-        "a null stays null"
+        (
+            first.provider_route.as_deref(),
+            first.expected_cacheable_tokens,
+            first.unexplained_miss_tokens,
+            first.prefix_break.as_deref(),
+            first.wire_bytes
+        ),
+        (
+            Some("opencode-go/deepseek-v4.1-flash"),
+            Some(64),
+            Some(14),
+            Some("undeclared"),
+            Some(4096)
+        )
     );
     assert_eq!(
-        collected.calls[2].prefix_break.as_deref(),
-        Some("lcm_apply")
+        (
+            &collected.calls[1].provider_route,
+            collected.calls[1].wire_bytes
+        ),
+        (&None, None)
     );
-    // One undeclared bust; the declared one is not counted. Nulls are skipped in the sum.
-    assert_eq!(m.undeclared_busts, 1);
-    assert_eq!(m.unexplained_miss_tokens, Some(14));
+    assert_eq!(
+        (
+            collected.calls[2].unexplained_miss_tokens,
+            collected.calls[2].prefix_break.as_deref()
+        ),
+        (None, Some("lcm_apply"))
+    );
+    assert_eq!(
+        (m.undeclared_busts, m.unexplained_miss_tokens),
+        (1, Some(14))
+    );
 
-    // Done with no check command run, and no report at all.
     let mut quiet = Observed::default();
     started(&mut quiet, 1, "r", "read", json!({"path":"x"}));
     let base = |observed, report| Input {
@@ -330,9 +353,9 @@ fn process_signals_and_call_rows_come_from_recorded_facts() {
         unknown_effects: 2,
     };
     let done = collect(base(&quiet, Some(&report))).attempt;
-    assert!(done.done_without_check);
-    assert_eq!(done.reliability.unknown_effects, 2);
-    assert_eq!(done.model_ms, None);
+    assert!(
+        done.done_without_check && done.reliability.unknown_effects == 2 && done.model_ms.is_none()
+    );
     let silent = collect(base(&quiet, None)).attempt;
     assert!(silent.reliability.no_final_report && !silent.done_without_check);
 }

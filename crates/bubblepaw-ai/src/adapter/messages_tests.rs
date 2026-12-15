@@ -126,26 +126,22 @@ fn messages_projection_shares_native_guards_and_omits_only_opaque_payloads() -> 
 }
 
 #[test]
-fn thinking_tool_loop_rejects_missing_replay_state() {
+fn thinking_tool_loop_replay_guards_and_fallback() -> Result<()> {
+    // Missing replay state, including after a generated host notice, is rejected.
     let error = MessagesProvider::body(&loop_request(tool_turn())).unwrap_err();
     assert!(error.to_string().contains("current thinking tool loop"));
     assert!(error.to_string().contains("fixture-message"));
     assert!(error.to_string().contains("missing provider_state"));
-}
 
-#[test]
-fn thinking_tool_loop_rejects_missing_state_after_generated_host_notice() {
-    let mut request = loop_request(tool_turn());
+    let mut with_notice = loop_request(tool_turn());
     let mut notice = message(Role::User, "[host notice]\nSynthetic job completed.");
     notice.origin = Some(crate::MessageOrigin::Generated);
-    request.messages.push(notice);
-    let error = MessagesProvider::body(&request).unwrap_err();
+    with_notice.messages.push(notice);
+    let error = MessagesProvider::body(&with_notice).unwrap_err();
     assert!(error.to_string().contains("current thinking tool loop"));
     assert!(error.to_string().contains("missing provider_state"));
-}
 
-#[test]
-fn thinking_tool_loop_rejects_incompatible_replay_state() -> Result<()> {
+    // Incompatible adapter/model or malformed compatible envelope is rejected.
     for (kind, model) in [
         ("responses", "claude-haiku-5-5"),
         ("anthropic-messages", "other-model"),
@@ -165,17 +161,23 @@ fn thinking_tool_loop_rejects_incompatible_replay_state() -> Result<()> {
                 .contains("incompatible provider_state adapter/model")
         );
     }
-    let mut assistant = tool_turn();
-    assistant.provider_state = Some(json!({"adapter":"responses","items":[]}));
-    assert!(MessagesProvider::body(&loop_request(assistant)).is_err());
-    Ok(())
-}
+    let mut raw_foreign = tool_turn();
+    raw_foreign.provider_state = Some(json!({"adapter":"responses","items":[]}));
+    assert!(MessagesProvider::body(&loop_request(raw_foreign)).is_err());
 
-#[test]
-fn thinking_tool_loop_rejects_foreign_reasoning_only_record() -> Result<()> {
-    let mut assistant = tool_turn();
-    assistant.provider_state = Some(tool_state(&assistant));
-    let mut request = loop_request(assistant);
+    let mut malformed = tool_turn();
+    malformed.provider_state = Some(json!({"adapter":"anthropic-messages"}));
+    assert!(
+        MessagesProvider::body(&loop_request(malformed))
+            .unwrap_err()
+            .to_string()
+            .contains("missing replay blocks")
+    );
+
+    // Foreign reasoning-only record in an open loop is rejected.
+    let mut valid = tool_turn();
+    valid.provider_state = Some(tool_state(&valid));
+    let mut foreign_reasoning = loop_request(valid.clone());
     let mut reasoning = message(Role::Assistant, "");
     reasoning.id = "reasoning-guard".into();
     reasoning.provider_state = Some(crate::with_provider_state_origin(
@@ -186,24 +188,20 @@ fn thinking_tool_loop_rejects_foreign_reasoning_only_record() -> Result<()> {
         Some("other-model"),
         "synthetic",
     )?);
-    request.messages.insert(1, reasoning);
-    let error = MessagesProvider::body(&request).unwrap_err();
-    assert!(error.to_string().contains("reasoning-guard"));
-    Ok(())
-}
+    foreign_reasoning.messages.insert(1, reasoning);
+    assert!(
+        MessagesProvider::body(&foreign_reasoning)
+            .unwrap_err()
+            .to_string()
+            .contains("reasoning-guard")
+    );
 
-#[test]
-fn thinking_tool_loop_checks_every_current_call_turn() {
-    let missing = tool_turn();
-    let mut valid = tool_turn();
-    valid.provider_state = Some(tool_state(&valid));
-    let mut request = loop_request(missing);
-    request.messages.extend([valid, tool_result()]);
-    assert!(MessagesProvider::body(&request).is_err());
-}
+    // Every current tool-call turn in an open loop is checked.
+    let mut multi_turn = loop_request(tool_turn());
+    multi_turn.messages.extend([valid, tool_result()]);
+    assert!(MessagesProvider::body(&multi_turn).is_err());
 
-#[test]
-fn thinking_tool_loop_allows_fallback_after_completed_answer_or_new_user() -> Result<()> {
+    // Closed loops fall back to canonical blocks when state is absent or foreign.
     for state in [
         None,
         Some(json!({"adapter":"responses","items":[
@@ -213,58 +211,47 @@ fn thinking_tool_loop_allows_fallback_after_completed_answer_or_new_user() -> Re
         for completed_answer in [false, true] {
             let mut assistant = tool_turn();
             assistant.provider_state = state.clone();
-            let mut request = loop_request(assistant.clone());
+            let mut req = loop_request(assistant.clone());
             if completed_answer {
-                request.messages.push(message(Role::Assistant, "Finished."));
+                req.messages.push(message(Role::Assistant, "Finished."));
                 let mut current = tool_turn();
                 current.provider_state = Some(tool_state(&current));
-                request.messages.extend([current, tool_result()]);
+                req.messages.extend([current, tool_result()]);
             } else {
-                request.messages.push(message(Role::User, "Next task."));
+                req.messages.push(message(Role::User, "Next task."));
             }
-            let body = MessagesProvider::body(&request)?;
+            let body = MessagesProvider::body(&req)?;
             let expected = tool_state(&assistant)["content"].clone();
             assert_eq!(body["messages"][1]["content"], expected);
             assert!(!body.to_string().contains("foreign-opaque"));
         }
     }
-    Ok(())
-}
 
-#[test]
-fn thinking_tool_loop_accepts_native_reply_without_thinking() -> Result<()> {
+    // Native reply without thinking replays cleanly after slimming.
     let assistant = tool_turn();
-    let mut request = loop_request(assistant.clone());
-    request.tools = vec![read_tool("Read synthetic data", json!({"type":"object"}))];
+    let mut req = loop_request(assistant.clone());
+    req.tools = vec![read_tool("Read synthetic data", json!({"type":"object"}))];
     let blocks = tool_state(&assistant)["content"].clone();
     let response = MessagesProvider::parse(
         json!({"stop_reason":"tool_use","content":blocks,"usage":{}}),
-        &request,
+        &req,
     )?;
     let state = super::super::replay_state::slim(
         response.provider_state.unwrap(),
         &response.text,
         &response.tool_calls,
     )?;
-    request.messages[1].provider_state = Some(crate::with_provider_state_origin(
+    req.messages[1].provider_state = Some(crate::with_provider_state_origin(
         state,
         "anthropic-messages",
-        Some(&request.model),
+        Some(&req.model),
         "native",
     )?);
     assert_eq!(
-        MessagesProvider::body(&request)?["messages"][1]["content"],
+        MessagesProvider::body(&req)?["messages"][1]["content"],
         blocks
     );
     Ok(())
-}
-
-#[test]
-fn thinking_tool_loop_rejects_malformed_compatible_envelope() {
-    let mut assistant = tool_turn();
-    assistant.provider_state = Some(json!({"adapter":"anthropic-messages"}));
-    let error = MessagesProvider::body(&loop_request(assistant)).unwrap_err();
-    assert!(error.to_string().contains("missing replay blocks"));
 }
 
 #[test]

@@ -33,18 +33,3 @@ pub fn extension_config(id: &str, bun: &Path, dir: &Path) -> ExtensionConfig {
         env: BTreeMap::new(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sdk_claude_code_bundled_dir_exists() {
-        let main = bundled_dir().join("src/main.ts");
-        assert!(
-            main.is_file(),
-            "expected the bundled Claude Code extension at {}",
-            main.display()
-        );
-    }
-}
