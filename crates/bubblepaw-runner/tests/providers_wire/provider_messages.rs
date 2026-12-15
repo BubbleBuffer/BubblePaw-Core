@@ -232,62 +232,63 @@ async fn request_shape_cache_prefix_effort_and_tool_round_trip() {
     rebuilt.messages.insert(0, prior_msg);
     send(&provider, rebuilt).await.unwrap();
 
-    let reqs = fixture.requests.lock().unwrap();
-    let (h0, b0) = &reqs[0];
-    assert_eq!(
-        (
-            &h0["x-api-key"],
-            &h0["anthropic-version"],
-            &h0["x-opencode-session"]
-        ),
-        (
-            &hdr("synthetic-key"),
-            &hdr("2023-06-01"),
-            &hdr("explicit-session")
-        )
-    );
-    assert!(!h0.contains_key("authorization"));
-    assert_eq!(
-        (
-            &b0["thinking"],
-            &b0["output_config"],
-            &b0["max_tokens"],
-            &b0["tool_choice"]
-        ),
-        (
-            &json!({"type":"adaptive"}),
-            &json!({"effort":"low"}),
-            &json!(128000),
-            &json!({"type":"auto"})
-        )
-    );
-    assert_eq!(
-        b0["messages"][0]["content"][1]["cache_control"],
-        json!({"type":"ephemeral"})
-    );
-    assert_eq!(
-        (
-            &reqs[1].1["tool_choice"],
-            &reqs[1].1["tools"],
-            &reqs[1].1["max_tokens"]
-        ),
-        (&json!({"type":"none"}), &b0["tools"], &json!(222))
-    );
-    assert_eq!(reqs[1].1["messages"][1]["content"], content);
-    assert_eq!(
-        reqs[1].1["messages"][2]["content"][1]["cache_control"],
-        json!({"type":"ephemeral"})
-    );
-    assert!(uuid::Uuid::parse_str(reqs[2].0["x-opencode-session"].to_str().unwrap()).is_ok());
-    assert!(reqs[2].1.get("tools").is_none() && reqs[2].1.get("tool_choice").is_none());
-    assert_eq!(reqs[2].1["max_tokens"], 1);
-    assert_eq!(reqs[3].1["messages"][0]["role"], "assistant");
-    assert_eq!(reqs[3].1["messages"][0]["content"], prior);
-    assert_eq!(
-        reqs[3].1["messages"][1]["content"][0]["cache_control"],
-        json!({"type":"ephemeral"})
-    );
-    drop(reqs);
+    {
+        let reqs = fixture.requests.lock().unwrap();
+        let (h0, b0) = &reqs[0];
+        assert_eq!(
+            (
+                &h0["x-api-key"],
+                &h0["anthropic-version"],
+                &h0["x-opencode-session"]
+            ),
+            (
+                &hdr("synthetic-key"),
+                &hdr("2023-06-01"),
+                &hdr("explicit-session")
+            )
+        );
+        assert!(!h0.contains_key("authorization"));
+        assert_eq!(
+            (
+                &b0["thinking"],
+                &b0["output_config"],
+                &b0["max_tokens"],
+                &b0["tool_choice"]
+            ),
+            (
+                &json!({"type":"adaptive"}),
+                &json!({"effort":"low"}),
+                &json!(128000),
+                &json!({"type":"auto"})
+            )
+        );
+        assert_eq!(
+            b0["messages"][0]["content"][1]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert_eq!(
+            (
+                &reqs[1].1["tool_choice"],
+                &reqs[1].1["tools"],
+                &reqs[1].1["max_tokens"]
+            ),
+            (&json!({"type":"none"}), &b0["tools"], &json!(222))
+        );
+        assert_eq!(reqs[1].1["messages"][1]["content"], content);
+        assert_eq!(
+            reqs[1].1["messages"][2]["content"][1]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert!(uuid::Uuid::parse_str(reqs[2].0["x-opencode-session"].to_str().unwrap()).is_ok());
+        assert!(reqs[2].1.get("tools").is_none() && reqs[2].1.get("tool_choice").is_none());
+        assert_eq!(reqs[2].1["max_tokens"], 1);
+        assert_eq!(reqs[3].1["messages"][0]["role"], "assistant");
+        assert_eq!(reqs[3].1["messages"][0]["content"], prior);
+        assert_eq!(
+            reqs[3].1["messages"][1]["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+    }
     server.abort();
 
     let efforts = [

@@ -311,14 +311,15 @@ async fn extension_lifecycle_tool_calls_cursor_and_failover() {
             .unwrap();
     }
     assert_eq!(*codex.closed.lock().unwrap(), ["s"]);
-    let reqs = other.requests.lock().unwrap();
-    assert!(
-        reqs[0].model == "m1"
-            && reqs[0].history.epoch != "e1"
-            && reqs[0].history.rewritten_from.is_none()
-            && reqs[1].history.epoch == reqs[0].history.epoch
-    );
-    drop(reqs);
+    {
+        let reqs = other.requests.lock().unwrap();
+        assert!(
+            reqs[0].model == "m1"
+                && reqs[0].history.epoch != "e1"
+                && reqs[0].history.rewritten_from.is_none()
+                && reqs[1].history.epoch == reqs[0].history.epoch
+        );
+    }
 
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.toml");
