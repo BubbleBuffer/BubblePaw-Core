@@ -201,14 +201,13 @@ async fn chat_policies_openrouter_details_and_host_notice() {
             .await
             .unwrap();
     }
-    let reqs = mock.requests.lock().unwrap();
+    let reqs = mock.requests.lock().unwrap().clone();
     assert!(reqs[2]["messages"][2].get("reasoning_content").is_none());
     assert!(reqs[2]["messages"][4].get("reasoning_content").is_none());
     assert!(reqs[3]["messages"][2].get("reasoning_content").is_none());
     assert_eq!(reqs[3]["messages"][4]["reasoning_content"], "R-loop");
     assert_eq!(reqs[4]["messages"][2]["reasoning_content"], "R-closed");
     assert_eq!(reqs[4]["messages"][4]["reasoning_content"], "R-loop");
-    drop(reqs);
     srv.abort();
 
     let details = vec![
@@ -255,10 +254,9 @@ async fn chat_policies_openrouter_details_and_host_notice() {
     p.generate(next, noop(), CancellationToken::new())
         .await
         .unwrap();
-    let reqs = mock.requests.lock().unwrap();
+    let reqs = mock.requests.lock().unwrap().clone();
     assert_eq!(reqs[1]["messages"][2]["reasoning_details"], json!(details));
     assert!(reqs[2]["messages"][2].get("reasoning_details").is_none());
-    drop(reqs);
     srv.abort();
 }
 
@@ -336,7 +334,7 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
     .await
     .unwrap();
     assert_eq!(serde_json::to_vec(&history).unwrap(), snapshot);
-    let reqs = mock.requests.lock().unwrap();
+    let reqs = mock.requests.lock().unwrap().clone();
     assert!(!reqs[1].to_string().contains("enc-origin"));
     assert_eq!(reqs[3]["input"][1], r_item);
     assert!(!reqs[3].to_string().contains("sig-origin") && !reqs[3].to_string().contains("C3"));
@@ -346,7 +344,6 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
     assert!(
         !reqs[5].to_string().contains("enc-origin") && !reqs[5].to_string().contains("sig-origin")
     );
-    drop(reqs);
     srv.abort();
 
     // Incomplete assistant reply re-sent as plain assistant text across all 3 adapters.
@@ -375,7 +372,7 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
         .generate(req("r", h), noop(), CancellationToken::new())
         .await
         .unwrap();
-    let reqs = mock.requests.lock().unwrap();
+    let reqs = mock.requests.lock().unwrap().clone();
     assert_eq!(
         reqs[0]["messages"][2],
         json!({"role":"assistant","content":"Hel"})
@@ -383,7 +380,6 @@ async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
     assert_eq!(reqs[1]["messages"][1]["content"][0]["text"], "Hel");
     assert_eq!(reqs[2]["input"][1]["content"][0]["text"], "Hel");
     assert!(reqs.iter().all(|b| !b.to_string().contains("incomplete")));
-    drop(reqs);
     srv.abort();
 
     // ThinkingDelta ordering before TextDelta + ThinkingDiscarded on abandoned retry.

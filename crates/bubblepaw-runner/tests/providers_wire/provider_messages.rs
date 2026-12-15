@@ -232,7 +232,7 @@ async fn request_shape_cache_prefix_effort_and_tool_round_trip() {
     rebuilt.messages.insert(0, prior_msg);
     send(&provider, rebuilt).await.unwrap();
 
-    let reqs = fixture.requests.lock().unwrap();
+    let reqs = fixture.requests.lock().unwrap().clone();
     let (h0, b0) = &reqs[0];
     assert_eq!(
         (
@@ -287,7 +287,6 @@ async fn request_shape_cache_prefix_effort_and_tool_round_trip() {
         reqs[3].1["messages"][1]["content"][0]["cache_control"],
         json!({"type":"ephemeral"})
     );
-    drop(reqs);
     server.abort();
 
     let efforts = [
