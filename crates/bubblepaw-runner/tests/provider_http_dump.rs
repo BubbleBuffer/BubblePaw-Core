@@ -49,9 +49,9 @@ fn raw_http_dumps_local_transports() {
             "provider_http_dump::raw_http_dumps_local_transports",
             "--nocapture",
         ])
-            .env_clear()
-            .env(CHILD, mode)
-            .env(DIR_ENV, &dump);
+        .env_clear()
+        .env(CHILD, mode)
+        .env(DIR_ENV, &dump);
         if mode != "disabled" {
             cmd.env(DUMP_ENV, &dump);
         }

@@ -3,12 +3,12 @@
 mod chat_messages;
 #[path = "../support/episode_fixture.rs"]
 mod episode_fixture;
+#[path = "../common/hook.rs"]
+mod hook;
 #[path = "../support/http_server.rs"]
 mod http_server;
 #[path = "../support/worker_jobs.rs"]
 mod worker_jobs;
-#[path = "../common/hook.rs"]
-mod hook;
 
 #[cfg(feature = "net")]
 mod net;

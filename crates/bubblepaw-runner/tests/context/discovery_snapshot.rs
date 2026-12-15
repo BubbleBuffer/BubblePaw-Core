@@ -175,7 +175,10 @@ async fn js_allowlist_and_read_only_filter_help_discovery_and_execution() {
         .await;
     assert!(!ro_disc.is_error, "{}", ro_disc.body());
     let ro_val: Value = serde_json::from_str(&ro_disc.body()).unwrap();
-    assert_eq!(ro_val["search"]["unknown"], json!(["edit", "write", "exec"]));
+    assert_eq!(
+        ro_val["search"]["unknown"],
+        json!(["edit", "write", "exec"])
+    );
     assert_eq!(ro_val["search"]["tools"][0]["name"], "read");
     let ro_names: Vec<&str> = ro_val["list"]
         .as_array()
@@ -184,7 +187,11 @@ async fn js_allowlist_and_read_only_filter_help_discovery_and_execution() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert!(ro_names.contains(&"read"));
-    assert!(!ro_names.iter().any(|n| ["exec", "edit", "write"].contains(n)));
+    assert!(
+        !ro_names
+            .iter()
+            .any(|n| ["exec", "edit", "write"].contains(n))
+    );
     ro.shutdown().await;
 
     let env_root = tempfile::tempdir().unwrap();
@@ -240,7 +247,9 @@ async fn actual_js_native_and_named_exec_share_allowlist_and_approval_refusals()
     );
     let calls = Arc::new(AtomicUsize::new(0));
     let mut registry = ToolRegistry::new();
-    registry.register_host(Arc::new(Exec(calls.clone()))).unwrap();
+    registry
+        .register_host(Arc::new(Exec(calls.clone())))
+        .unwrap();
     mode.register_js(&mut registry).unwrap();
     let store = Store::in_memory().unwrap();
     let session = store.create_session("actual JS refusal parity").unwrap().id;
@@ -253,7 +262,10 @@ async fn actual_js_native_and_named_exec_share_allowlist_and_approval_refusals()
             ..Default::default()
         },
     );
-    let js_session = store.create_session("explicit JS refusal parity").unwrap().id;
+    let js_session = store
+        .create_session("explicit JS refusal parity")
+        .unwrap()
+        .id;
     let js_harness = Harness::new(
         store.clone(),
         Arc::new(NoProvider),
@@ -312,7 +324,10 @@ async fn actual_js_native_and_named_exec_share_allowlist_and_approval_refusals()
             .await
             .unwrap();
         assert!(!js.is_error, "{}", js.body());
-        assert_eq!(serde_json::from_str::<String>(&js.body()).unwrap(), direct.body());
+        assert_eq!(
+            serde_json::from_str::<String>(&js.body()).unwrap(),
+            direct.body()
+        );
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert!(store.pending_effects(&session).unwrap().is_empty());

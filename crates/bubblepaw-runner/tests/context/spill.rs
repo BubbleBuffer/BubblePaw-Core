@@ -281,11 +281,16 @@ async fn tool_and_exec_outputs_spill_bounded_and_isolate_chats_and_symlinks() {
 
         let cmd = "awk 'BEGIN { for(i=0;i<20000;i++) printf \"line-%05d payload\\n\",i }'";
         let exec = fixture
-            .cell(&format!("return await tools.exec({{command:{}}});", json!(cmd)))
+            .cell(&format!(
+                "return await tools.exec({{command:{}}});",
+                json!(cmd)
+            ))
             .await;
         assert_eq!(exec["status"], "exited");
         let diag = exec["diagnostic"].as_str().unwrap();
-        assert!(diag.contains("complete decoded output") && !diag.contains("Capture is incomplete"));
+        assert!(
+            diag.contains("complete decoded output") && !diag.contains("Capture is incomplete")
+        );
         let epath = exec["fullOutput"]["path"].as_str().unwrap();
         let efull = std::fs::read_to_string(epath).unwrap();
         let stdout = efull
@@ -306,9 +311,17 @@ async fn tool_and_exec_outputs_spill_bounded_and_isolate_chats_and_symlinks() {
                 json!(epath)
             ))
             .await;
-        assert!(tail["content"].as_str().unwrap().contains("line-19999 payload"));
+        assert!(
+            tail["content"]
+                .as_str()
+                .unwrap()
+                .contains("line-19999 payload")
+        );
         let polled = fixture
-            .cell(&format!("return await tools.poll({{handle:{}}});", exec["handle"]))
+            .cell(&format!(
+                "return await tools.poll({{handle:{}}});",
+                exec["handle"]
+            ))
             .await;
         assert_eq!(polled["fullOutput"], exec["fullOutput"]);
         assert_eq!(std::fs::read_to_string(epath).unwrap(), efull);
@@ -328,8 +341,18 @@ async fn tool_and_exec_outputs_spill_bounded_and_isolate_chats_and_symlinks() {
             .await;
         assert_eq!(trunc["status"], "exited");
         assert!(trunc.get("fullOutput").is_none());
-        assert!(trunc["fullOutputError"].as_str().unwrap().contains("capture limit"));
-        assert!(trunc["diagnostic"].as_str().unwrap().contains("Capture is incomplete"));
+        assert!(
+            trunc["fullOutputError"]
+                .as_str()
+                .unwrap()
+                .contains("capture limit")
+        );
+        assert!(
+            trunc["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("Capture is incomplete")
+        );
         cap.shutdown().await;
     }
     fixture.shutdown().await;
@@ -389,14 +412,16 @@ fn spill_retention_evicts_per_chat_without_sqlite_writes_and_deletes_on_session_
         let root = tempfile::tempdir().unwrap();
         let s = Store::open_data_dir(reg_data.path()).unwrap();
         let sid = s.create_session("spilled").unwrap().id;
-        let saved = SpillStore::new(reg_data.path()).unwrap().save(&sid, "output").unwrap();
+        let saved = SpillStore::new(reg_data.path())
+            .unwrap()
+            .save(&sid, "output")
+            .unwrap();
         let mut tools = ToolRegistry::new();
         if through_code_mode {
             let artifacts =
                 ArtifactStore::new(root.path(), reg_data.path().join("artifacts")).unwrap();
-            let mode = Arc::new(
-                CodeMode::new(root.path().to_owned(), Arc::new(artifacts)).unwrap(),
-            );
+            let mode =
+                Arc::new(CodeMode::new(root.path().to_owned(), Arc::new(artifacts)).unwrap());
             mode.register(&mut tools, &s).unwrap();
         } else {
             register_native_tools_with_exec(
