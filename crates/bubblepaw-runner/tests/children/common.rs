@@ -25,7 +25,7 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-pub const DEADLINE: Duration = Duration::from_secs(5);
+pub const DEADLINE: Duration = crate::eventually::WAIT_TIMEOUT;
 pub fn allow_policy() -> ApprovalPolicy {
     ApprovalPolicy {
         confirm: ApprovalMode::Allow,
