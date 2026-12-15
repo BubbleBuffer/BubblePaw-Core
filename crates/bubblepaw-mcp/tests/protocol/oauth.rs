@@ -222,12 +222,40 @@ async fn loopback_sign_in_refreshes_then_expires_and_never_leaks_tokens() {
 }
 
 #[tokio::test]
-async fn pasted_callback_url_completes_and_pkce_mismatch_fails() {
+async fn oauth_pasted_callback_pkce_mismatch_and_settings_validation() {
+    let mut config = McpServerSettings {
+        command: "server".into(),
+        oauth: true,
+        ..Default::default()
+    };
+    assert!(
+        config
+            .validate(&[])
+            .unwrap_err()
+            .to_string()
+            .contains("oauth requires url")
+    );
+    config.command.clear();
+    config.url = Some("https://mcp.example.com/mcp".into());
+    config.headers_from = BTreeMap::from([("Authorization".into(), "MCP_TOKEN".into())]);
+    assert!(config.validate(&[]).is_err());
+
     let fake = Fake::spawn().await;
     let root = tempfile::tempdir().unwrap();
-    let host = start(&fake, root.path()).await;
+    // Without a token folder an OAuth server reports why it cannot start; disabled is stopped.
+    let no_auth = McpHost::start(&settings(&fake.url()), root.path()).await;
+    let status = notes(&no_auth);
+    assert_eq!(status.state, McpServerState::Error);
+    assert!(status.error.unwrap().contains("data directory"));
+    assert!(no_auth.auth_start("notes").await.is_err());
+    let mut disabled = settings(&fake.url());
+    disabled.servers.get_mut("notes").unwrap().enabled = false;
+    no_auth.reload(&disabled, None).await.unwrap();
+    assert_eq!(notes(&no_auth).state, McpServerState::Stopped);
+    no_auth.shutdown(Duration::ZERO).await;
 
-    // A code minted for a different PKCE challenge is refused by the fake.
+    let host = start(&fake, root.path()).await;
+    // Code minted for a different PKCE challenge is refused by the fake.
     let authorization = host.auth_start("notes").await.unwrap();
     let (redirect, state) = fake.approve(&authorization, "code-wrong");
     fake.state
@@ -248,7 +276,7 @@ async fn pasted_callback_url_completes_and_pkce_mismatch_fails() {
     assert_eq!(fake.state.lock().unwrap().pkce_failures, 1);
     assert_eq!(notes(&host).auth.state, McpAuthState::Failed);
 
-    // A fresh sign-in completed with the pasted callback URL.
+    // Pasted callback rejects foreign state, completes on matching state, and persists for second host.
     let authorization = host.auth_start("notes").await.unwrap();
     let (redirect, state) = fake.approve(&authorization, "code-2");
     let foreign = host
@@ -265,47 +293,10 @@ async fn pasted_callback_url_completes_and_pkce_mismatch_fails() {
     assert_eq!(status.state, McpServerState::Running);
     assert_eq!(status.tool_count, 2);
 
-    // A second host (another process, a delegate) uses the stored tokens.
     let second = start(&fake, root.path()).await;
     let status = notes(&second);
     assert_eq!(status.state, McpServerState::Running, "{status:?}");
     assert_eq!(status.auth.state, McpAuthState::SignedIn);
     second.shutdown(Duration::ZERO).await;
-    host.shutdown(Duration::ZERO).await;
-}
-
-#[tokio::test]
-async fn oauth_settings_are_validated_and_listed() {
-    let mut config = McpServerSettings {
-        command: "server".into(),
-        oauth: true,
-        ..Default::default()
-    };
-    assert!(
-        config
-            .validate(&[])
-            .unwrap_err()
-            .to_string()
-            .contains("oauth requires url")
-    );
-    config.command.clear();
-    config.url = Some("https://mcp.example.com/mcp".into());
-    config.headers_from = BTreeMap::from([("Authorization".into(), "MCP_TOKEN".into())]);
-    assert!(config.validate(&[]).is_err());
-
-    // Without a token folder an OAuth server reports why it cannot start.
-    let fake = Fake::spawn().await;
-    let root = tempfile::tempdir().unwrap();
-    let host = McpHost::start(&settings(&fake.url()), root.path()).await;
-    let status = notes(&host);
-    assert_eq!(status.state, McpServerState::Error);
-    assert!(status.error.unwrap().contains("data directory"));
-    assert!(host.auth_start("notes").await.is_err());
-
-    // Disabled servers are listed as stopped.
-    let mut disabled = settings(&fake.url());
-    disabled.servers.get_mut("notes").unwrap().enabled = false;
-    host.reload(&disabled, None).await.unwrap();
-    assert_eq!(notes(&host).state, McpServerState::Stopped);
     host.shutdown(Duration::ZERO).await;
 }

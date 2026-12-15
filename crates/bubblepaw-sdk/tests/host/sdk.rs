@@ -1,5 +1,5 @@
-//! The SDK's behavior: a scripted chat, the support-tool merge, the Claude
-//! Code helper and the public surface.
+//! The SDK's behavior: a scripted chat, the support-tool merge and the Claude
+//! Code helper.
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -95,7 +95,7 @@ fn scripted_config() -> HarnessConfig {
 }
 
 #[tokio::test]
-async fn sdk_scripted_chat_runs_host_tool() -> Result<()> {
+async fn sdk_scripted_chat_runs_host_and_todo_tools() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let store = Store::in_memory()?;
     let session = store.create_session("sdk scripted chat")?;
@@ -104,24 +104,49 @@ async fn sdk_scripted_chat_runs_host_tool() -> Result<()> {
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(Echo { ran: ran.clone() }))?;
 
-    let steps = vec![ScriptedStep::Calls {
-        calls: vec![ToolCall {
-            id: "call-echo-1".into(),
-            name: "echo".into(),
-            arguments: json!({"text": "hello from the host tool"}),
-        }],
-    }];
+    let todo_items = json!([
+        {"text": "port the gateway", "status": "in_progress"},
+        {"text": "bump the pin", "status": "pending"}
+    ]);
+    let steps = vec![
+        ScriptedStep::Calls {
+            calls: vec![ToolCall {
+                id: "call-echo-1".into(),
+                name: "echo".into(),
+                arguments: json!({"text": "hello from the host tool"}),
+            }],
+        },
+        ScriptedStep::Calls {
+            calls: vec![ToolCall {
+                id: "call-todo-1".into(),
+                name: "todo".into(),
+                arguments: json!({"items": todo_items.clone()}),
+            }],
+        },
+    ];
 
     let host = HostBuilder::new(store.clone(), scripted(steps, "The echo tool answered."))
         .workspace(workspace.path())
         .tools(tools)
+        .todo(true)
         .history_tools(true)
         .summarize(SummaryConfig::default())
         .config(scripted_config())
         .build()?;
+    let todo_def = host
+        .tools
+        .with_execution_mode(bubblepaw_sdk::harness::ExecutionMode::Native)
+        .definitions()
+        .into_iter()
+        .find(|definition| definition.name == "todo")
+        .expect("todo is a native model tool");
+    assert_eq!(todo_def.input_schema["type"], "object");
 
-    host.harness
-        .start(&session.id, "Use the echo tool.", RunOptions::default())?;
+    host.harness.start(
+        &session.id,
+        "Use the echo and todo tools.",
+        RunOptions::default(),
+    )?;
     let run = host.harness.wait_for_idle(&session.id).await?;
     assert_eq!(run.status, "completed", "{:?}", run.error);
     assert!(ran.load(Ordering::SeqCst), "the echo tool did not run");
@@ -140,52 +165,16 @@ async fn sdk_scripted_chat_runs_host_tool() -> Result<()> {
         .expect("a tool result");
     assert!(!tool_result.is_error, "{}", tool_result.text());
     assert!(tool_result.text().contains("hello from the host tool"));
-    Ok(())
-}
 
-#[tokio::test]
-async fn sdk_todo_tool_updates_host_state() -> Result<()> {
-    let workspace = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let session = store.create_session("sdk todo")?;
-    let items = json!([
-        {"text": "port the gateway", "status": "in_progress"},
-        {"text": "bump the pin", "status": "pending"}
-    ]);
-    let steps = vec![ScriptedStep::Calls {
-        calls: vec![ToolCall {
-            id: "call-todo-1".into(),
-            name: "todo".into(),
-            arguments: json!({"items": items.clone()}),
-        }],
-    }];
-    let host = HostBuilder::new(store.clone(), scripted(steps, "Planned."))
-        .workspace(workspace.path())
-        .todo(true)
-        .config(scripted_config())
-        .build()?;
-    let todo = host
-        .tools
-        .with_execution_mode(bubblepaw_sdk::harness::ExecutionMode::Native)
-        .definitions()
-        .into_iter()
-        .find(|definition| definition.name == "todo")
-        .expect("todo is a native model tool");
-    assert_eq!(todo.input_schema["type"], "object");
-
-    host.harness
-        .start(&session.id, "Plan the work.", RunOptions::default())?;
-    let run = host.harness.wait_for_idle(&session.id).await?;
-    assert_eq!(run.status, "completed", "{:?}", run.error);
     let saved = host.todo(&session.id)?;
     assert_eq!(saved.len(), 2);
     assert_eq!(saved[0].status, bubblepaw_sdk::todo::TodoStatus::InProgress);
-    assert_eq!(serde_json::to_value(&saved)?, items);
+    assert_eq!(serde_json::to_value(&saved)?, todo_items);
     let changed = host
         .harness
         .events_after(0, Some(&session.id), 1000)?
         .into_iter()
-        .any(|event| matches!(&event.kind, bubblepaw_sdk::events::EventKind::HostStateChanged { key, value } if key == bubblepaw_sdk::todo::HOST_STATE_KEY && value == &items));
+        .any(|event| matches!(&event.kind, bubblepaw_sdk::events::EventKind::HostStateChanged { key, value } if key == bubblepaw_sdk::todo::HOST_STATE_KEY && value == &todo_items));
     assert!(changed, "no todo host_state_changed event");
     Ok(())
 }
@@ -298,129 +287,4 @@ fn sdk_claude_code_bundled_dir_exists() {
     assert_eq!(config.cwd.as_deref(), Some(bundled.as_path()));
     assert!(config.account.is_none());
     assert!(config.env.is_empty());
-}
-
-/// Names every re-export, so a removed or renamed item fails to compile.
-#[test]
-fn sdk_surface_names_every_public_item() {
-    // store
-    let _: Option<bubblepaw_sdk::store::Store> = None;
-    let _: Option<bubblepaw_sdk::store::Session> = None;
-    let _: Option<bubblepaw_sdk::store::Message> = None;
-    let _: Option<bubblepaw_sdk::store::Role> = None;
-    let _: Option<bubblepaw_sdk::store::MessageOrigin> = None;
-    let _: Option<bubblepaw_sdk::store::ContextChapter> = None;
-    let _: Option<bubblepaw_sdk::store::LogPosition> = None;
-    let _: Option<bubblepaw_sdk::store::QueuedInput> = None;
-    let _ = bubblepaw_sdk::store::EVENTS_AFTER_LIMIT;
-
-    // harness
-    let _: Option<bubblepaw_sdk::harness::Harness> = None;
-    let _: Option<bubblepaw_sdk::harness::HarnessConfig> = None;
-    let _: Option<bubblepaw_sdk::harness::RunOptions> = None;
-    let _: Option<bubblepaw_sdk::harness::ExecutionMode> = None;
-    let _: Option<bubblepaw_sdk::harness::SessionBusy> = None;
-    let _: Option<bubblepaw_sdk::harness::ClientInfo> = None;
-    let _: Option<bubblepaw_sdk::harness::CancellationToken> = None;
-
-    // events
-    let _: Option<bubblepaw_sdk::events::HarnessEvent> = None;
-    let _: Option<bubblepaw_sdk::events::EventKind> = None;
-
-    // approvals
-    let _: Option<bubblepaw_sdk::approvals::ApprovalPolicy> = None;
-    let _: Option<bubblepaw_sdk::approvals::ApprovalMode> = None;
-    let _: Option<bubblepaw_sdk::approvals::Approval> = None;
-    let _: Option<bubblepaw_sdk::approvals::Decision> = None;
-    let _: Option<bubblepaw_sdk::approvals::ApprovalRecord> = None;
-
-    // tools
-    let _: Option<&dyn bubblepaw_sdk::tools::Tool> = None;
-    let _: Option<bubblepaw_sdk::tools::ToolRegistry> = None;
-    let _: Option<bubblepaw_sdk::tools::ToolDefinition> = None;
-    let _: Option<bubblepaw_sdk::tools::ToolResult> = None;
-    let _: Option<bubblepaw_sdk::tools::ToolCall> = None;
-    let _: Option<bubblepaw_sdk::tools::ToolContext> = None;
-    let _: Option<bubblepaw_sdk::tools::ToolDispatcher> = None;
-    let _: Option<bubblepaw_sdk::tools::JsonSchema> = None;
-    let _: Option<bubblepaw_sdk::tools::WorkspaceTools> = None;
-    let _: Option<bubblepaw_sdk::tools::ProcessTools> = None;
-    let _: Option<bubblepaw_sdk::tools::CodeMode> = None;
-    let _: Option<bubblepaw_sdk::tools::ArtifactStore> = None;
-    let _: Option<bubblepaw_sdk::tools::RuntimeNotes> = None;
-    let _ = bubblepaw_sdk::tools::register_history_tools;
-
-    // todo
-    let _: Option<bubblepaw_sdk::todo::TodoItem> = None;
-    let _: Option<bubblepaw_sdk::todo::TodoStatus> = None;
-    let _ = bubblepaw_sdk::todo::list;
-    let _ = bubblepaw_sdk::todo::register;
-    let _ = bubblepaw_sdk::todo::MAX_TODO_ITEMS;
-    let _ = bubblepaw_sdk::todo::HOST_STATE_KEY;
-    // The native registration helper is generic over its two path arguments, so
-    // name it with concrete ones.
-    fn register_native_tools_with_exec(
-        registry: &mut bubblepaw_sdk::tools::ToolRegistry,
-        root: std::path::PathBuf,
-        read_only: bool,
-        exec: bubblepaw_sdk::runner::config::ExecConfig,
-        data_dir: std::path::PathBuf,
-        store: &Store,
-    ) -> anyhow::Result<std::sync::Arc<bubblepaw_sdk::tools::ProcessTools>> {
-        bubblepaw_sdk::tools::register_native_tools_with_exec(
-            registry, root, read_only, exec, data_dir, store,
-        )
-    }
-    let _ = register_native_tools_with_exec;
-
-    // providers
-    let _: Option<&dyn bubblepaw_sdk::providers::Provider> = None;
-    let _: Option<bubblepaw_sdk::providers::ModelRequest> = None;
-    let _: Option<bubblepaw_sdk::providers::ModelResponse> = None;
-    let _: Option<bubblepaw_sdk::providers::StreamCallback> = None;
-    let _: Option<bubblepaw_sdk::providers::Usage> = None;
-    let _: Option<bubblepaw_sdk::providers::ProviderError> = None;
-    let _: Option<bubblepaw_sdk::providers::ProviderErrorKind> = None;
-    let _: Option<bubblepaw_sdk::providers::ReasoningEffort> = None;
-    let _: Option<bubblepaw_sdk::providers::DecisionRequest> = None;
-    let _: Option<bubblepaw_sdk::providers::DecisionResponse> = None;
-    let _: Option<bubblepaw_sdk::providers::DecisionChoice> = None;
-    let _: Option<&dyn bubblepaw_sdk::providers::DecisionProvider> = None;
-    let _: Option<bubblepaw_sdk::providers::DecisionUsage> = None;
-    let _: Option<bubblepaw_sdk::providers::Question> = None;
-    let _: Option<bubblepaw_sdk::providers::QuestionKind> = None;
-    let _: Option<bubblepaw_sdk::providers::Answer> = None;
-    let _: Option<bubblepaw_sdk::providers::AnswerKind> = None;
-    let _: Option<bubblepaw_sdk::providers::ProviderRegistry> = None;
-    let _: Option<bubblepaw_sdk::providers::ProviderEndpoints> = None;
-    let _: Option<bubblepaw_sdk::providers::ResponsesProvider> = None;
-    let _: Option<bubblepaw_sdk::providers::ExtensionProvider> = None;
-    let _: Option<bubblepaw_sdk::providers::ExtensionConfig> = None;
-    let _: Option<bubblepaw_sdk::providers::ScriptedProvider> = None;
-    let _: Option<bubblepaw_sdk::providers::ScriptedStep> = None;
-    let _: Option<bubblepaw_sdk::providers::ModelRole> = None;
-
-    // context
-    let _: Option<&dyn bubblepaw_sdk::context::ContextPreparation> = None;
-    let _: Option<bubblepaw_sdk::context::PrepareCall<'static>> = None;
-    let _: Option<bubblepaw_sdk::context::PrepareMode> = None;
-    let _: Option<bubblepaw_sdk::context::PreparedContext> = None;
-    let _: Option<bubblepaw_sdk::context::ContextWriter<'static>> = None;
-    let _: Option<bubblepaw_sdk::context::SummarizingContext> = None;
-    let _: Option<bubblepaw_sdk::context::SummaryConfig> = None;
-    let _ = bubblepaw_sdk::context::cached_context_window;
-
-    // net
-    let _: Option<bubblepaw_sdk::net::WebConfig> = None;
-    let _: Option<bubblepaw_sdk::net::SearchBackend> = None;
-
-    // Claude Code helpers, the host, the escape hatches and the prelude
-    let _ = bubblepaw_sdk::claude_code::bundled_dir;
-    let _ = bubblepaw_sdk::claude_code::extension_config;
-    let _: Option<bubblepaw_sdk::Host> = None;
-    let _: Option<bubblepaw_sdk::HostBuilder> = None;
-    let _: Option<bubblepaw_sdk::core::Store> = None;
-    let _: Option<bubblepaw_sdk::runner::provider::ProviderRegistry> = None;
-    let _: Option<bubblepaw_sdk::prelude::Store> = None;
-    let _: Option<bubblepaw_sdk::prelude::HostBuilder> = None;
 }

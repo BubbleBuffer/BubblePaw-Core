@@ -460,15 +460,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redaction_covers_json_strings_and_keys() {
-        let redactor = Redactor(vec!["private\"token".into()]);
+    fn redactor_scrubs_json_and_streaming_chunks_across_ring_boundaries() {
+        let json_redactor = Redactor(vec!["private\"token".into()]);
         let mut value = json!({"private\"token": ["prefix private\"token suffix"]});
-        redactor.value(&mut value);
+        json_redactor.value(&mut value);
         assert_eq!(value, json!({"[redacted]": ["prefix [redacted] suffix"]}));
-    }
 
-    #[test]
-    fn streaming_redaction_withholds_secrets_across_chunks_and_ring_boundaries() {
         let redactor = Redactor(vec!["secret-longer-than-a-read".into()]);
         let mut pending = b"hello secret-longer".to_vec();
         let mut output = redactor.prefix(&mut pending, false);
@@ -478,14 +475,14 @@ mod tests {
         output.extend(redactor.prefix(&mut pending, true));
         assert_eq!(String::from_utf8(output).unwrap(), "hello [redacted] world");
         let secret = "X".repeat(STDERR_LIMIT * 2);
-        let redactor = Redactor(vec![secret.clone()]);
-        let mut pending = secret.into_bytes();
+        let big_redactor = Redactor(vec![secret.clone()]);
+        let mut big_pending = secret.into_bytes();
         assert!(
-            redactor
-                .prefix(&mut pending, false)
+            big_redactor
+                .prefix(&mut big_pending, false)
                 .starts_with(b"[redacted]")
         );
-        assert!(pending.is_empty());
+        assert!(big_pending.is_empty());
     }
 
     #[tokio::test]

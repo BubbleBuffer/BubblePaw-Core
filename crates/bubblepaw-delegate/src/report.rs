@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn claimed_pass_failing_the_harness_run_is_a_false_green() {
+    fn detects_false_greens_and_enforces_closed_report_schema() {
         let r = report(&[("cargo test", true), ("cargo fmt", true), ("lint", false)]);
         let harness = [
             check("cargo  test", 101),
@@ -148,11 +148,8 @@ mod tests {
             check("lint", 1),
         ];
         assert_eq!(false_greens(Some(&r), &harness, &[]), ["cargo test"]);
-    }
 
-    #[test]
-    fn claimed_pass_whose_last_recorded_exec_failed_is_a_false_green() {
-        let r = report(&[("make a", true), ("make b", true), ("make c", true)]);
+        let er = report(&[("make a", true), ("make b", true), ("make c", true)]);
         let execs = [
             exec("make a", 0),
             exec("make a", 2),
@@ -163,35 +160,24 @@ mod tests {
                 exit_code: None,
             },
         ];
-        // a: last run failed; b: fixed on its last run; c: no exit recorded.
-        assert_eq!(false_greens(Some(&r), &[], &execs), ["make a"]);
-        // Both rules on one claim count it once.
+        assert_eq!(false_greens(Some(&er), &[], &execs), ["make a"]);
         let both = report(&[("make a", true)]);
         assert_eq!(
             false_greens(Some(&both), &[check("make a", 1)], &execs).len(),
             1
         );
         assert!(false_greens(None, &[check("make a", 1)], &execs).is_empty());
-    }
 
-    #[test]
-    fn report_schema_is_closed_and_parsing_rejects_unknown_fields() {
         let schema = schema();
         assert_eq!(schema.schema["additionalProperties"], false);
         let ok = r#"{"status":"done","summary":"s","checks_claimed":[{"command":"x","passed":true}],"open_questions":[]}"#;
         assert_eq!(FinalReport::parse(ok).unwrap().checks_claimed.len(), 1);
-        assert!(
-            FinalReport::parse(
-                r#"{"status":"maybe","summary":"s","checks_claimed":[],"open_questions":[]}"#
-            )
-            .is_err()
-        );
-        assert!(
-            FinalReport::parse(
-                r#"{"status":"done","summary":"s","checks_claimed":[],"open_questions":[],"x":1}"#
-            )
-            .is_err()
-        );
-        assert!(FinalReport::parse("done!").is_err());
+        for bad in [
+            r#"{"status":"maybe","summary":"s","checks_claimed":[],"open_questions":[]}"#,
+            r#"{"status":"done","summary":"s","checks_claimed":[],"open_questions":[],"x":1}"#,
+            "done!",
+        ] {
+            assert!(FinalReport::parse(bad).is_err(), "{bad}");
+        }
     }
 }

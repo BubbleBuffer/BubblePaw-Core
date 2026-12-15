@@ -119,51 +119,63 @@ fn texts(messages: &[Message]) -> Vec<(Role, String)> {
 }
 
 #[tokio::test]
-async fn one_reply_finishes_the_run_and_is_journalled() {
-    let steps = vec![ScriptedStep::Text {
-        text: "hello there".into(),
-    }];
-    let f = fixture(steps, None);
-    let token = CancellationToken::new();
-    let outcome = f.host.run("hi", &LoopOptions::default(), &token).await;
-    assert_eq!(outcome.status, "completed");
-    assert_eq!(outcome.text.as_deref(), Some("hello there"));
+async fn runs_replies_and_tool_rounds_with_journal_and_live_events() {
+    let reply_f = fixture(
+        vec![ScriptedStep::Text {
+            text: "hello there".into(),
+        }],
+        None,
+    );
+    let reply_out = reply_f
+        .host
+        .run("hi", &LoopOptions::default(), &CancellationToken::new())
+        .await;
     assert_eq!(
-        texts(&f.host.journal.transcript()),
+        (reply_out.status.as_str(), reply_out.text.as_deref()),
+        ("completed", Some("hello there"))
+    );
+    assert_eq!(
+        texts(&reply_f.host.journal.transcript()),
         [
             (Role::User, "hi".into()),
             (Role::Assistant, "hello there".into())
         ]
     );
-}
 
-#[tokio::test]
-async fn a_tool_call_runs_and_its_result_reaches_the_next_request() {
     let f = fixture(echo_calls(1), None);
-    let token = CancellationToken::new();
-    let outcome = f.host.run("go", &LoopOptions::default(), &token).await;
-    assert_eq!(outcome.status, "completed");
-    assert_eq!(outcome.text.as_deref(), Some("done"));
+    let outcome = f
+        .host
+        .run("go", &LoopOptions::default(), &CancellationToken::new())
+        .await;
+    assert_eq!(
+        (outcome.status.as_str(), outcome.text.as_deref()),
+        ("completed", Some("done"))
+    );
     assert_eq!(*f.tool.inputs.lock().unwrap(), [json!({"text": "hi"})]);
-    // The result is journalled, between the call and the final reply.
     let results = f.host.journal.tool_results();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].tool_call_id.as_deref(), Some("call-0"));
-    assert_eq!(results[0].text(), "echo: hi");
-    let transcript = f.host.journal.transcript();
-    let roles: Vec<_> = transcript.iter().map(|m| m.role.clone()).collect();
+    assert_eq!(
+        (
+            results[0].tool_call_id.as_deref(),
+            results[0].text().as_ref()
+        ),
+        (Some("call-0"), "echo: hi")
+    );
+    let roles: Vec<_> = f
+        .host
+        .journal
+        .transcript()
+        .iter()
+        .map(|m| m.role.clone())
+        .collect();
     assert_eq!(
         roles,
         [Role::User, Role::Assistant, Role::Tool, Role::Assistant]
     );
-    // The second request carries the call and its result.
     let requests = f.provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    let sent = &requests[1].messages;
-    assert_eq!(sent[1].tool_calls[0].id, "call-0");
-    assert_eq!(sent[2].text(), "echo: hi");
-    // The tool's start and end are journalled in order; live events show only
-    // the requests, because the loop leaves a model call's tool events to the journal.
+    assert_eq!(requests[1].messages[1].tool_calls[0].id, "call-0");
+    assert_eq!(requests[1].messages[2].text(), "echo: hi");
     let events: Vec<_> = f
         .host
         .journal
@@ -175,8 +187,10 @@ async fn a_tool_call_runs_and_its_result_reaches_the_next_request() {
         })
         .collect();
     assert_eq!(events, ["started call-0", "finished call-0"]);
-    let live = f.host.events.take();
-    let requests_shown = live
+    let requests_shown = f
+        .host
+        .events
+        .take()
         .iter()
         .filter(|event| matches!(event, LiveEvent::ModelRequestStarted))
         .count();
@@ -184,35 +198,37 @@ async fn a_tool_call_runs_and_its_result_reaches_the_next_request() {
 }
 
 #[tokio::test]
-async fn a_denied_call_does_not_run_and_the_model_reads_the_denial() {
+async fn enforces_tool_gate_denial_and_round_limits() {
     let f = fixture(echo_calls(1), None);
     let host = f.host.with_gate(Arc::new(DenyAll));
-    let token = CancellationToken::new();
-    let outcome = host.run("go", &LoopOptions::default(), &token).await;
+    let outcome = host
+        .run("go", &LoopOptions::default(), &CancellationToken::new())
+        .await;
     assert_eq!(outcome.status, "completed");
     assert!(f.tool.inputs.lock().unwrap().is_empty());
     let result = &host.journal.tool_results()[0];
-    assert!(result.is_error);
-    assert_eq!(result.text(), "denied by test gate");
-    let requests = f.provider.requests.lock().unwrap();
-    assert_eq!(requests[1].messages[2].text(), "denied by test gate");
-}
+    assert!(result.is_error && result.text() == "denied by test gate");
+    assert_eq!(
+        f.provider.requests.lock().unwrap()[1].messages[2].text(),
+        "denied by test gate"
+    );
 
-#[tokio::test]
-async fn the_round_limit_stops_a_model_that_keeps_calling_tools() {
-    let f = fixture(echo_calls(10), None);
+    let limited = fixture(echo_calls(10), None);
     let options = LoopOptions {
         max_rounds: Some(2),
         ..Default::default()
     };
-    let outcome = f.host.run("go", &options, &CancellationToken::new()).await;
+    let outcome = limited
+        .host
+        .run("go", &options, &CancellationToken::new())
+        .await;
     assert_eq!(outcome.status, "failed");
     let error = outcome.error.unwrap();
     assert!(
         error.contains("Maximum model/tool rounds reached"),
         "{error}"
     );
-    assert_eq!(f.tool.inputs.lock().unwrap().len(), 2);
+    assert_eq!(limited.tool.inputs.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

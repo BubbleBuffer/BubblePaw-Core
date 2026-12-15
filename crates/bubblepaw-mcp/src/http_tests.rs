@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn mirrored_headers_encode_controls_unicode_whitespace_and_literal_sentinel() {
+fn header_mirroring_and_annotation_validation() {
     for value in ["hello", "", "42", "true", "a\tb"] {
         assert_eq!(encode_header(value).unwrap().to_str().unwrap(), value);
     }
@@ -17,10 +17,7 @@ fn mirrored_headers_encode_controls_unicode_whitespace_and_literal_sentinel() {
             format!("=?base64?{}?=", STANDARD.encode(value))
         );
     }
-}
 
-#[test]
-fn annotation_validation_requires_unique_primitive_properties_paths() {
     let valid = json!({"type":"object","properties":{"nested":{"type":"object","properties":{
         "value":{"type":"integer","x-mcp-header":"Value"}}}}});
     let mut headers = Vec::new();

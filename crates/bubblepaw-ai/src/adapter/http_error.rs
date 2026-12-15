@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_400_preserves_provider_validation_error_and_redacts_credentials() {
+    fn error_diagnostics_and_lines_redact_every_secret_and_bound_output() {
         let body = json!({"type":"error","error":{
             "type":"invalid_request_error", "code":"invalid_thinking",
             "message":"thinking requires a signed block; x-api-key: synthetic-key; Authorization: Bearer echoed-token",
@@ -321,35 +321,26 @@ mod tests {
         for secret in ["synthetic-key", "echoed-token", "other-secret"] {
             assert!(!error.contains(secret), "{error}");
         }
-    }
 
-    #[test]
-    fn fallback_body_redacts_nested_secret_fields_and_auth_text() {
-        let body = br#"{"details":{"api_key":"hidden","Authorization":"Bearer auth-secret"},"body":"rejected api_key=inline-secret and Bearer message-secret"}"#;
-        let error = diagnostic("Responses", 400, body, &[]);
+        let nested = br#"{"details":{"api_key":"hidden","Authorization":"Bearer auth-secret"},"body":"rejected api_key=inline-secret and Bearer message-secret"}"#;
+        let error = diagnostic("Responses", 400, nested, &[]);
         assert!(error.contains("rejected"));
         for secret in ["hidden", "auth-secret", "inline-secret", "message-secret"] {
             assert!(!error.contains(secret), "{error}");
         }
-    }
 
-    #[test]
-    fn raw_body_is_bounded_and_utf8_safe() {
-        let body = format!(
+        let raw = format!(
             "Authorization: Bearer raw-secret\nCookie: session=cookie-secret; csrf=csrf-secret\n{}",
             "é".repeat(5000)
         );
-        let error = diagnostic("Chat completions", 400, body.as_bytes(), &[]);
+        let error = diagnostic("Chat completions", 400, raw.as_bytes(), &[]);
         for secret in ["raw-secret", "cookie-secret", "csrf-secret"] {
             assert!(!error.contains(secret));
         }
         assert!(error.len() <= MAX_DIAGNOSTIC_BYTES);
         assert!(error.ends_with("[truncated]"));
         assert_eq!(diagnostic("Messages", 503, &[], &[]), "Messages HTTP 503");
-    }
 
-    #[test]
-    fn redacted_line_hides_keys_env_values_and_opaque_strings() {
         let opaque = "Q".repeat(48);
         let text = format!(
             "Unknown option   --foo: Bearer bearer-secret sk-ant-oat01-keysecret ANTHROPIC_API_KEY=env-secret jwt eyJhbGciOiJIUzI1NiJ9.e30.sig {opaque} configured-secret path /home/dev/work/a/b"

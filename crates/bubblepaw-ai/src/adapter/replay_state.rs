@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn responses_replay_is_byte_exact_with_mixed_items_and_json_formatting() {
+    fn responses_and_messages_replay_slim_and_hydrate_byte_exact() {
         let raw = "{ \n \"z\" : \"large-value\", \"a\" : [true,1,\"π\"] }";
         let items = json!([
             {"type":"reasoning","id":"opaque-r","encrypted_content":"signed+/==","summary":[{"type":"summary_text","text":"plan"}]},
@@ -295,10 +295,7 @@ mod tests {
             serde_json::to_vec(&hydrate(&state, text, &calls).unwrap()).unwrap(),
             serde_json::to_vec(&items).unwrap()
         );
-    }
 
-    #[test]
-    fn messages_replay_preserves_interleaved_text_calls_and_signed_thinking() {
         let blocks = json!([
             {"type":"thinking","thinking":"plan","signature":"sig+/==","extra":{"keep":true}},
             {"type":"text","text":"α"},
@@ -306,24 +303,20 @@ mod tests {
             {"type":"redacted_thinking","data":"opaque-data"},
             {"type":"text","text":"β"}
         ]);
-        let calls = [call()];
-        let state = slim(
+        let mstate = slim(
             json!({"adapter":"anthropic-messages","content":blocks}),
             "αβ",
             &calls,
         )
         .unwrap();
-        assert!(!state.to_string().contains("large-value"));
-        assert!(state["content"][1].get("text").is_none());
+        assert!(!mstate.to_string().contains("large-value"));
+        assert!(mstate["content"][1].get("text").is_none());
         assert_eq!(
-            serde_json::to_vec(&hydrate(&state, "αβ", &calls).unwrap()).unwrap(),
+            serde_json::to_vec(&hydrate(&mstate, "αβ", &calls).unwrap()).unwrap(),
             serde_json::to_vec(&blocks).unwrap()
         );
-    }
 
-    #[test]
-    fn legacy_reads_keep_full_state_and_ignore_different_message_projection() {
-        for (adapter, field, blocks) in [
+        for (adapter, field, legacy_blocks) in [
             (
                 "responses",
                 "items",
@@ -335,11 +328,34 @@ mod tests {
                 json!([{"type":"text","text":"legacy"}]),
             ),
         ] {
-            let mut state = json!({"adapter":adapter});
-            state[field] = blocks.clone();
-            let before = state.clone();
-            assert_eq!(json!(hydrate(&state, "projection", &[]).unwrap()), blocks);
-            assert_eq!(state, before);
+            let mut lstate = json!({"adapter":adapter});
+            lstate[field] = legacy_blocks.clone();
+            let before = lstate.clone();
+            assert_eq!(
+                json!(hydrate(&lstate, "projection", &[]).unwrap()),
+                legacy_blocks
+            );
+            assert_eq!(lstate, before);
+        }
+
+        for raw in [
+            r#"{ "x": "\u03c0", "n": 1.0e+1 }"#,
+            r#"{"x":"old","x":"new"}"#,
+            "null",
+            "{}",
+        ] {
+            let call = ToolCall {
+                id: "c".into(),
+                name: "f".into(),
+                arguments: serde_json::from_str(raw).unwrap(),
+            };
+            let estate = slim(
+                json!({"adapter":"responses","items":[{"type":"function_call","call_id":"c","name":"f","arguments":raw}]}),
+                "",
+                std::slice::from_ref(&call),
+            )
+            .unwrap();
+            assert_eq!(hydrate(&estate, "", &[call]).unwrap()[0]["arguments"], raw);
         }
     }
 
@@ -354,23 +370,5 @@ mod tests {
             hydrate(&state, "", &[projected]).unwrap()[0]["arguments"],
             "{\"preview\":\"clipped\"}"
         );
-    }
-
-    #[test]
-    fn alternate_escapes_duplicate_keys_and_numbers_replay_exactly() {
-        for raw in [
-            r#"{ "x": "\u03c0", "n": 1.0e+1 }"#,
-            r#"{"x":"old","x":"new"}"#,
-            "null",
-            "{}",
-        ] {
-            let call = ToolCall {
-                id: "c".into(),
-                name: "f".into(),
-                arguments: serde_json::from_str(raw).unwrap(),
-            };
-            let state = slim(json!({"adapter":"responses","items":[{"type":"function_call","call_id":"c","name":"f","arguments":raw}]}), "", std::slice::from_ref(&call)).unwrap();
-            assert_eq!(hydrate(&state, "", &[call]).unwrap()[0]["arguments"], raw);
-        }
     }
 }

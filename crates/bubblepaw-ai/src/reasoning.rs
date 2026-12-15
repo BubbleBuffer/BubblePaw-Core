@@ -79,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_replay_defaults_to_tool_loop_with_explicit_overrides() -> Result<()> {
+    fn reasoning_replay_defaults_and_origin_preservation() -> Result<()> {
         assert_eq!(ReasoningReplay::default(), ReasoningReplay::ToolLoop);
         for (name, policy) in [
             ("none", ReasoningReplay::None),
@@ -93,11 +93,7 @@ mod tests {
             );
             assert_eq!(serde_json::to_value(policy)?, json!(name));
         }
-        Ok(())
-    }
 
-    #[test]
-    fn origin_never_changes_artifact_or_prior_metadata() -> Result<()> {
         let opaque = json!({"encrypted_content":"opaque+/=雪","id":"reason","unknown":{"n":-0.0}});
         let state = with_provider_state_origin(
             json!({"adapter":"responses","items":[opaque.clone()]}),

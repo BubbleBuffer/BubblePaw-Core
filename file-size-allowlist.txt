@@ -9,6 +9,6 @@ crates/bubblepaw-core/src/store_cold.rs 544
 crates/bubblepaw-core/tests/context/context_episodes.rs 884
 crates/bubblepaw-mcp/src/host.rs 762
 crates/bubblepaw-mcp/src/http.rs 1377
-crates/bubblepaw-mcp/tests/http.rs 1849
-crates/bubblepaw-mcp/tests/protocol/stdio.rs 1010
+crates/bubblepaw-mcp/tests/http.rs 1063
+crates/bubblepaw-mcp/tests/protocol/stdio.rs 811
 extensions/claude-code/src/provider.ts 796

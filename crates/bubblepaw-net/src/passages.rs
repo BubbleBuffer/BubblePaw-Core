@@ -155,7 +155,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn structural_numbers_and_bm25_find_passage_seven() {
+    fn passages_split_rank_and_bound_unicode() {
         let text: String = (1..=10)
             .map(|number| {
                 format!(
@@ -182,15 +182,16 @@ mod tests {
                 .iter()
                 .all(|p| p.text.split_whitespace().count() <= 301)
         );
-    }
 
-    #[test]
-    fn long_tokens_and_unicode_offsets_are_bounded() {
-        let text = "🐾".repeat(10_000);
-        let passages = split(&text);
-        assert_eq!(passages.len(), 5);
-        assert!(passages.iter().all(|p| p.text.chars().count() <= MAX_CHARS));
-        assert_eq!(passages.last().unwrap().end_offset, 10_000);
-        assert_eq!(overlapping(&passages, 2399, 2401).len(), 2);
+        let unicode = "🐾".repeat(10_000);
+        let u_passages = split(&unicode);
+        assert_eq!(u_passages.len(), 5);
+        assert!(
+            u_passages
+                .iter()
+                .all(|p| p.text.chars().count() <= MAX_CHARS)
+        );
+        assert_eq!(u_passages.last().unwrap().end_offset, 10_000);
+        assert_eq!(overlapping(&u_passages, 2399, 2401).len(), 2);
     }
 }
