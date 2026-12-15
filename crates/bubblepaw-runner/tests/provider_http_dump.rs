@@ -67,6 +67,11 @@ fn raw_http_dumps_local_transports() {
             "{mode}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        // A wrong `--exact` name would run nothing and still exit 0.
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("running 1 test"),
+            "{mode}: the child test did not run"
+        );
     }
 }
 

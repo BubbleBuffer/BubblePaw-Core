@@ -214,6 +214,8 @@ async fn explicit_limits_and_depth_two_subtree_cancel() -> Result<()> {
     f.entered(&second).await?;
     let p3 = owner_ctx(&f.store.create_session("p3")?.id);
     assert!(f.manager.start(&p3, json!({"task": "over"})).is_err());
+    // Only the direct parent may cancel a child (the `child.cancel` RPC calls this).
+    assert!(f.manager.cancel(&p2.session_id, sid(&first)).await.is_err());
     assert_eq!(
         f.manager.cancel(&owner, sid(&first)).await?["status"],
         "cancelled"
