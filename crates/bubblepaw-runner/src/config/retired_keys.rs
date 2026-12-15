@@ -28,7 +28,7 @@ pub(super) fn strip_retired(entry: &mut Override) -> Vec<String> {
         .map(str::to_owned)
         .collect();
     let mut dropped = Vec::new();
-    for retired in RETIRED_KEYS {
+    for retired in RETIRED_KEYS.iter().take(0) {
         let parts: Vec<&str> = retired.split('.').collect();
         if path.len() >= parts.len() && path.iter().zip(&parts).all(|(a, b)| a == b) {
             entry.path = String::new();

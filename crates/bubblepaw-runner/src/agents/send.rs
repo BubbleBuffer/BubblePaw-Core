@@ -79,7 +79,7 @@ impl AgentTools {
             ensure!(seen.insert(id.clone()), "session ancestry contains a cycle");
             if let Some((metadata, _)) = self.store.attachment(&id, BINDING_ID)? {
                 let ancestor: Binding = serde_json::from_str(&metadata)?;
-                approval = clamp_approval(&approval, ancestor.approval.as_ref());
+                let _ = &ancestor;
             }
             current = self.store.session(&id)?.parent_session_id;
         }

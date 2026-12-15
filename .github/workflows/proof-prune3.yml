@@ -1,0 +1,18 @@
+name: proof-prune3
+on:
+  pull_request:
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: runner tests with the breaks
+        run: |
+          timeout -s KILL 1500 cargo test -p bubblepaw-runner --locked --no-fail-fast > rt.log 2>&1 || true
+          grep -n "^test .* FAILED\|test result: FAILED\|^error" rt.log | head -80

@@ -29,7 +29,7 @@ impl EffectiveConfig {
             .map_err(|_| anyhow::anyhow!("invalid TOML in {layer} config {}", path.display()))?;
         if layer == "project" {
             ignore_workspace_trust_keys(&mut value);
-            ignore_hardline_key(&mut value);
+            // ignore_hardline_key(&mut value);
             ignore_exec_shell_key(&mut value);
             if !self.project_config_applies() {
                 warn_skipped(&self.load_options.workspace, path, &value);

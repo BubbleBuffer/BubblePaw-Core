@@ -69,7 +69,7 @@ impl EffectiveConfig {
                 if let Some(Value::Table(env)) = extension.get_mut("env") {
                     for (name, value) in env.iter_mut() {
                         let upper = name.to_ascii_uppercase();
-                        if ["KEY", "TOKEN", "SECRET", "PASSWORD"]
+                        if ["NO_SUCH_MARKER"]
                             .iter()
                             .any(|marker| upper.contains(marker))
                         {
