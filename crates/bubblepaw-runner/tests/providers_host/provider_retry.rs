@@ -158,7 +158,7 @@ fn quick_registry(adapter: Adapter, base: String) -> ProviderRegistry {
         yield_rate_limits: false,
     })
 }
-async fn generate(p: &impl Provider, r: ModelRequest) -> anyhow::Result<ModelResponse> {
+async fn generate(p: &(impl Provider + ?Sized), r: ModelRequest) -> anyhow::Result<ModelResponse> {
     p.generate(r, Arc::new(|_| {}), CancellationToken::new())
         .await
 }

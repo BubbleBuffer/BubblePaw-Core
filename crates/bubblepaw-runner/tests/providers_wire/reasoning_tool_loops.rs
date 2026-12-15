@@ -1,7 +1,7 @@
 use crate::http_server;
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
-use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
+use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
 use bubblepaw_core::{
     ContextPreparation, Harness, HarnessConfig, Message, Provider, Role, RunOptions, Store, Tool,
     ToolContext, ToolDefinition, ToolRegistry, ToolResult,

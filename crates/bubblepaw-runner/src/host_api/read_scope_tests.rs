@@ -324,3 +324,120 @@ fn read_checks_do_not_bind_legacy_chats_restore_archives_or_commit_transactions(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without_writes()
+-> Result<()> {
+    use bubblepaw_core::{
+        ContextEpisode, ContextSubjectChapter, EpisodeBatch, Message, Role, SubjectChapterStatus,
+    };
+    let root = tempfile::tempdir()?;
+    let store = Store::open_data_dir(root.path().join("data"))?;
+    let own = store.create_session_with_workspace("own", root.path())?;
+    let other = store.create_session_with_workspace("other", root.path())?;
+    let first = Message::new(&own.id, Role::User, "question".into());
+    let last = Message::new(&own.id, Role::Assistant, "answer".into());
+    store.append_batch(&[first.clone(), last.clone()])?;
+    store.save_episode_batch(&EpisodeBatch {
+        episode: ContextEpisode {
+            id: "episode".into(),
+            session_id: own.id.clone(),
+            ordinal: 1,
+            first_message_id: first.id.clone(),
+            last_message_id: last.id.clone(),
+            source_tokens: 100,
+            cap: 20,
+            origin_request_id: None,
+            title: "Episode".into(),
+            summary: "Retained facts".into(),
+            model: "scripted".into(),
+            usage: None,
+            reasoning: None,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            chapter_id: "chapter".into(),
+        },
+        decisions: Vec::new(),
+        open_chapter: ContextSubjectChapter {
+            id: "chapter".into(),
+            session_id: own.id.clone(),
+            ordinal: 1,
+            first_episode_ordinal: 1,
+            last_episode_ordinal: 1,
+            status: SubjectChapterStatus::Open,
+            description: None,
+            summary: None,
+            related_ids: Vec::new(),
+            related_evidence: Vec::new(),
+            decisions: None,
+            sections: None,
+            model: None,
+            usage: None,
+            reasoning: None,
+        },
+        closed_chapter: None,
+        close_after_episode: None,
+        expected_previous_coverage: None,
+    })?;
+    let ctx = HostCtx::for_store(store.clone(), root.path());
+    let summary = json!({"session_id":own.id,"kind":"episode","id":"episode"});
+    assert_eq!(
+        read(&ctx, "context.summary", summary.clone()).await?["summary"],
+        "Retained facts"
+    );
+    let (s0, s1) = (
+        store.message_seq(&own.id, &first.id)?,
+        store.message_seq(&own.id, &last.id)?,
+    );
+    let before = store.storage_stats()?;
+    let (sid, mid) = (&own.id, &first.id);
+    for (method, params) in [
+        // An episode id from another session, an unknown kind and a blank id.
+        (
+            "context.summary",
+            json!({"session_id":other.id,"kind":"episode","id":"episode"}),
+        ),
+        (
+            "context.summary",
+            json!({"session_id":sid,"kind":"unsupported","id":"episode"}),
+        ),
+        (
+            "context.summary",
+            json!({"session_id":sid,"kind":"episode","id":" "}),
+        ),
+        // Ranges: one bound, reversed, negative, mixed seq and ids, unknown id, bad limits.
+        ("history.range", json!({"session_id":sid,"first_seq":s0})),
+        (
+            "history.range",
+            json!({"session_id":sid,"first_seq":s1,"last_seq":s0}),
+        ),
+        (
+            "history.range",
+            json!({"session_id":sid,"first_seq":-1,"last_seq":1}),
+        ),
+        (
+            "history.range",
+            json!({"session_id":sid,"first_seq":0,"last_seq":10,"first_message_id":mid,"last_message_id":last.id}),
+        ),
+        (
+            "history.range",
+            json!({"session_id":sid,"first_message_id":mid,"last_message_id":"missing"}),
+        ),
+        (
+            "history.range",
+            json!({"session_id":sid,"first_seq":0,"last_seq":10,"limit":0}),
+        ),
+        (
+            "history.range",
+            json!({"session_id":sid,"first_seq":0,"last_seq":10,"limit":1001}),
+        ),
+    ] {
+        assert!(
+            read(&ctx, method, params.clone()).await.is_err(),
+            "{method} {params}"
+        );
+    }
+    let after = store.storage_stats()?;
+    assert_eq!(after.transaction_count, before.transaction_count);
+    assert_eq!(after.chat_transaction_count, before.chat_transaction_count);
+    Ok(())
+}

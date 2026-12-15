@@ -4,6 +4,10 @@ use bubblepaw_core::{CancellationToken, ToolDefinition};
 use serde_json::json;
 use std::path::Path;
 
+fn noop() -> bubblepaw_core::StreamCallback {
+    Arc::new(|_| {})
+}
+
 fn scripted_config(workspace: &Path, provider: &str, model: &str) -> EffectiveConfig {
     let providers: toml::Value =
         toml::from_str(&format!("[{provider}]\nkind='scripted'\n")).unwrap();
@@ -57,12 +61,11 @@ async fn retained_request_binding_and_account_reload_preserve_generation_and_att
         ("demo/scripted", "replacement/scripted")
     );
 
-    let noop = Arc::new(|_| {});
     assert_eq!(
         old_p
             .generate(
                 scripted_request(&old_model),
-                noop.clone(),
+                noop(),
                 CancellationToken::new()
             )
             .await
@@ -74,7 +77,7 @@ async fn retained_request_binding_and_account_reload_preserve_generation_and_att
     let err = live
         .generate(
             scripted_request(&old_model),
-            noop.clone(),
+            noop(),
             CancellationToken::new(),
         )
         .await
@@ -87,7 +90,7 @@ async fn retained_request_binding_and_account_reload_preserve_generation_and_att
         new_p
             .generate(
                 scripted_request(&new_model),
-                noop.clone(),
+                noop(),
                 CancellationToken::new()
             )
             .await
@@ -112,13 +115,9 @@ async fn retained_request_binding_and_account_reload_preserve_generation_and_att
         None,
         bubblepaw_core::RequestKind::Main,
         async {
-            old.generate(
-                scripted_request(&model),
-                noop.clone(),
-                CancellationToken::new(),
-            )
-            .await?;
-            new.generate(scripted_request(&model), noop, CancellationToken::new())
+            old.generate(scripted_request(&model), noop(), CancellationToken::new())
+                .await?;
+            new.generate(scripted_request(&model), noop(), CancellationToken::new())
                 .await?;
             Ok::<_, anyhow::Error>(())
         },
@@ -153,13 +152,8 @@ async fn vendor_namespace_canonicalization_and_removed_main_route_guard() {
             .contains(&model)
     );
     assert!(live.snapshot().settings.roles.approver.models.is_empty());
-    let noop = Arc::new(|_| {});
     provider
-        .generate(
-            scripted_request(&model),
-            noop.clone(),
-            CancellationToken::new(),
-        )
+        .generate(scripted_request(&model), noop(), CancellationToken::new())
         .await
         .unwrap();
 
@@ -178,17 +172,13 @@ async fn vendor_namespace_canonicalization_and_removed_main_route_guard() {
             .contains(&model)
     );
     provider
-        .generate(
-            scripted_request(&model),
-            noop.clone(),
-            CancellationToken::new(),
-        )
+        .generate(scripted_request(&model), noop(), CancellationToken::new())
         .await
         .unwrap();
     let err = live
         .generate(
             scripted_request("vendor/next"),
-            noop,
+            noop(),
             CancellationToken::new(),
         )
         .await

@@ -66,6 +66,7 @@ impl Fixture {
             .unwrap()
             .register(&mut tools, false, &store)
             .unwrap();
+        bubblepaw_runner::todo::register(&mut tools, store.clone()).unwrap();
         let art = Arc::new(ArtifactStore::new(root.path(), data.path().join("artifacts")).unwrap());
         Arc::new(CodeMode::new(root.path().to_owned(), art).unwrap())
             .register(&mut tools, &store)
@@ -316,4 +317,28 @@ async fn replacement_symlink_conflicts_without_touching_target() {
     let res = f.rw(&f.first());
     assert!(res.conflicts.len() == 1 && res.conflicts[0].reason.contains("symlink"));
     assert_eq!(fs::read(&target).unwrap(), b"two\n");
+}
+
+#[tokio::test]
+async fn rewind_fork_takes_the_target_todo_list_and_leaves_the_source_alone() {
+    let f = Fixture::new();
+    f.w("a", "original\n");
+    let (a, b) = (
+        json!([{"text":"A","status":"pending"}]),
+        json!([{"text":"B","status":"done"}]),
+    );
+    let todos = |sid: &str| {
+        serde_json::to_value(bubblepaw_runner::todo::list(&f.store, sid).unwrap()).unwrap()
+    };
+    f.code(&format!("return await tools.todo({{items:{a}}});"))
+        .await;
+    let edit = json!({"path":"a","old_string":"original","new_string":"changed"});
+    f.code(&format!(
+        "await tools.todo({{items:{b}}}); return await tools.edit({edit});"
+    ))
+    .await;
+    let res = f.rw(&f.latest());
+    assert!(res.conflicts.is_empty() && res.restored == ["a"] && f.r("a") == "original\n");
+    assert_eq!(todos(&res.session_id), a);
+    assert_eq!(todos(&f.session), b);
 }
