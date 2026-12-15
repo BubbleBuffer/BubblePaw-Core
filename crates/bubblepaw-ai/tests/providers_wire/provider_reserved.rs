@@ -302,13 +302,9 @@ async fn legacy_output_schema_never_reaches_provider_wire_and_effort_is_preserve
         }
         // Invalid legacy schema also stays off the wire and does not fail transport.
         let mut invalid = request(0);
-        invalid.output_schema = Some(
-            JsonSchema::new(
-                "answer",
-                json!({"type":"object","properties":{"child":{"type":"object"}}}),
-            )
-            .unwrap(),
-        );
+        invalid.output_schema = Some(JsonSchema::new("answer", schema.clone()).unwrap());
+        invalid.output_schema.as_mut().unwrap().schema =
+            json!({"type":"object","properties":{"child":{"type":"object"}}});
         provider
             .generate(invalid, Arc::new(|_| {}), CancellationToken::new())
             .await

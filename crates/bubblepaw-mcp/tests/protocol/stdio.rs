@@ -535,7 +535,7 @@ async fn env_cwd_and_client_env_isolation_and_redaction() {
     )
     .await;
     assert!(mhost.warnings().is_empty(), "{:?}", mhost.warnings());
-    let read_env = |server: &str, name: &str| {
+    let read_env = |server: &'static str, name: &'static str| {
         let t = mhost
             .tools()
             .into_iter()

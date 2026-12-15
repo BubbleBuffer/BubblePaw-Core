@@ -281,7 +281,7 @@ mod tests {
         let truncated = tracker.advance("s", &[message("z", "summary")]);
         assert_ne!(truncated.epoch, front.epoch);
         assert_eq!(truncated.rewritten_from, None);
-        let other = tracker.advance("other", &[a.clone()]);
+        let other = tracker.advance("other", std::slice::from_ref(&a));
         assert_ne!(other.epoch, truncated.epoch);
         assert_eq!(other.rewritten_from, None);
 
