@@ -127,7 +127,7 @@ async fn until<F: Fn(&HarnessEvent) -> bool>(
     .expect("event")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_seq_and_follow_have_no_gap_or_duplicate() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("archive.sqlite");

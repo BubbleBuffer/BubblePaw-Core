@@ -587,12 +587,15 @@ async fn steering_and_followups_are_durable_survive_reopen_and_join_preparation(
     struct PausedPrep {
         entered: Notify,
         release: Notify,
+        paused: AtomicUsize,
     }
     #[async_trait]
     impl ContextPreparation for PausedPrep {
         async fn prepare(&self, call: PrepareCall<'_>) -> Result<PreparedContext> {
-            self.entered.notify_one();
-            self.release.notified().await;
+            if self.paused.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
             Ok(PreparedContext {
                 request: call.request,
                 usage: None,
@@ -609,6 +612,7 @@ async fn steering_and_followups_are_durable_survive_reopen_and_join_preparation(
     let ctx = Arc::new(PausedPrep {
         entered: Notify::new(),
         release: Notify::new(),
+        paused: AtomicUsize::new(0),
     });
     let prov2 = ScriptProvider::new(vec![answer("r1"), answer("r2")]);
     let agent2 = Harness::new(
