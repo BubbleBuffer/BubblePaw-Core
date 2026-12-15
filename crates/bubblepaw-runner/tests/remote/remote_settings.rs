@@ -19,14 +19,14 @@ use serde_json::json;
 use std::path::Path;
 
 fn load_config(root: &Path, config_file: &Path) -> anyhow::Result<HostConfig> {
-    HostConfig::load(ConfigOptions {
+    Ok(HostConfig::load(ConfigOptions {
         workspace: Some(root.to_owned()),
         data_dir: Some(root.join("data")),
         config_file: Some(config_file.to_owned()),
         home: None,
         env: Some(Vec::new()),
         overrides: Vec::new(),
-    })
+    })?)
 }
 
 async fn start_host(root: &Path, config_path: &Path, extra: &str) -> anyhow::Result<HostContext> {

@@ -141,9 +141,12 @@ async fn native_tools_edit_approval_and_console_budgets() {
             if is_exec {
                 let msg = crate::test_support::last_tool(&f.store, &f.session);
                 if denied {
-                    assert!(msg.text_has("Denied") && !f._root.path().join("bg.txt").exists());
+                    assert!(
+                        msg.into_text().contains("Denied")
+                            && !f._root.path().join("bg.txt").exists()
+                    );
                 } else {
-                    assert!(msg.text_has("process:"));
+                    assert!(msg.into_text().contains("process:"));
                 }
             } else {
                 assert_eq!(
@@ -178,7 +181,8 @@ async fn native_tools_edit_approval_and_console_budgets() {
             .unwrap();
         assert!(
             crate::test_support::last_tool(&f.store, &f.session)
-                .text_has("Blocked by hardline rule")
+                .into_text()
+                .contains("Blocked by hardline rule")
         );
     }
 

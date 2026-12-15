@@ -70,7 +70,10 @@ async fn signed_messages_endpoint_guard() {
     live.generate(legacy.clone(), noop(), CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(m1.raw.lock().unwrap()[1], m1.raw.lock().unwrap()[2]);
+    {
+        let raw = m1.raw.lock().unwrap();
+        assert_eq!(raw[1], raw[2], "upgrade changed signed request bytes");
+    }
 
     let mut foreign_model = legacy.clone();
     foreign_model.model = "fixture/other".into();

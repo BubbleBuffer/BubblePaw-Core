@@ -22,9 +22,11 @@ use std::{
     time::Duration,
 };
 
+type Reply = (StatusCode, &'static str, String);
+
 #[derive(Clone)]
 struct Fixture {
-    replies: Arc<Mutex<VecDeque<(StatusCode, &'static str, String)>>>,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
     requests: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
 }
 
@@ -286,6 +288,7 @@ async fn request_shape_cache_prefix_effort_and_tool_round_trip() {
         reqs[3].1["messages"][1]["content"][0]["cache_control"],
         json!({"type":"ephemeral"})
     );
+    drop(reqs);
     server.abort();
 
     let efforts = [

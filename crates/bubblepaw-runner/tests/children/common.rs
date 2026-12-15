@@ -136,7 +136,7 @@ pub fn make_repl(dir: &Path) -> Result<Arc<CodeMode>> {
     Ok(Arc::new(CodeMode::new(
         dir.to_owned(),
         Arc::new(ArtifactStore::new(dir, dir.join("artifacts"))?),
-    )))
+    )?))
 }
 pub fn js_host_tools(
     dir: &Path,

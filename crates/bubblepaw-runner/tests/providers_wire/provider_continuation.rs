@@ -391,7 +391,7 @@ async fn messages_unsigned_cut_thinking_omitted_and_stays_excluded() {
             Some(json!({"output_tokens":5})),
         ),
         msg_blocks(
-            &[call.clone()],
+            std::slice::from_ref(&call),
             "tool_use",
             Some(json!({"output_tokens":5})),
         ),
