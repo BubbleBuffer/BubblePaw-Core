@@ -45,7 +45,11 @@ impl Provider for Talk {
         if r < self.rounds {
             return Ok(ModelResponse {
                 text,
-                tool_calls: vec![call(&format!("call-{r}"), "echo", serde_json::json!({}))],
+                tool_calls: vec![call(
+                    &format!("call-{}-{r}", self.rounds),
+                    "echo",
+                    serde_json::json!({}),
+                )],
                 ..Default::default()
             });
         }

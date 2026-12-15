@@ -167,28 +167,29 @@ async fn incomplete_reply_resume_vs_next_turn_and_oversized_drop() -> Result<()>
     harness
         .prompt(&session.id, "two", RunOptions::default())
         .await?;
-    let requests = provider.requests.lock().unwrap();
-    let shape = |r: &ModelRequest| -> Vec<_> {
-        r.messages
-            .iter()
-            .map(|m| (m.role.clone(), m.text().into_owned(), m.incomplete))
-            .collect()
-    };
-    assert_eq!(shape(&requests[1]), shape(&requests[0]));
-    assert_eq!(
-        shape(&requests[2]),
-        vec![
-            (Role::User, "one".into(), None),
-            (
-                Role::Assistant,
-                "Hello".into(),
-                Some(IncompleteReason::Error)
-            ),
-            (Role::Assistant, "again".into(), None),
-            (Role::User, "two".into(), None),
-        ]
-    );
-    drop(requests);
+    {
+        let requests = provider.requests.lock().unwrap();
+        let shape = |r: &ModelRequest| -> Vec<_> {
+            r.messages
+                .iter()
+                .map(|m| (m.role.clone(), m.text().into_owned(), m.incomplete))
+                .collect()
+        };
+        assert_eq!(shape(&requests[1]), shape(&requests[0]));
+        assert_eq!(
+            shape(&requests[2]),
+            vec![
+                (Role::User, "one".into(), None),
+                (
+                    Role::Assistant,
+                    "Hello".into(),
+                    Some(IncompleteReason::Error)
+                ),
+                (Role::Assistant, "again".into(), None),
+                (Role::User, "two".into(), None),
+            ]
+        );
+    }
 
     // Oversized partial reply exceeding max_request_bytes is dropped whole.
     let small = Store::in_memory()?;
