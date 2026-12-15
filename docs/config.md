@@ -575,9 +575,9 @@ enabled = true                        # live: false leaves this one skill out of
 
 [context.lcm]
 summary_input = "auto"               # auto | fork | episode: auto forks the main prefix where the provider can (Chat, Messages, Responses, Claude Code extension), else episode input; fork errors if it cannot
-source_target_tokens = 24000
-source_max_tokens = 32000
-summary_target_tokens = 2000
+source_target_tokens = 0             # 0 scales episode target per compaction pass ([24k, 96k]) from threshold/apply headroom; positive values lock a fixed target
+source_max_tokens = 0                # 0 pairs with source_target_tokens=0 (target + target/3); positive requires source_target_tokens > 0 and max >= target
+summary_target_tokens = 3000         # semantic token target for episode summaries (prompt ceiling = target + target/3 = 4000)
 chapter_budget_percent = 10          # historical closed-chapter summaries may take this percent of the view threshold; oldest are left out, newest stays; 0 = no cap
 tool_evidence_tokens = 0             # full episode tool evidence; positive values opt into clipping (fork unchanged)
 raw_tail_tokens = 32000             # manual compaction tail; also the floor automatic apply leaves raw while summarizing toward the target
