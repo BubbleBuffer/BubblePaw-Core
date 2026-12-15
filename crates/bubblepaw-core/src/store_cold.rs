@@ -87,10 +87,6 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS message_dictionaries(hash TEXT PRIMARY KEY,data BLOB NOT NULL);")?;
     Ok(())
 }
-fn latest_frontier(conn: &Connection, session: &str) -> Result<Option<i64>> {
-    ContextTables::latest_boundary(conn, session)
-}
-
 #[derive(Serialize, Deserialize)]
 struct CompressionPass {
     policy: String,
@@ -114,6 +110,7 @@ fn compression_policy_signature(
             versions.push((table.to_owned(), id, boundary));
         }
     }
+    Store::push_imported_summary_version(conn, session, &mut versions)?;
     // Only canonical view references affect cold eligibility. Token estimates,
     // prompts and generated timestamps do not cause another historical scan.
     let references=view.map(|view|serde_json::json!({"frontier":view["frontier"],"refs":view.get("prefix_refs"),"legacy_ids":view.get("prefix").and_then(|prefix|prefix.as_array()).map(|prefix|prefix.iter().filter_map(|message|message["id"].as_str()).collect::<Vec<_>>())}));
@@ -367,7 +364,7 @@ impl Store {
             return Ok(0);
         }
         let plan = self.read(|conn| {
-            let Some(frontier)=latest_frontier(conn,session)? else {return Ok(None);};
+            let Some(frontier)=Store::latest_frontier(conn,session)? else {return Ok(None);};
             let serving_frontier=view_value.as_ref().and_then(|view|view["frontier"].as_i64()).unwrap_or(frontier);
             let tail:Option<i64>=if options.cold_tail_messages==0 {Some(i64::MAX)} else {conn.query_row("SELECT seq FROM messages WHERE session_id=?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2",params![session,options.cold_tail_messages-1],|row|row.get(0)).optional()?};
             // An undersized history lies entirely inside the protected hot tail.

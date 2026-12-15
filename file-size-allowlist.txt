@@ -7,7 +7,7 @@ crates/bubblepaw-core/src/approvals_tests.rs 1376
 crates/bubblepaw-core/src/event_log.rs 645
 crates/bubblepaw-core/src/event_log_tests.rs 892
 crates/bubblepaw-core/src/runtime.rs 776
-crates/bubblepaw-core/src/store_cold.rs 547
+crates/bubblepaw-core/src/store_cold.rs 544
 crates/bubblepaw-core/src/tests.rs 1978
 crates/bubblepaw-core/tests/context/context_episodes.rs 884
 crates/bubblepaw-core/tests/quota.rs 807
