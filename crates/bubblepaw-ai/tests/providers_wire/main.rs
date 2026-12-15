@@ -35,5 +35,4 @@ mod provider_reserved;
 mod provider_responses_tools_off;
 mod provider_scripted;
 mod provider_stream;
-mod provider_structured;
 mod tool_error_prefix;

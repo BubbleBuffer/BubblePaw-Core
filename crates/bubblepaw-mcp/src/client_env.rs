@@ -70,29 +70,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn name_lookup_follows_platform_env_case_rules() {
+    fn platform_env_case_lookup_and_duplicate_precedence() {
         let env = McpClientEnv::new([("Path", "first"), ("TOKEN", "second")]);
-        // Exact spelling always finds its value.
-        assert_eq!(env.get("Path"), Some("first"));
-        assert_eq!(env.get("TOKEN"), Some("second"));
+        assert_eq!(
+            (env.get("Path"), env.get("TOKEN")),
+            (Some("first"), Some("second"))
+        );
         if cfg!(windows) {
-            assert_eq!(env.get("PATH"), Some("first"));
-            assert_eq!(env.get("token"), Some("second"));
+            assert_eq!(
+                (env.get("PATH"), env.get("token")),
+                (Some("first"), Some("second"))
+            );
         } else {
-            assert_eq!(env.get("PATH"), None);
-            assert_eq!(env.get("token"), None);
+            assert_eq!((env.get("PATH"), env.get("token")), (None, None));
         }
-    }
 
-    #[test]
-    fn windows_duplicate_names_keep_the_later_value_only() {
-        let env = McpClientEnv::new([("Token", "earlier"), ("TOKEN", "later")]);
+        let dup = McpClientEnv::new([("Token", "earlier"), ("TOKEN", "later")]);
         if cfg!(windows) {
-            assert_eq!(env.iter().count(), 1);
-            assert_eq!(env.get("token"), Some("later"));
+            assert_eq!(dup.iter().count(), 1);
+            assert_eq!(dup.get("token"), Some("later"));
         } else {
-            assert_eq!(env.iter().count(), 2);
-            assert_eq!(env.get("Token"), Some("earlier"));
+            assert_eq!(dup.iter().count(), 2);
+            assert_eq!(dup.get("Token"), Some("earlier"));
         }
     }
 }

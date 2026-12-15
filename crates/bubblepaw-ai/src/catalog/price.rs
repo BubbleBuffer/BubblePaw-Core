@@ -273,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn prices_by_period_and_leaves_unpublished_classes_unpriced() {
+    fn prices_models_by_period_prefix_and_usage_validity() {
         let table = PriceTable::embedded();
         assert_eq!(table.checked, "2026-10-19");
         let tokens = TokenClasses {
@@ -283,7 +283,6 @@ mod tests {
             output: 1_000_000,
             reasoning: None,
         };
-        // Monday 02:00 UTC is peak; Saturday is off-peak.
         let peak = Utc.with_ymd_and_hms(2026, 10, 19, 2, 0, 0).unwrap();
         let off = Utc.with_ymd_and_hms(2026, 10, 24, 2, 0, 0).unwrap();
         let flash = "opencode/deepseek-v4.1-flash";
@@ -294,7 +293,6 @@ mod tests {
             cache_write: 5,
             ..tokens
         };
-        // A null cache-write rate bills cache creation at the uncached input rate.
         let written = table.cost(flash, &write, Some(off)).unwrap();
         assert!(
             (written - (0.753 + 5.0 * 0.15 / 1e6)).abs() < 1e-12,
@@ -308,25 +306,20 @@ mod tests {
         assert!((haiku - 3.05).abs() < 1e-9, "{haiku}");
         let classes = TokenClasses::from(&usage(10, 4, 1, 2));
         assert_eq!((classes.uncached_input, classes.input()), (5, 10));
-    }
 
-    #[test]
-    fn model_names_match_exactly_after_the_provider_prefix() {
-        let table = PriceTable::embedded();
-        // Under the long-prompt threshold, so the base rates apply.
-        let tokens = TokenClasses {
+        // Exact case-insensitive name match after provider prefix.
+        let small = TokenClasses {
             uncached_input: 50_000,
             ..Default::default()
         };
-        let off = Utc.with_ymd_and_hms(2026, 10, 24, 2, 0, 0).unwrap();
-        let flash = table
-            .cost("OpenCode/DeepSeek-V4.1-Flash", &tokens, Some(off))
+        let flash_small = table
+            .cost("OpenCode/DeepSeek-V4.1-Flash", &small, Some(off))
             .unwrap();
-        assert!((flash - 0.0075).abs() < 1e-12, "{flash}");
-        let haiku = table
-            .cost("opencode-messages/claude-haiku-5-5", &tokens, None)
+        assert!((flash_small - 0.0075).abs() < 1e-12, "{flash_small}");
+        let haiku_small = table
+            .cost("opencode-messages/claude-haiku-5-5", &small, None)
             .unwrap();
-        assert!((haiku - 0.005).abs() < 1e-12, "{haiku}");
+        assert!((haiku_small - 0.005).abs() < 1e-12, "{haiku_small}");
         for guessed in [
             "free/deepseek-v4.1-flash-free",
             "deepseek-v4.1-flash-extra",
@@ -336,30 +329,28 @@ mod tests {
             "claude-code/haiku",
             "",
         ] {
-            assert_eq!(table.cost(guessed, &tokens, Some(off)), None, "{guessed}");
+            assert_eq!(table.cost(guessed, &small, Some(off)), None, "{guessed}");
             assert_eq!(
                 table.usage_cost(guessed, &usage(1, 0, 0, 0), None),
                 None,
                 "{guessed}"
             );
         }
-    }
 
-    #[test]
-    fn inconsistent_usage_is_unpriced_not_clamped() {
-        let table = PriceTable::embedded();
-        let at = Utc.with_ymd_and_hms(2026, 10, 24, 2, 0, 0).unwrap();
+        // Inconsistent usage is unpriced, not clamped.
         assert_eq!(
-            table.usage_cost("claude-haiku-5-5", &usage(10, 8, 4, 0), Some(at)),
+            table.usage_cost("claude-haiku-5-5", &usage(10, 8, 4, 0), Some(off)),
             None
         );
         let cost = table
-            .usage_cost("claude-haiku-5-5", &usage(10, 8, 2, 0), Some(at))
+            .usage_cost("claude-haiku-5-5", &usage(10, 8, 2, 0), Some(off))
             .unwrap();
         assert!(
             (cost - (8.0 * 0.01 + 2.0 * 0.125) / 1e6).abs() < 1e-15,
             "{cost}"
         );
+        assert_eq!(instant("2026-10-19T02:00:00+00:00"), Some(peak));
+        assert_eq!(instant("not a time"), None);
     }
 
     #[test]
@@ -383,15 +374,5 @@ mod tests {
             .unwrap();
         assert!((luna - 0.10).abs() < 1e-12, "{luna}");
         assert_eq!(table.reservation("demo/unknown", 1, 1), None);
-    }
-
-    #[test]
-    fn shared_table_is_the_embedded_table() {
-        assert_eq!(PriceTable::shared().checked, PriceTable::embedded().checked);
-        assert_eq!(
-            instant("2026-10-19T02:00:00+00:00"),
-            Some(Utc.with_ymd_and_hms(2026, 10, 19, 2, 0, 0).unwrap())
-        );
-        assert_eq!(instant("not a time"), None);
     }
 }

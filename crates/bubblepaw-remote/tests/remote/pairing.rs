@@ -110,7 +110,7 @@ async fn success_comparison_numbers_match_and_both_stores_persist() {
 }
 
 #[tokio::test]
-async fn wrong_code_fails_distinctly_on_both_sides() {
+async fn pairing_rejects_wrong_expired_reused_and_declined_codes() {
     let mut ticket = PairingCode::generate().unwrap();
     let mut wrong = ticket.code().as_bytes().to_vec();
     wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
@@ -119,34 +119,25 @@ async fn wrong_code_fails_distinctly_on_both_sides() {
     assert!(matches!(host, Err(Error::WrongCode)));
     assert!(matches!(client, Err(Error::WrongCode)));
     assert!(!ticket.used());
-}
 
-#[tokio::test]
-async fn expired_code_fails_distinctly_on_both_sides() {
-    let mut ticket = PairingCode::generate_at(Instant::now() - Duration::from_secs(301)).unwrap();
-    let code = ticket.code().to_owned();
-    let (host, client) = start(&mut ticket, &code).await;
+    let mut expired = PairingCode::generate_at(Instant::now() - Duration::from_secs(301)).unwrap();
+    let expired_code = expired.code().to_owned();
+    let (host, client) = start(&mut expired, &expired_code).await;
     assert!(matches!(host, Err(Error::ExpiredCode)));
     assert!(matches!(client, Err(Error::ExpiredCode)));
-}
 
-#[tokio::test]
-async fn reused_code_fails_distinctly_on_both_sides() {
-    let mut ticket = PairingCode::generate().unwrap();
-    let code = ticket.code().to_owned();
-    let (host, client) = start(&mut ticket, &code).await;
+    let mut reused = PairingCode::generate().unwrap();
+    let reused_code = reused.code().to_owned();
+    let (host, client) = start(&mut reused, &reused_code).await;
     drop(host.unwrap());
     drop(client.unwrap());
-    let (host, client) = start(&mut ticket, &code).await;
+    let (host, client) = start(&mut reused, &reused_code).await;
     assert!(matches!(host, Err(Error::ReusedCode)));
     assert!(matches!(client, Err(Error::ReusedCode)));
-}
 
-#[tokio::test]
-async fn declined_comparison_never_saves_either_peer() {
-    let mut ticket = PairingCode::generate().unwrap();
-    let code = ticket.code().to_owned();
-    let (host, client) = start(&mut ticket, &code).await;
+    let mut declined = PairingCode::generate().unwrap();
+    let declined_code = declined.code().to_owned();
+    let (host, client) = start(&mut declined, &declined_code).await;
     let dir = tempfile::tempdir().unwrap();
     let mut hosts = PairStore::<PairedHost>::open(dir.path().join("hosts.json")).unwrap();
     let (host, client) = tokio::join!(host.unwrap().decline(), client.unwrap().finish(&mut hosts));
@@ -154,7 +145,7 @@ async fn declined_comparison_never_saves_either_peer() {
     assert!(matches!(client, Err(Error::ComparisonDeclined)));
     assert_eq!(hosts.devices().count(), 0);
     assert!(!dir.path().join("hosts.json").exists());
-    assert!(ticket.used());
+    assert!(declined.used());
 }
 
 struct StalledFrames;
@@ -170,26 +161,22 @@ impl bubblepaw_remote::frame::FrameIo for StalledFrames {
 }
 
 #[tokio::test]
-async fn stalled_hello_cannot_keep_pairing_alive_beyond_its_deadline() {
+async fn stalled_or_expired_peer_cannot_hang_pairing() {
     let (host, _) = keys();
-    let mut ticket =
+    let mut nearing_expiry =
         PairingCode::generate_at(Instant::now() - Duration::from_millis(299_950)).unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        pairing::accept(StalledFrames, &host, &mut ticket, "Desktop"),
+        pairing::accept(StalledFrames, &host, &mut nearing_expiry, "Desktop"),
     )
     .await
     .expect("stalled hello must expire promptly");
     assert!(matches!(result, Err(Error::ExpiredCode)));
-}
 
-#[tokio::test]
-async fn expired_status_diagnostic_cannot_hang() {
-    let (host, _) = keys();
-    let mut ticket = PairingCode::generate_at(Instant::now() - Duration::from_secs(301)).unwrap();
+    let mut expired = PairingCode::generate_at(Instant::now() - Duration::from_secs(301)).unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        pairing::accept(StalledFrames, &host, &mut ticket, "Desktop"),
+        pairing::accept(StalledFrames, &host, &mut expired, "Desktop"),
     )
     .await
     .expect("diagnostics must not hang on a non-reading peer");

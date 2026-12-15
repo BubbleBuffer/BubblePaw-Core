@@ -140,19 +140,16 @@ fn wrong(code: &str) -> String {
 mod provider_keys;
 
 #[tokio::test]
-async fn paired_device_lists_sessions_and_runs_a_turn() -> Result<()> {
-    lists_sessions_and_runs_a_turn(fixture().await?).await
-}
+async fn paired_relay_and_direct_devices_run_turns_probe_and_record_metadata() -> Result<()> {
+    lists_sessions_and_runs_a_turn(fixture().await?).await?;
 
-#[tokio::test]
-async fn direct_endpoint_pairs_and_runs_a_turn() -> Result<()> {
-    let fixture = direct_fixture().await?;
-    let RemoteAddress::Direct(url) = &fixture.address else {
+    let direct = direct_fixture().await?;
+    let RemoteAddress::Direct(url) = &direct.address else {
         panic!("a local endpoint has a direct address");
     };
     assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
-    assert!(fixture.server.local_port().is_some());
-    lists_sessions_and_runs_a_turn(fixture).await
+    assert!(direct.server.local_port().is_some());
+    lists_sessions_and_runs_a_turn(direct).await
 }
 
 #[path = "remote/settings.rs"]
@@ -160,7 +157,23 @@ mod settings;
 
 async fn lists_sessions_and_runs_a_turn(fixture: Fixture) -> Result<()> {
     let (connect, device) = fixture.pair("phone", Profile::Full).await?;
+    assert_eq!(device.kind, DeviceKind::Phone);
+    assert_eq!(device.last_seen, None);
     assert!(device.paired_at.is_some());
+    let hosts_file = connect.hosts.clone();
+    let key_file = connect.key_file.clone();
+    let host: SavedHost = list_hosts(&hosts_file)?.remove(0);
+    assert_eq!(host.address, fixture.address);
+    assert_eq!(host.id, fixture.server.host_id());
+    assert_eq!(host.label, "Test host");
+    assert_eq!(host.profile, Some(Profile::Full));
+    assert!(host.paired_at.is_some());
+    let wait = Duration::from_secs(2);
+    assert_eq!(
+        remote::probe_host(&host, &key_file, Limits::default(), wait).await?,
+        HostPresence::Online
+    );
+
     let client = Client::connect_remote(connect).await?;
     let mut notifications = client.subscribe();
     let session = client
@@ -192,19 +205,38 @@ async fn lists_sessions_and_runs_a_turn(fixture: Fixture) -> Result<()> {
     // The host sees the same session through its own client.
     let local = fixture.host.call("session.list", json!({})).await?;
     assert_eq!(local, list);
+
     let mut seen = fixture.server.devices()?;
     assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].kind, DeviceKind::Phone);
     assert!(seen[0].last_seen.is_some(), "a connect records last_seen");
     seen[0].last_seen = None;
     assert_eq!(seen, vec![device]);
+    let saved = list_hosts(&hosts_file)?;
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].last_connected.is_some());
+
     client.close().await?;
     fixture.server.shutdown().await;
+    // A relay needs a moment to notice the host left, so poll.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = remote::probe_host(&host, &key_file, Limits::default(), wait).await?;
+        if now == HostPresence::Offline {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "still online");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(remote::forget_host(&hosts_file, &host.id)?);
+    assert!(!remote::forget_host(&hosts_file, &host.id)?);
+    assert!(list_hosts(&hosts_file)?.is_empty());
     fixture.host.close().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn pairing_needs_the_code_and_revoke_closes_the_tunnel() -> Result<()> {
+async fn pairing_auth_profiles_and_live_revocation() -> Result<()> {
     let fixture = fixture().await?;
     let device = fixture.device_dir("tablet");
     let offer = fixture.server.pair(Profile::Read).await?;
@@ -213,39 +245,12 @@ async fn pairing_needs_the_code_and_revoke_closes_the_tunnel() -> Result<()> {
     assert!(fixture.server.devices()?.is_empty());
     drop(offer);
 
-    let (connect, paired) = fixture.pair("tablet", Profile::Read).await?;
-    assert_eq!(fixture.server.devices()?, vec![paired.clone()]);
-    let client = Client::connect_remote(connect.clone()).await?;
-    client.call("session.list", json!({})).await?;
-    assert!(fixture.server.revoke(&paired.id).await?);
-    assert!(fixture.server.devices()?.is_empty());
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        match client.call("session.list", json!({})).await {
-            Err(ClientError::Disconnected) => break,
-            Ok(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            other => panic!("expected the revoked tunnel to close, got {other:?}"),
-        }
-    }
-    match Client::connect_remote(connect).await {
-        Err(RemoteError::Refused) => {}
-        Err(other) => panic!("expected a refusal, got {other}"),
-        Ok(_) => panic!("a revoked device connected"),
-    }
-    fixture.server.shutdown().await;
-    fixture.host.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn profiles_limit_what_a_device_may_call() -> Result<()> {
-    let fixture = fixture().await?;
-    let (read, _) = fixture.pair("reader", Profile::Read).await?;
-    let (full, _) = fixture.pair("owner", Profile::Full).await?;
-    let read = Client::connect_remote(read).await?;
-    let full = Client::connect_remote(full).await?;
+    let (read_connect, paired_read) = fixture.pair("tablet", Profile::Read).await?;
+    assert_eq!(fixture.server.devices()?, vec![paired_read.clone()]);
+    let (full_connect, paired_full) = fixture.pair("owner", Profile::Full).await?;
+    assert_eq!(fixture.server.devices()?.len(), 2);
+    let read = Client::connect_remote(read_connect.clone()).await?;
+    let full = Client::connect_remote(full_connect).await?;
     let set = json!({"key":"agents.wake_debounce_ms","value":77});
     match read.call("config.set", set.clone()).await {
         Err(ClientError::Rpc { code, message, .. }) => {
@@ -265,7 +270,27 @@ async fn profiles_limit_what_a_device_may_call() -> Result<()> {
         json!({"key":"agents.wake_debounce_ms","value":null}),
     )
     .await?;
-    read.close().await?;
+
+    assert!(fixture.server.revoke(&paired_read.id).await?);
+    let left = fixture.server.devices()?;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, paired_full.id);
+    assert_eq!(left[0].profile, Profile::Full);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match read.call("session.list", json!({})).await {
+            Err(ClientError::Disconnected) => break,
+            Ok(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            other => panic!("expected the revoked tunnel to close, got {other:?}"),
+        }
+    }
+    match Client::connect_remote(read_connect).await {
+        Err(RemoteError::Refused) => {}
+        Err(other) => panic!("expected a refusal, got {other}"),
+        Ok(_) => panic!("a revoked device connected"),
+    }
     full.close().await?;
     fixture.server.shutdown().await;
     fixture.host.close().await?;
@@ -273,36 +298,14 @@ async fn profiles_limit_what_a_device_may_call() -> Result<()> {
 }
 
 #[tokio::test]
-async fn last_seen_and_kind_reach_the_device_list() -> Result<()> {
+async fn serve_lock_and_device_key_export_import_regenerate() -> Result<()> {
     let fixture = fixture().await?;
     let (connect, paired) = fixture.pair("phone", Profile::Full).await?;
-    assert_eq!(paired.kind, DeviceKind::Phone);
-    assert_eq!(paired.last_seen, None);
-    let hosts_file = connect.hosts.clone();
-    let client = Client::connect_remote(connect).await?;
-    client.call("session.list", json!({})).await?;
-    let devices = fixture.server.devices()?;
-    assert_eq!(devices[0].kind, DeviceKind::Phone);
-    assert!(devices[0].last_seen.is_some());
-    // The device side records the connection too.
-    let saved = list_hosts(&hosts_file)?;
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].id, fixture.server.host_id());
-    assert_eq!(saved[0].label, "Test host");
-    assert_eq!(saved[0].profile, Some(Profile::Full));
-    assert!(saved[0].paired_at.is_some());
-    assert!(saved[0].last_connected.is_some());
-    client.close().await?;
-    fixture.server.shutdown().await;
-    fixture.host.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_second_serve_is_refused_and_status_names_the_holder() -> Result<()> {
-    let fixture = fixture().await?;
     let data = fixture.root.path().join("data");
     let paths = remote::RemotePaths::in_data_dir(&data);
+    let key = DeviceKeyPaths::from(&paths);
+
+    // Active serve status names the process, holds the lock and blocks key rotation.
     let status = remote::serve_status(&paths);
     assert!(status.shared);
     assert_eq!(status.pid, Some(std::process::id()));
@@ -324,65 +327,8 @@ async fn a_second_serve_is_refused_and_status_names_the_holder() -> Result<()> {
             .to_string()
             .contains("is serving this data directory")
     );
-    // Changing the device key is refused while sharing.
-    let key = DeviceKeyPaths::from(&paths);
     assert!(remote::regenerate_device_key(&key).is_err());
-    fixture.server.shutdown().await;
-    assert!(!remote::serve_status(&paths).shared);
-    fixture.host.close().await?;
-    Ok(())
-}
 
-#[tokio::test]
-async fn saved_hosts_list_forget_and_probe_through_the_relay() -> Result<()> {
-    let fixture = fixture().await?;
-    let (connect, _) = fixture.pair("phone", Profile::Read).await?;
-    let hosts_file = connect.hosts.clone();
-    let key_file = connect.key_file.clone();
-    let host: SavedHost = list_hosts(&hosts_file)?.remove(0);
-    assert_eq!(host.address, fixture.address);
-    let wait = Duration::from_secs(5);
-    let online = remote::probe_host(&host, &key_file, Limits::default(), wait).await?;
-    assert_eq!(online, HostPresence::Online);
-    let host_id = fixture.server.host_id();
-    fixture.server.shutdown().await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let now = remote::probe_host(&host, &key_file, Limits::default(), wait).await?;
-        if now == HostPresence::Offline {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "still online");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(remote::forget_host(&hosts_file, &host_id)?);
-    assert!(!remote::forget_host(&hosts_file, &host_id)?);
-    assert!(list_hosts(&hosts_file)?.is_empty());
-    fixture.host.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_direct_probe_reads_online_then_offline() -> Result<()> {
-    let fixture = direct_fixture().await?;
-    let (connect, _) = fixture.pair("phone", Profile::Read).await?;
-    let host = list_hosts(&connect.hosts)?.remove(0);
-    let wait = Duration::from_secs(2);
-    let probe = || remote::probe_host(&host, &connect.key_file, Limits::default(), wait);
-    assert_eq!(probe().await?, HostPresence::Online);
-    fixture.server.shutdown().await;
-    assert_eq!(probe().await?, HostPresence::Offline);
-    fixture.host.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn the_device_key_exports_imports_and_regenerates() -> Result<()> {
-    let fixture = fixture().await?;
-    let (connect, paired) = fixture.pair("phone", Profile::Full).await?;
-    let data = fixture.root.path().join("data");
-    let paths = remote::RemotePaths::in_data_dir(&data);
-    let key = DeviceKeyPaths::from(&paths);
     let before = remote::device_key_info(&key.key_file)?;
     assert_eq!(before.id, fixture.server.host_id());
     assert_eq!(before.fingerprint.len(), 64);
@@ -391,9 +337,9 @@ async fn the_device_key_exports_imports_and_regenerates() -> Result<()> {
     assert!(remote::export_device_key(&key.key_file, &file, "correct horse").is_err());
     assert!(remote::export_device_key(&key.key_file, &file.with_extension("x"), "").is_err());
     fixture.server.shutdown().await;
+    assert!(!remote::serve_status(&paths).shared);
 
-    // A wrong passphrase changes nothing; the right one keeps the same ID and
-    // every pairing.
+    // Wrong passphrase changes nothing; right passphrase keeps ID and pairings.
     assert!(remote::import_device_key(&key, &file, Some("wrong")).is_err());
     assert!(remote::import_device_key(&key, &file, None).is_err());
     let same = remote::import_device_key(&key, &file, Some("correct horse"))?;
@@ -401,7 +347,7 @@ async fn the_device_key_exports_imports_and_regenerates() -> Result<()> {
     assert_eq!((same.cleared_devices, same.cleared_hosts), (0, 0));
     assert_eq!(remote::list_devices(&key.clients)?.len(), 1);
 
-    // Regenerating changes the ID and clears both directions.
+    // Regenerating changes the ID, clears pairings and rejects the old device.
     let change = remote::regenerate_device_key(&key)?;
     assert_eq!(change.old_id.as_deref(), Some(before.id.as_str()));
     assert_ne!(change.id, before.id);
@@ -409,8 +355,6 @@ async fn the_device_key_exports_imports_and_regenerates() -> Result<()> {
     assert!(remote::list_devices(&key.clients)?.is_empty());
     assert_eq!(remote::device_key_info(&key.key_file)?.id, change.id);
 
-    // The old pairing is refused: the host now has another ID and does not
-    // know the device.
     let options = RemoteServeOptions::in_data_dir(
         &data,
         RemoteReach::Relay(match &fixture.address {

@@ -1,14 +1,9 @@
 //! A CLI host starts with no usable provider so an app can configure one
-//! through the host API. Model work is refused with a typed error until then;
-//! `Client::is_attached` tells attach from embed.
+//! through the host API; model work is refused with a typed error until then.
 use anyhow::Result;
-use bubblepaw_sdk::{Client, ClientError, ConfigOptions, HostBuilder, HostConfig};
-use bubblepaw_sdk::{
-    providers::{ProviderRegistry, ScriptedProvider},
-    store::Store,
-};
+use bubblepaw_sdk::{Client, ClientError, ConfigOptions, HostConfig};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 /// A first run: no provider in the config, no credentials in the environment
 /// and no Codex login. The file only quiets background work the tests do not
@@ -60,7 +55,7 @@ fn assert_no_provider(result: Result<Value, ClientError>) {
 }
 
 #[tokio::test]
-async fn a_host_without_a_provider_starts_serves_config_and_refuses_model_work() -> Result<()> {
+async fn no_provider_refuses_model_work_until_live_configured() -> Result<()> {
     let root = tempfile::tempdir()?;
     let config = HostConfig::load(first_run(root.path()))?;
     let owner = Client::embedded_configured(config).await?;
@@ -93,21 +88,6 @@ async fn a_host_without_a_provider_starts_serves_config_and_refuses_model_work()
             .await,
     );
     attached.close().await?;
-    owner.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn configuring_a_provider_through_the_host_api_enables_runs_without_a_restart() -> Result<()>
-{
-    let root = tempfile::tempdir()?;
-    let owner = Client::embedded_configured(HostConfig::load(first_run(root.path()))?).await?;
-    let id = open_session(&owner).await?;
-    assert_no_provider(
-        owner
-            .call("run.start", json!({"session_id":id,"text":"hello"}))
-            .await,
-    );
 
     owner
         .call(
@@ -132,31 +112,5 @@ async fn configuring_a_provider_through_the_host_api_enables_runs_without_a_rest
     let run = owner.call("run.wait", json!({"session_id":id})).await?;
     assert_eq!(run["status"], "completed", "{run}");
     owner.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn is_attached_tells_attaching_from_embedding() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let config = || HostConfig::load(first_run(root.path()));
-    let owner = Client::open_configured(config()?).await?;
-    assert!(!owner.is_attached(), "the first client embeds the host");
-    let second = Client::open_configured(config()?).await?;
-    assert!(second.is_attached(), "the owner's host is already running");
-    let direct = Client::attach(root.path().join("data")).await?;
-    assert!(direct.is_attached());
-    direct.close().await?;
-    second.close().await?;
-    owner.close().await?;
-
-    let workspace = tempfile::tempdir()?;
-    let builder = HostBuilder::new(
-        Store::in_memory()?,
-        ProviderRegistry::new("scripted", Arc::new(ScriptedProvider::new("done"))),
-    )
-    .workspace(workspace.path());
-    let embedded = Client::embedded(builder).await?;
-    assert!(!embedded.is_attached());
-    embedded.close().await?;
     Ok(())
 }

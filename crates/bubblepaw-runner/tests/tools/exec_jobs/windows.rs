@@ -48,21 +48,21 @@ async fn start_tree(f: &Fixture, timeout_ms: Option<u64>) -> (String, [OwnedProc
         root.join("grandchild.pid"),
     ];
     let ready = root.join("grandchild.ready");
-    let (gc_ps1, ch_ps1) = (root.join("grandchild.ps1"), root.join("child.ps1"));
+    let (gc_cmd, ch_ps1) = (root.join("grandchild.cmd"), root.join("child.ps1"));
     std::fs::write(
-        &gc_ps1,
+        &gc_cmd,
         format!(
-            "[IO.File]::WriteAllText({}, 'ready'); Start-Sleep -Seconds 60",
-            plit(&ready)
+            "@echo off\r\necho ready>\"{}\"\r\nping -n 61 127.0.0.1 >nul\r\n",
+            ready.display()
         ),
     )
     .unwrap();
     let gc_args = format!(
-        "'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"'",
-        gc_ps1.display().to_string().replace('\'', "''")
+        "'/C \"{}\"'",
+        gc_cmd.display().to_string().replace('\'', "''")
     );
     let ch_body = format!(
-        "[IO.File]::WriteAllText({}, [string]$PID); $s=New-Object System.Diagnostics.ProcessStartInfo; $s.FileName=Join-Path $PSHOME 'powershell.exe'; $s.Arguments={gc_args}; $s.UseShellExecute=$false; $s.CreateNoWindow=$true; $g=[Diagnostics.Process]::Start($s); [IO.File]::WriteAllText({}, [string]$g.Id); Start-Sleep -Seconds 60",
+        "[IO.File]::WriteAllText({}, [string]$PID); $s=New-Object System.Diagnostics.ProcessStartInfo; $s.FileName=$env:ComSpec; $s.Arguments={gc_args}; $s.UseShellExecute=$false; $s.CreateNoWindow=$true; $g=[Diagnostics.Process]::Start($s); [IO.File]::WriteAllText({}, [string]$g.Id); Start-Sleep -Seconds 60",
         plit(&pids[1]),
         plit(&pids[2])
     );
@@ -105,7 +105,7 @@ async fn start_tree(f: &Fixture, timeout_ms: Option<u64>) -> (String, [OwnedProc
 async fn tree_cancel_shutdown_and_deadline_stop_descendants() {
     for mode in ["cancel", "shutdown", "deadline"] {
         let f = Fixture::new(ExecConfig::default());
-        let (h, owned) = start_tree(&f, (mode == "deadline").then_some(45_000)).await;
+        let (h, owned) = start_tree(&f, (mode == "deadline").then_some(10_000)).await;
         match mode {
             "cancel" => {
                 f.call("owner", "cancel", json!({"handle":h})).await;
@@ -120,7 +120,7 @@ async fn tree_cancel_shutdown_and_deadline_stop_descendants() {
                         .is_empty()
                 );
             }
-            _ => assert_eq!(f.wait("owner", &h, 90_000).await["status"], "timed_out"),
+            _ => assert_eq!(f.wait("owner", &h, 30_000).await["status"], "timed_out"),
         }
         for p in &owned {
             p.assert_stopped().await;

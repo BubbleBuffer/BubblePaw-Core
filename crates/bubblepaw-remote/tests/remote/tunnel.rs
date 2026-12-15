@@ -39,26 +39,26 @@ async fn paired_bytes() -> (
 }
 
 #[tokio::test]
-async fn duplex_round_trip_spans_noise_records_and_preserves_messages() {
+async fn duplex_round_trip_enforces_message_limits_and_mutual_trust() {
     let (mut alice, mut bob) = paired_bytes().await;
-    for length in [0, 1, MAX_CHUNK_PAYLOAD, MAX_CHUNK_PAYLOAD + 1, 200_000] {
+    for length in [
+        0,
+        1,
+        MAX_CHUNK_PAYLOAD,
+        MAX_CHUNK_PAYLOAD + 1,
+        200_000,
+        MAX_MESSAGE_LEN,
+    ] {
         let payload: Vec<_> = (0..length).map(|index| (index % 251) as u8).collect();
         let (sent, received) = tokio::join!(alice.send(&payload), bob.recv());
         sent.unwrap();
         assert_eq!(received.unwrap(), payload);
-        let (sent, received) = tokio::join!(bob.send(b"response"), alice.recv());
-        sent.unwrap();
-        assert_eq!(received.unwrap(), b"response");
+        if length != MAX_MESSAGE_LEN {
+            let (sent, received) = tokio::join!(bob.send(b"response"), alice.recv());
+            sent.unwrap();
+            assert_eq!(received.unwrap(), b"response");
+        }
     }
-}
-
-#[tokio::test]
-async fn whole_message_limit_accepts_boundary_and_rejects_larger_without_poisoning() {
-    let (mut alice, mut bob) = paired_bytes().await;
-    let payload = vec![42; MAX_MESSAGE_LEN];
-    let (sent, received) = tokio::join!(alice.send(&payload), bob.recv());
-    sent.unwrap();
-    assert_eq!(received.unwrap(), payload);
     assert!(matches!(
         alice.send(&vec![0; MAX_MESSAGE_LEN + 1]).await,
         Err(Error::OversizedFrame)
@@ -66,10 +66,7 @@ async fn whole_message_limit_accepts_boundary_and_rejects_larger_without_poisoni
     let (sent, received) = tokio::join!(alice.send(b"still usable"), bob.recv());
     sent.unwrap();
     assert_eq!(received.unwrap(), b"still usable");
-}
 
-#[tokio::test]
-async fn rejection_is_mutual_even_when_only_one_side_distrusts() {
     for reject_initiator in [false, true] {
         let alice = DeviceKey::generate().unwrap();
         let bob = DeviceKey::generate().unwrap();
@@ -94,7 +91,7 @@ async fn rejection_is_mutual_even_when_only_one_side_distrusts() {
 }
 
 #[tokio::test]
-async fn raw_psk_handshake_agrees_on_peer_and_hash_without_admission() {
+async fn raw_psk_handshake_matches_or_rejects_codes_without_admission() {
     let alice = DeviceKey::generate().unwrap();
     let bob = DeviceKey::generate().unwrap();
     let (left, right) = duplex(1024);
@@ -115,12 +112,7 @@ async fn raw_psk_handshake_agrees_on_peer_and_hash_without_admission() {
     let (sent, received) = tokio::join!(left.send(b"pairing confirmed"), right.recv());
     sent.unwrap();
     assert_eq!(received.unwrap(), b"pairing confirmed");
-}
 
-#[tokio::test]
-async fn raw_psk_handshake_rejects_different_codes_at_responder() {
-    let alice = DeviceKey::generate().unwrap();
-    let bob = DeviceKey::generate().unwrap();
     let (left, right) = duplex(1024);
     let mut left = ByteFrames::new(left);
     let mut right = ByteFrames::new(right);
@@ -134,7 +126,7 @@ async fn raw_psk_handshake_rejects_different_codes_at_responder() {
 }
 
 #[tokio::test]
-async fn byte_frames_reject_oversize_prefix_before_reading_payload() {
+async fn tunnel_rejects_oversized_tampered_replayed_invalid_and_poisoned_frames() {
     let (mut left, right) = duplex(32);
     left.write_u32((MAX_FRAME_LEN + 1) as u32).await.unwrap();
     let mut receiver = ByteFrames::new(right);
@@ -147,10 +139,7 @@ async fn byte_frames_reject_oversize_prefix_before_reading_payload() {
         sender.send_frame(&vec![0; MAX_FRAME_LEN + 1]).await,
         Err(Error::OversizedFrame)
     ));
-}
 
-#[tokio::test]
-async fn cancelled_receive_poisoning_prevents_nonce_or_framing_reuse() {
     let (_alice, mut bob) = paired_bytes().await;
     let result = tokio::time::timeout(Duration::from_millis(10), bob.recv()).await;
     assert!(result.is_err());
@@ -159,33 +148,10 @@ async fn cancelled_receive_poisoning_prevents_nonce_or_framing_reuse() {
         bob.send(b"cannot reuse").await,
         Err(Error::Protocol(_))
     ));
-}
 
-#[tokio::test]
-async fn invalid_authenticated_chunk_marker_invalidates_tunnel() {
     let alice = DeviceKey::generate().unwrap();
     let bob = DeviceKey::generate().unwrap();
-    let (left, right) = duplex(1024);
-    let mut left = ByteFrames::new(left);
-    let mut right = ByteFrames::new(right);
-    let (initiator, responder) = tokio::join!(
-        tunnel::exchange(&mut left, &alice, Side::Initiator, None),
-        tunnel::exchange(&mut right, &bob, Side::Responder, None),
-    );
-    let mut sender = initiator.unwrap().transport;
-    let mut receiver = Tunnel::from_handshake(right, responder.unwrap());
-    let mut ciphertext = vec![0; MAX_FRAME_LEN];
-    let length = sender.write_message(&[2, 42], &mut ciphertext).unwrap();
-    left.send_frame(&ciphertext[..length]).await.unwrap();
-    assert!(matches!(receiver.recv().await, Err(Error::Protocol(_))));
-    assert!(matches!(receiver.recv().await, Err(Error::Protocol(_))));
-}
-
-#[tokio::test]
-async fn modified_ciphertext_and_replayed_records_fail_authentication() {
-    for tamper in [false, true] {
-        let alice = DeviceKey::generate().unwrap();
-        let bob = DeviceKey::generate().unwrap();
+    for mode in ["invalid_marker", "replay", "tamper"] {
         let (left, right) = duplex(1024);
         let mut left = ByteFrames::new(left);
         let mut right = ByteFrames::new(right);
@@ -196,23 +162,30 @@ async fn modified_ciphertext_and_replayed_records_fail_authentication() {
         let mut sender = initiator.unwrap().transport;
         let mut receiver = Tunnel::from_handshake(right, responder.unwrap());
         let mut ciphertext = vec![0; MAX_FRAME_LEN];
-        let length = sender.write_message(&[0, 42], &mut ciphertext).unwrap();
-        if tamper {
-            ciphertext[0] ^= 1;
-        } else {
-            left.send_frame(&ciphertext[..length]).await.unwrap();
-            assert_eq!(receiver.recv().await.unwrap(), [42]);
+        match mode {
+            "invalid_marker" => {
+                let length = sender.write_message(&[2, 42], &mut ciphertext).unwrap();
+                left.send_frame(&ciphertext[..length]).await.unwrap();
+                assert!(matches!(receiver.recv().await, Err(Error::Protocol(_))));
+            }
+            "replay" => {
+                let length = sender.write_message(&[0, 42], &mut ciphertext).unwrap();
+                left.send_frame(&ciphertext[..length]).await.unwrap();
+                assert_eq!(receiver.recv().await.unwrap(), [42]);
+                left.send_frame(&ciphertext[..length]).await.unwrap();
+                assert!(matches!(receiver.recv().await, Err(Error::Noise(_))));
+            }
+            _ => {
+                let length = sender.write_message(&[0, 42], &mut ciphertext).unwrap();
+                ciphertext[0] ^= 1;
+                left.send_frame(&ciphertext[..length]).await.unwrap();
+                assert!(matches!(receiver.recv().await, Err(Error::Noise(_))));
+            }
         }
-        left.send_frame(&ciphertext[..length]).await.unwrap();
-        assert!(matches!(receiver.recv().await, Err(Error::Noise(_))));
         assert!(matches!(receiver.recv().await, Err(Error::Protocol(_))));
     }
-}
 
-#[tokio::test]
-async fn receiver_rejects_assembled_messages_over_limit() {
-    let alice = DeviceKey::generate().unwrap();
-    let bob = DeviceKey::generate().unwrap();
+    // Assembled message exceeding MAX_MESSAGE_LEN is rejected cleanly.
     let (left, right) = duplex(1024);
     let mut left = ByteFrames::new(left);
     let mut right = ByteFrames::new(right);
@@ -242,7 +215,12 @@ async fn receiver_rejects_assembled_messages_over_limit() {
 }
 
 #[tokio::test]
-async fn real_tcp_websocket_handshake_and_bidirectional_large_payload() {
+async fn websocket_tunnel_round_trips_tcp_and_rejects_non_binary_frames() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::{
+        WebSocketStream,
+        tungstenite::{Message, protocol::Role},
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let alice = DeviceKey::generate().unwrap();
@@ -276,15 +254,7 @@ async fn real_tcp_websocket_handshake_and_bidirectional_large_payload() {
         assert_eq!(tunnel.recv().await.unwrap(), payload);
     };
     tokio::join!(server, client);
-}
 
-#[tokio::test]
-async fn websocket_requires_binary_and_preallocation_bounds() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::{
-        WebSocketStream,
-        tungstenite::{Message, protocol::Role},
-    };
     let (left, right) = duplex(1024);
     let mut left =
         WebSocketStream::from_raw_socket(left, Role::Client, Some(websocket_config())).await;
