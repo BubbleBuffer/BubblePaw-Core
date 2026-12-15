@@ -10,8 +10,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     Branch, BranchView, CacheMode, CancellationToken, Capabilities, ContextPreparation, Extensions,
-    Message, MessageOrigin, ModelInfo, ModelRequest, ModelResponse, Provider, RequestKind, Role,
-    Store, StreamCallback, ToolContext, ToolRegistry, ToolSurface, Usage,
+    Message, MessageOrigin, ModelInfo, ModelRequest, ModelResponse, Provider, Role, Store,
+    StreamCallback, ToolContext, ToolRegistry, ToolSurface, Usage,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
