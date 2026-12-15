@@ -206,6 +206,7 @@ async fn zero_budget_and_per_run_budgets_preserve_prefix() -> Result<()> {
             .iter()
             .all(|r| r.system_prompt == requests[0].system_prompt)
     );
-    assert_eq!(budget_notices(&store.messages(&session)?).len(), 2);
+    // zero budget: the start notice; budget 1: start and exhaustion notices; unlimited: none.
+    assert_eq!(budget_notices(&store.messages(&session)?).len(), 3);
     Ok(())
 }

@@ -233,7 +233,6 @@ fn frozen(request: &ModelRequest) -> Result<Vec<u8>> {
 struct Fixture {
     harness: Harness,
     provider: Arc<Script>,
-    store: Store,
     session: String,
     inventory: Arc<RwLock<ToolRegistry>>,
 }
@@ -300,7 +299,6 @@ fn fixture_in_store(
     Ok(Fixture {
         harness,
         provider,
-        store,
         session,
         inventory,
     })

@@ -152,7 +152,7 @@ fn parent_child_grandchild_share_chat_and_delete_reclaims_unique_blobs() -> Resu
     let retained = stored_message(&root_id, "retained-shared", Role::Tool, &shared);
     let copied = stored_message(&child_id, "child-shared", Role::Tool, &shared);
     store.append_batch(&[retained.clone(), copied])?;
-    let mut doomed: Vec<_> = (1..=12)
+    let mut doomed: Vec<_> = (1..=48)
         .map(|i| {
             stored_message(
                 &child_id,
@@ -166,7 +166,7 @@ fn parent_child_grandchild_share_chat_and_delete_reclaims_unique_blobs() -> Resu
         &grandchild_id,
         "gc-u",
         Role::Tool,
-        &unique_payload(99, 96 * 1024),
+        &unique_payload(99, 128 * 1024),
     ));
     store.append_batch(&doomed)?;
     let untouched = stored_message(
@@ -178,7 +178,7 @@ fn parent_child_grandchild_share_chat_and_delete_reclaims_unique_blobs() -> Resu
     store.append_batch(std::slice::from_ref(&untouched))?;
     store.idle_checkpoint()?;
     let before = std::fs::metadata(&paths[0])?.len();
-    assert_eq!(rows(&paths[0], "blobs")?, 14);
+    assert_eq!(rows(&paths[0], "blobs")?, 50);
     store.delete_session(&child_id)?;
     store.idle_checkpoint()?;
     assert!(store.session(&child_id).is_err());

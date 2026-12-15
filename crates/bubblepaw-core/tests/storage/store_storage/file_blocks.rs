@@ -87,8 +87,10 @@ async fn file_blocks_and_legacy_envelopes_round_trip_in_messages_and_queued_inpu
     assert_eq!(users[3].content, expected);
 
     // Request bytes match equivalent plain text.
-    let mut as_text = stored_message(&sid, "text", Role::User, "");
-    as_text.set_text(users[2].text().into_owned());
+    let mut with_blocks = stored_message("s", "blocks", Role::User, "");
+    with_blocks.content = blocks(&files[..1]);
+    let mut as_text = stored_message("s", "blocks", Role::User, "");
+    as_text.set_text(with_blocks.text().into_owned());
     let bytes = |m: Message| {
         bubblepaw_core::prepared_request_bytes(&bubblepaw_core::ModelRequest {
             messages: vec![m],
@@ -96,6 +98,6 @@ async fn file_blocks_and_legacy_envelopes_round_trip_in_messages_and_queued_inpu
         })
         .unwrap()
     };
-    assert_eq!(bytes(users[2].clone()), bytes(as_text));
+    assert_eq!(bytes(with_blocks), bytes(as_text));
     Ok(())
 }

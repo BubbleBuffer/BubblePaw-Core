@@ -74,6 +74,7 @@ fn indexed_query_decodes_only_hits_and_survives_index_failure() -> Result<()> {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].message_id, "good");
 
+    store.flush_serving()?;
     let serving = Connection::open(dir.path().join("serving.db"))?;
     serving.execute_batch("CREATE TRIGGER reject_search BEFORE INSERT ON search_rows BEGIN SELECT RAISE(ABORT,'synthetic index failure'); END;")?;
     store.append_batch(&[stored_text(&session.id, "accepted", "amber panorama")])?;

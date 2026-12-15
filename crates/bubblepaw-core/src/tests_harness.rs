@@ -556,17 +556,19 @@ async fn steering_and_followups_are_durable_survive_reopen_and_join_preparation(
     );
     prov.release.notify_one();
     assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
-    let reqs = prov.requests.lock().unwrap();
-    assert_eq!(
-        (
-            reqs.len(),
-            reqs[0].messages.last().unwrap().text().as_ref(),
-            reqs[1].messages.last().unwrap().text().as_ref(),
-            reqs[2].messages.last().unwrap().text().as_ref()
-        ),
-        (3, "initial", "steer", "followup")
-    );
-    drop((reqs, agent, store));
+    {
+        let reqs = prov.requests.lock().unwrap();
+        assert_eq!(
+            (
+                reqs.len(),
+                reqs[0].messages.last().unwrap().text().as_ref(),
+                reqs[1].messages.last().unwrap().text().as_ref(),
+                reqs[2].messages.last().unwrap().text().as_ref()
+            ),
+            (3, "initial", "steer", "followup")
+        );
+    }
+    drop((agent, store));
 
     // Steers accepted during async prepare join imminent request once in order; queued input survives reopen.
     struct PausedPrep {

@@ -326,20 +326,3 @@ async fn live_registry_swap_refreshes_calls_without_rebinding_frozen_prefix() ->
     assert_eq!(tools.capabilities().len(), 1);
     Ok(())
 }
-
-trait FakeCloneExt {
-    fn clone_with_approval(&self, approval: Approval) -> FakeTool;
-}
-impl FakeCloneExt for FakeTool {
-    fn clone_with_approval(&self, approval: Approval) -> FakeTool {
-        FakeTool {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            read_only: self.read_only,
-            approval,
-            schema: self.schema.clone(),
-            output: self.output.clone(),
-            calls: Arc::default(),
-        }
-    }
-}

@@ -1,44 +1,6 @@
 //! The chat's declaration is immutable; the active run's result validation is live.
 use super::*;
 
-struct JsRoute;
-#[async_trait]
-impl Tool for JsRoute {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "js".into(),
-            description: "Scripted JS access wrapper".into(),
-            input_schema: json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}),
-            read_only: true,
-            approval: Approval::None,
-        }
-    }
-    fn definition_in(&self, registry: &ToolRegistry) -> ToolDefinition {
-        ToolDefinition {
-            description: serde_json::to_string(&registry.capabilities()).unwrap(),
-            ..self.definition()
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        unreachable!()
-    }
-    async fn invoke_with_dispatcher(
-        &self,
-        context: ToolContext,
-        input: Value,
-        dispatcher: ToolDispatcher,
-    ) -> Result<ToolResult> {
-        let target: Value = serde_json::from_str(input["code"].as_str().unwrap())?;
-        dispatcher
-            .invoke(
-                context,
-                target["name"].as_str().unwrap(),
-                target["arguments"].clone(),
-            )
-            .await
-    }
-}
-
 fn changed_options() -> RunOptions {
     RunOptions {
         output_schema: Some(
