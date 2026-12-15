@@ -93,11 +93,12 @@ async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_u
 
     let p1 = prepare_main(
         &ctx,
+        provider.clone(),
         &session.id,
         main_request(&session.id, vec![m0, m1, m2, m3, m4]),
-        provider.clone(),
     )
-    .await?;
+    .await?
+    .1;
     assert_eq!(p1.request.messages[0].role, Role::User);
     assert_eq!(
         p1.request.messages[0].origin,
@@ -116,7 +117,9 @@ async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_u
     store.append_batch(&[m5, m6, m7])?;
     let full = store.messages(&session.id)?;
 
-    let p2 = prepare_main(&ctx, &session.id, main_request(&session.id, full), provider).await?;
+    let p2 = prepare_main(&ctx, provider, &session.id, main_request(&session.id, full))
+        .await?
+        .1;
     let lcm_messages: Vec<_> = p2
         .request
         .messages
@@ -225,9 +228,9 @@ async fn raw_history_remains_readable_for_covered_range() -> Result<()> {
     store.append_batch(&msgs)?;
     prepare_main(
         &ctx,
+        provider,
         &session.id,
         main_request(&session.id, msgs.clone()),
-        provider,
     )
     .await?;
 

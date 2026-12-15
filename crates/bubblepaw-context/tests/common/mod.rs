@@ -214,7 +214,7 @@ impl RecordingModels {
         self.fork_ranges.lock().unwrap().len()
     }
 
-    fn next_summary(&self, default_title: &str) -> Result<SummaryResult> {
+    fn next_summary(&self, default_title: &'static str) -> Result<SummaryResult> {
         let outcome = self
             .outcomes
             .lock()

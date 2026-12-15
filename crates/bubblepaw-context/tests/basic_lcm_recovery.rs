@@ -43,11 +43,12 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
 
     let first = prepare_main(
         &ctx,
+        provider.clone(),
         &session.id,
         main_request(&session.id, turn1.clone()),
-        provider.clone(),
     )
-    .await?;
+    .await?
+    .1;
     assert!(
         first
             .notice
@@ -65,11 +66,12 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
     turn1_more.push(a3);
     let second = prepare_main(
         &ctx,
+        provider.clone(),
         &session.id,
         main_request(&session.id, turn1_more),
-        provider.clone(),
     )
-    .await?;
+    .await?
+    .1;
     assert!(second.notice.is_none());
     assert_eq!(models.span_calls(), 1);
 
@@ -78,11 +80,12 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
     store.append_batch(std::slice::from_ref(&u2))?;
     let third = prepare_main(
         &ctx,
+        provider,
         &session.id,
         main_request(&session.id, store.messages(&session.id)?),
-        provider,
     )
-    .await?;
+    .await?
+    .1;
     assert!(third.notice.is_some());
     assert_eq!(models.span_calls(), 2);
 
@@ -102,9 +105,9 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
     store.append_batch(&huge)?;
     let err = prepare_main(
         &small_window_ctx,
+        MockProvider::new(Some(1_300), false),
         &overflow_session.id,
         main_request(&overflow_session.id, huge),
-        MockProvider::new(Some(1_300), false),
     )
     .await;
     assert!(err.is_err());
@@ -142,7 +145,9 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let captured_req = main_request(&s1.id, msgs1);
     ctx1.observe_request(&s1.id, &captured_req, provider.clone());
     ctx1.observe_response(&s1.id, &ModelResponse::default());
-    let prepared1 = prepare_main(&ctx1, &s1.id, captured_req, provider.clone()).await?;
+    let prepared1 = prepare_main(&ctx1, provider.clone(), &s1.id, captured_req)
+        .await?
+        .1;
     assert_eq!(models1.fork_calls(), 2);
     assert_eq!(models1.span_calls(), 0);
     assert!(prepared1.request.messages[0].text().contains("Shrunk Fork"));
@@ -176,7 +181,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let req2 = main_request(&s2.id, msgs2);
     ctx2.observe_request(&s2.id, &req2, provider.clone());
     ctx2.observe_response(&s2.id, &ModelResponse::default());
-    let prepared2 = prepare_main(&ctx2, &s2.id, req2, provider.clone()).await?;
+    let prepared2 = prepare_main(&ctx2, provider.clone(), &s2.id, req2).await?.1;
     assert_eq!(models2.fork_calls(), 2);
     assert_eq!(models2.span_calls(), 1);
     assert!(
@@ -211,7 +216,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let req3 = main_request(&s3.id, msgs3);
     ctx3.observe_request(&s3.id, &req3, provider.clone());
     ctx3.observe_response(&s3.id, &ModelResponse::default());
-    let err = prepare_main(&ctx3, &s3.id, req3, provider).await;
+    let err = prepare_main(&ctx3, provider, &s3.id, req3).await;
     assert!(err.is_err());
     assert_eq!(models3.span_calls(), 0);
     Ok(())

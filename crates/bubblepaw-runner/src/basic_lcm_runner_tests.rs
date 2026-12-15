@@ -54,7 +54,7 @@ impl Branch for BranchMock {
         self.captured.lock().unwrap().push(request);
         Ok(ModelResponse {
             text: "# Auth Milestone\nStanding facts: JWT secret rotated.\nOpen: none".into(),
-            model: "test-model".into(),
+            model: Some("test-model".into()),
             usage: Some(Usage {
                 input_tokens: 321,
                 output_tokens: 45,
@@ -225,7 +225,7 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
     ctx.observe_request(&session.id, &req, provider.clone());
     ctx.observe_response(&session.id, &ModelResponse::default());
 
-    let prepared = prepare_main(&ctx, &session.id, req, provider).await?;
+    let prepared = prepare_main(&ctx, provider, &session.id, req).await?.1;
     assert!(
         prepared.request.messages[0]
             .text()
@@ -315,7 +315,7 @@ async fn history_read_reads_original_messages_for_basic_lcm_episode() -> Result<
     };
     ctx.observe_request(&session.id, &req, provider.clone());
     ctx.observe_response(&session.id, &ModelResponse::default());
-    prepare_main(&ctx, &session.id, req, provider).await?;
+    prepare_main(&ctx, provider, &session.id, req).await?;
 
     let episodes = store.context_episodes(&session.id)?;
     assert_eq!(episodes.len(), 1);

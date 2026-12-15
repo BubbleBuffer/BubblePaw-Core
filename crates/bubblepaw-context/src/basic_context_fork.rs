@@ -3,14 +3,14 @@ use super::*;
 use crate::{episode_models::EpisodeFork, history_snapshot::HistorySnapshot};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CapturePhase {
+pub(crate) enum CapturePhase {
     Candidate,
     Pending,
     Completed,
 }
 
 #[derive(Clone)]
-pub(super) struct CapturedRequest {
+pub(crate) struct CapturedRequest {
     pub(super) request: ModelRequest,
     pub(super) cold_messages: Vec<Message>,
     pub(super) provider: Arc<dyn Provider>,
