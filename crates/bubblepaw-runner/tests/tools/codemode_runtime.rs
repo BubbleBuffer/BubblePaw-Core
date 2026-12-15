@@ -152,8 +152,15 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn state_notices_escaping_and_reset_preflight() {
-    let f = Fixture::build(false);
+async fn state_results_spill_sandbox_globals_and_error_limits() {
+    let f = Fixture::build(true);
+    let globals = concat!(
+        "return typeof fetch === 'undefined' && typeof process === 'undefined' ",
+        "&& typeof require === 'undefined' && typeof Deno === 'undefined' ",
+        "&& typeof Bun === 'undefined' && typeof os === 'undefined' ",
+        "&& typeof std === 'undefined';"
+    );
+    assert_eq!(f.eval(globals).await, json!(true));
     assert_eq!(
         f.eval("state.docs={items:[1]}; state.temp='secret'; return {ok:true};")
             .await,
@@ -186,12 +193,7 @@ async fn state_notices_escaping_and_reset_preflight() {
     f.eval("for(let i=0;i<64;i++) state['🐾'.repeat(70)+i]=i; return 1;")
         .await;
     assert!(f.last_tool().len() < 2200 && f.last_tool().contains("notices omitted"));
-    f.close().await;
-}
 
-#[tokio::test]
-async fn results_publication_output_caps_limits_and_errors() {
-    let f = Fixture::build(true);
     assert_eq!(
         f.eval("const a=await file({path:'report.txt',name:'dl.txt'}); text(a.name); return 42;")
             .await,
@@ -212,7 +214,10 @@ async fn results_publication_output_caps_limits_and_errors() {
     assert_budget(&f.last_tool(), 10000);
     let path = dense["fullOutput"]["path"].as_str().unwrap();
     let code = format!(
-        "const r=await tools.read({{path:{}}}); return JSON.parse(r.content.split('\\n[---]\\n')[0]).tail;",
+        concat!(
+            "const r=await tools.read({{path:{}}}); ",
+            "return JSON.parse(r.content.split('\\n[---]\\n')[0]).tail;",
+        ),
         json!(path)
     );
     assert_eq!(f.eval(&code).await, "complete");
@@ -239,10 +244,17 @@ async fn results_publication_output_caps_limits_and_errors() {
             && f.env()["generation"] == generation + 1
     );
 
-    f.eval("const r=await tools.echo({value:21}); state.oldText=text; state.oldTool=()=>tools.echo({value:'x'}); text(String(r.value));").await;
-    let stale_code = "const e=[]; try{state.oldText('x');}catch(x){e.push(x.message);} try{await state.oldTool();}catch(x){e.push(x.message);} return e;";
+    f.eval(concat!(
+        "const r=await tools.echo({value:21}); state.oldText=text; ",
+        "state.oldTool=()=>tools.echo({value:'x'}); text(String(r.value));"
+    ))
+    .await;
+    let stale = concat!(
+        "const e=[]; try{state.oldText('x');}catch(x){e.push(x.message);} ",
+        "try{await state.oldTool();}catch(x){e.push(x.message);} return e;"
+    );
     assert_eq!(
-        f.eval(stale_code).await,
+        f.eval(stale).await,
         json!([
             "Cell no longer owns output",
             "Cell no longer owns this capability"
@@ -274,7 +286,11 @@ async fn results_publication_output_caps_limits_and_errors() {
     #[cfg(not(windows))]
     let big = "head -c 5461488 /dev/zero | tr '\\000' x";
     let inc = format!(
-        "const p=await tools.exec({{command:{},yieldMs:0}}); await wait({{handle:p.handle}}); const o=await tools.poll({{handle:p.handle}}); if(o.capture.stdout.gaps.length) throw Error('incomplete tree');",
+        concat!(
+            "const p=await tools.exec({{command:{},yieldMs:0}}); await wait({{handle:p.handle}}); ",
+            "const o=await tools.poll({{handle:p.handle}}); ",
+            "if(o.capture.stdout.gaps.length) throw Error('incomplete tree');",
+        ),
         json!(big)
     );
     let err = f.err(&inc).await;
@@ -291,7 +307,11 @@ async fn results_publication_output_caps_limits_and_errors() {
         "printf 'wrong option: --bogus' >&2; exit 7"
     };
     let fail = format!(
-        "const p=await tools.exec({{command:{},yieldMs:0}}); const d=await wait({{handle:p.handle}}); if(d.exitCode!==0) throw Error('failed');",
+        concat!(
+            "const p=await tools.exec({{command:{},yieldMs:0}}); ",
+            "const d=await wait({{handle:p.handle}}); ",
+            "if(d.exitCode!==0) throw Error('failed');",
+        ),
         json!(bad)
     );
     let cmd_err = f.err(&fail).await;

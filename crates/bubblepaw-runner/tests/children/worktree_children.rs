@@ -1,5 +1,5 @@
 //! Scripted worktree acceptance through the real runner JS/file/process adapters.
-use crate::common::{CodeScript, git, git_commit, js_config, make_repl, owner_ctx, sid};
+use super::common::{CodeScript, git, git_commit, js_config, make_repl, owner_ctx, sid};
 use anyhow::{Result, ensure};
 use bubblepaw_core::{Store, ToolRegistry};
 use bubblepaw_runner::{
@@ -92,7 +92,31 @@ const WRITE_RESTORED: &str = "<nul set /p=restored command>restored-exec.txt& cm
 const WRITE_RESTORED: &str = "printf 'restored command' > restored-exec.txt";
 
 #[tokio::test]
-async fn isolated_js_tools_nested_heads_and_inherited_workspace() -> Result<()> {
+async fn isolated_js_tools_nested_heads_and_safety_guards() -> Result<()> {
+    for (is_git, inner, expected) in [(false, false, "git"), (true, true, "outside")] {
+        let dir = tempfile::tempdir()?;
+        let ws = dir.path().join("workspace");
+        if is_git {
+            init_repo(&ws)?;
+        } else {
+            std::fs::create_dir(&ws)?;
+        }
+        let store = Store::open_data_dir(if inner {
+            ws.join("data")
+        } else {
+            dir.path().join("data")
+        })?;
+        let owner = store.create_session("parent")?.id;
+        let host = Host::new(&store, &ws)?;
+        let req = json!({"task": task("return 'x';"), "profile": "workspace", "worktree": true});
+        let err = host.agents.start(&owner_ctx(&owner), req).unwrap_err();
+        assert!(err.to_string().contains(expected) && store.runs(&owner)?.is_empty());
+        if is_git {
+            assert!(git(&ws, &["branch", "--list", "bp/*"])?.is_empty());
+        }
+        host.stop().await?;
+    }
+
     let dir = tempfile::tempdir()?;
     let repo = dir.path().join("repo");
     init_repo(&repo)?;
@@ -102,7 +126,10 @@ async fn isolated_js_tools_nested_heads_and_inherited_workspace() -> Result<()> 
     let owner = store.create_session("parent")?.id;
     let host = Host::new(&store, &repo)?;
     let init = format!(
-        "const ev=await tools.read({{path:'base.txt'}}); if(!JSON.stringify(ev).includes('committed parent evidence')) throw Error('wrong'); {} const ch=await tools.edit({{path:'isolated.txt',old_string:'child write',new_string:'child edited'}}); if(ch.replacements!==1) throw Error('edit'); await tools.exec({{command:{}}}); return ev;",
+        "const ev=await tools.read({{path:'base.txt'}}); \
+         if(!JSON.stringify(ev).includes('committed parent evidence')) throw Error('wrong'); \
+         {} const ch=await tools.edit({{path:'isolated.txt',old_string:'child write',new_string:'child edited'}}); \
+         if(ch.replacements!==1) throw Error('edit'); await tools.exec({{command:{}}}); return ev;",
         wf("isolated.txt", "child write"),
         json!(WRITE_EXEC)
     );
@@ -138,8 +165,8 @@ async fn isolated_js_tools_nested_heads_and_inherited_workspace() -> Result<()> 
     );
     let spawn = format!(
         "return {{isolated: await tools.agent({}), inherited: await tools.agent({})}};",
-        json!({"task":task(&gc_code),"profile":"workspace","worktree":true}),
-        json!({"task":task(&inh_code),"profile":"workspace","worktree":false})
+        json!({"task": task(&gc_code), "profile": "workspace", "worktree": true}),
+        json!({"task": task(&inh_code), "profile": "workspace", "worktree": false})
     );
     host.agents.send(
         &owner_ctx(&owner),
@@ -173,35 +200,7 @@ async fn isolated_js_tools_nested_heads_and_inherited_workspace() -> Result<()> 
 }
 
 #[tokio::test]
-async fn non_git_and_data_dir_inside_repo_reject_before_child_execution() -> Result<()> {
-    for (is_git, inner, expected) in [(false, false, "git"), (true, true, "outside")] {
-        let dir = tempfile::tempdir()?;
-        let ws = dir.path().join("workspace");
-        if is_git {
-            init_repo(&ws)?;
-        } else {
-            std::fs::create_dir(&ws)?;
-        }
-        let store = Store::open_data_dir(if inner {
-            ws.join("data")
-        } else {
-            dir.path().join("data")
-        })?;
-        let owner = store.create_session("parent")?.id;
-        let host = Host::new(&store, &ws)?;
-        let req = json!({"task": task("return 'x';"), "profile": "workspace", "worktree": true});
-        let err = host.agents.start(&owner_ctx(&owner), req).unwrap_err();
-        assert!(err.to_string().contains(expected) && store.runs(&owner)?.is_empty());
-        if is_git {
-            assert!(git(&ws, &["branch", "--list", "bp/*"])?.is_empty());
-        }
-        host.stop().await?;
-    }
-    Ok(())
-}
-
-#[test]
-fn archived_dirty_grandchild_keeps_its_clean_parent_worktree_and_branch() -> Result<()> {
+async fn archived_dirty_grandchild_retained_and_clean_worktree_recreated_on_send() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path().join("repo");
     init_repo(&repo)?;
@@ -233,26 +232,25 @@ fn archived_dirty_grandchild_keeps_its_clean_parent_worktree_and_branch() -> Res
             .into_iter()
             .all(|id| store.active_session_metadata(id).unwrap().is_none())
     );
-    Ok(())
-}
 
-#[tokio::test]
-async fn explicit_send_recreates_clean_archived_worktree_with_cached_runtime() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let repo = dir.path().join("repo");
-    init_repo(&repo)?;
-    let store = Store::open_data_dir(dir.path().join("data"))?;
-    let owner = store.create_session("parent")?.id;
+    let owner = store.create_session("parent2")?.id;
     let host = Host::new(&store, &repo)?;
-    let child = host.agents.start(&owner_ctx(&owner), json!({"task": task("return await tools.read({path:'base.txt'});"), "profile": "workspace", "worktree": true}))?;
-    let cid = sid(&child);
+    let clean = host.agents.start(
+        &owner_ctx(&owner),
+        json!({
+            "task": task("return await tools.read({path:'base.txt'});"),
+            "profile": "workspace",
+            "worktree": true
+        }),
+    )?;
+    let cid = sid(&clean);
     host.wait(&owner, cid).await?;
     let info = worktrees::get(&store, cid)?.unwrap();
-    let (archived, reports) = worktrees::archive_chat(&store, &owner)?;
+    let (archived2, reports2) = worktrees::archive_chat(&store, &owner)?;
     assert!(
-        archived
-            && reports.len() == 1
-            && reports[0].status == worktrees::CleanupStatus::Removed
+        archived2
+            && reports2.len() == 1
+            && reports2[0].status == worktrees::CleanupStatus::Removed
             && !info.path.exists()
     );
     let inspector = Host::new(&store, &repo)?;

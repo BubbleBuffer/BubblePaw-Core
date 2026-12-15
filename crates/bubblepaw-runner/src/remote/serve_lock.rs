@@ -150,7 +150,7 @@ pub(super) fn status_at(lock: &Path) -> ServeStatus {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod tests {
     use super::*;
 

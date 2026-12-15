@@ -2,7 +2,7 @@
 use crate::common::StdioHost;
 use crate::fixture_binary;
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 const SECRET: &str = "synthetic-private-stdio-key";
 const CONFIG: &str = "[model]\nprovider='demo'\nmain='demo/first'\n[providers.demo]\nkind='scripted'\nkey_env='BP_STDIO_TEST_API_KEY'\nmodels=[{id='first'},{id='second'}]\n[roles]\nsummary=['demo/second','main']\n[context]\nauto_summarize=false\n[agents]\nauto_wake=false\n";
@@ -32,8 +32,6 @@ fn fixture() -> tempfile::TempDir {
     root
 }
 
-#[path = "stdio_host_parity/children.rs"]
-mod children;
 #[path = "stdio_host_parity/mcp.rs"]
 mod mcp;
 

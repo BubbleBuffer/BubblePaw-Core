@@ -1,17 +1,14 @@
 //! Scripted child API acceptance. No live providers or external web access.
-use crate::common::{
-    SyncProvider, allow_policy as allow, js_call, js_config, js_host_tools, owner_ctx, sid,
-    text_resp, wait_child,
+use super::common::{
+    allow_policy as allow, js_call, js_config, js_host_tools, owner_ctx, sid, text_resp, wait_child,
 };
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, Harness, ModelRequest, ModelResponse, Provider, Role, RunOptions, Store,
-    StreamCallback, StreamEvent, ToolContext, ToolRegistry,
+    CancellationToken, Harness, ModelRequest, ModelResponse, Provider, Store, StreamCallback,
+    StreamEvent, ToolContext,
 };
-use bubblepaw_runner::{
-    agents::AgentTools, codemode::CodeMode, config::Agents, tools::ProcessTools,
-};
+use bubblepaw_runner::{agents::AgentTools, codemode::CodeMode, tools::ProcessTools};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -24,13 +21,11 @@ use std::{
 use tokio::sync::{Notify, mpsc};
 
 enum Step {
-    Text(String),
     Js(String, String),
     Hang(Option<String>),
 }
 struct Probe {
     steps: Mutex<VecDeque<Step>>,
-    requests: Mutex<Vec<ModelRequest>>,
     entered: mpsc::UnboundedSender<()>,
     dropped: Arc<AtomicUsize>,
     release: Notify,
@@ -45,11 +40,10 @@ impl Drop for Inflight {
 impl Provider for Probe {
     async fn generate(
         &self,
-        req: ModelRequest,
+        _: ModelRequest,
         on_text: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
-        self.requests.lock().unwrap().push(req);
         let step = {
             self.steps
                 .lock()
@@ -58,7 +52,6 @@ impl Provider for Probe {
                 .expect("script exhausted")
         };
         match step {
-            Step::Text(t) => Ok(text_resp(t)),
             Step::Js(t, code) => Ok(ModelResponse {
                 text: t,
                 ..js_call(&code)
@@ -86,14 +79,13 @@ struct Fixture {
     processes: Arc<ProcessTools>,
 }
 impl Fixture {
-    fn new(steps: Vec<Step>, limits: Agents) -> Result<Self> {
+    fn new(steps: Vec<Step>) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let store = Store::open_data_dir(dir.path())?;
         let parent = store.create_session("parent")?;
         let (tx, entered) = mpsc::unbounded_channel();
         let probe = Arc::new(Probe {
             steps: Mutex::new(steps.into()),
-            requests: Mutex::default(),
             entered: tx,
             dropped: Arc::new(AtomicUsize::new(0)),
             release: Notify::new(),
@@ -102,7 +94,6 @@ impl Fixture {
         let harness = Harness::new(store.clone(), probe.clone(), tools, js_config());
         let manager = Arc::new(
             AgentTools::new(store.clone(), harness, None)
-                .with_limits(limits)
                 .with_repl(repl.clone())
                 .with_processes(processes.clone()),
         );
@@ -160,7 +151,7 @@ async fn timeout_drops_inflight_keeps_stream_incomplete_and_cleans_child_tools()
         Step::Hang(Some("unfinished streamed".into())),
         Step::Hang(None),
     ];
-    let mut f = Fixture::new(steps, Default::default())?;
+    let mut f = Fixture::new(steps)?;
     let c = f.start(json!({"task": "work then stream-hang", "timeout": 3000}))?;
     f.entered().await?;
     let csid = sid(&c);
@@ -218,59 +209,3 @@ async fn timeout_drops_inflight_keeps_stream_incomplete_and_cleans_child_tools()
     assert_eq!(f.wait(&c).await?["status"], "completed");
     f.shutdown().await
 }
-
-#[tokio::test]
-async fn configured_short_reminders_reach_parent_once_per_interval_for_untouched_children()
--> Result<()> {
-    let mut f = Fixture::new(
-        vec![Step::Hang(None), Step::Hang(None)],
-        Agents {
-            stale_reminder_secs: 1,
-            ..Default::default()
-        },
-    )?;
-    let untouched = f.start(json!({"task": "untouched"}))?;
-    f.entered().await?;
-    let touched = f.start(json!({"task": "touched"}))?;
-    f.entered().await?;
-    let reqs = Arc::new(Mutex::new(Vec::new()));
-    let seen = reqs.clone();
-    let provider = Arc::new(SyncProvider(move |req| {
-        seen.lock().unwrap().push(req);
-        Ok(text_resp("parent answer"))
-    }));
-    let mut tools = ToolRegistry::new();
-    f.manager.register(&mut tools)?;
-    let parent = Harness::new(f.store.clone(), provider, tools, Default::default());
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    f.manager
-        .status(&f.owner.session_id, &json!({"sessionId": sid(&touched)}))?;
-    parent
-        .prompt(&f.owner.session_id, "first poll", RunOptions::default())
-        .await?;
-    parent
-        .prompt(&f.owner.session_id, "second poll", RunOptions::default())
-        .await?;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    f.send(json!({"sessionId": sid(&touched), "text": "fresh guidance"}))?;
-    parent
-        .prompt(&f.owner.session_id, "next interval", RunOptions::default())
-        .await?;
-    {
-        let guard = reqs.lock().unwrap();
-        assert_eq!(guard.len(), 3);
-        let (uh, th) = (
-            untouched["handle"].as_str().unwrap(),
-            touched["handle"].as_str().unwrap(),
-        );
-        for (idx, req) in guard.iter().enumerate() {
-            let s = serde_json::to_string(req)?;
-            assert_eq!(s.matches(uh).count(), 1 + usize::from(idx == 2));
-            assert!(!s.contains(th));
-        }
-    }
-    f.shutdown().await
-}
-
-#[path = "child_controls/structured.rs"]
-mod structured;

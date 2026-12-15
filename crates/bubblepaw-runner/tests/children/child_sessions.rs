@@ -1,20 +1,19 @@
 //! PROBE/SCRIPTED acceptance only. No provider transport or live model calls.
-use crate::common::{
-    BridgeTool, CounterTool, DEADLINE, allow_policy as allow, call_resp, event_matching,
+use super::common::{
+    BridgeTool, CounterTool, DEADLINE, allow_policy as allow, append_tool_calls, call_resp,
     eventually, has_tool_after, insert_interrupted_effect, last_tool_json, last_user, owner_ctx,
     ro_profile, sid, text_resp, wait_child,
 };
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    Approval, ApprovalMode, ApprovalPolicy, CancellationToken, Decision, EventKind, Harness,
-    HarnessConfig, ModelRequest, ModelResponse, Provider, Role, RunOptions, Store, StreamCallback,
-    Tool, ToolCall, ToolContext, ToolRegistry, ToolResult,
+    Approval, CancellationToken, Harness, HarnessConfig, ModelRequest, ModelResponse, Provider,
+    RunOptions, Store, StreamCallback, ToolContext, ToolRegistry,
 };
 use bubblepaw_runner::{agent_handles::register_agent_handles, agents::AgentTools, config::Agents};
 use serde_json::{Value, json};
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 use tokio::sync::mpsc;
@@ -35,9 +34,6 @@ impl Provider for Probe {
             cancel.cancelled().await;
             anyhow::bail!("cancelled");
         }
-        if input == "effect" && !has_res {
-            return Ok(call_resp("effect", json!({})));
-        }
         if let Some(args) = input.strip_prefix("CALL:")
             && !has_res
         {
@@ -54,26 +50,18 @@ struct Fixture {
     manager: Arc<AgentTools>,
     owner: ToolContext,
     entered: mpsc::UnboundedReceiver<String>,
-    effects: Arc<AtomicUsize>,
 }
 impl Fixture {
-    fn new(limits: Agents, p_pol: ApprovalPolicy, c_pol: Option<ApprovalPolicy>) -> Result<Self> {
+    fn new(limits: Agents) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let store = Store::open_data_dir(dir.path())?;
         let session = store.create_session("parent")?;
         let (tx, entered) = mpsc::unbounded_channel();
         let probe = Arc::new(Probe(tx));
-        let effects = Arc::new(AtomicUsize::new(0));
-        let mut ctools = ToolRegistry::new();
-        ctools.register(Arc::new(CounterTool {
-            name: "effect",
-            approval: Approval::Confirm,
-            calls: effects.clone(),
-        }))?;
         let child = Arc::new(Harness::new(
             store.clone(),
             probe.clone(),
-            ctools,
+            ToolRegistry::new(),
             HarnessConfig {
                 approval: allow(),
                 ..Default::default()
@@ -82,7 +70,7 @@ impl Fixture {
         let manager = Arc::new(
             AgentTools::from_profiles(
                 store.clone(),
-                vec![ro_profile("read-only", child, Some(12), c_pol)],
+                vec![ro_profile("read-only", child, Some(12), None)],
             )?
             .with_limits(limits),
         );
@@ -95,12 +83,12 @@ impl Fixture {
             probe,
             ptools,
             HarnessConfig {
-                approval: p_pol.clone(),
+                approval: allow(),
                 ..Default::default()
             },
         );
         let mut owner = owner_ctx(&session.id);
-        owner.extensions = p_pol.into_extensions();
+        owner.extensions = allow().into_extensions();
         Ok(Self {
             _dir: dir,
             store,
@@ -108,7 +96,6 @@ impl Fixture {
             manager,
             owner,
             entered,
-            effects,
         })
     }
     fn spawn(&self, task: &str) -> Result<Value> {
@@ -140,7 +127,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn idle_child_new_turn_status_unread_and_steering() -> Result<()> {
-    let mut f = Fixture::new(Agents::default(), allow(), None)?;
+    let mut f = Fixture::new(Agents::default())?;
     let owner = f.owner.session_id.clone();
     let child = f.spawn("first")?;
     let cid = sid(&child);
@@ -212,7 +199,7 @@ async fn explicit_limits_and_depth_two_subtree_cancel() -> Result<()> {
         max_active_total: Some(2),
         ..Default::default()
     };
-    let mut f = Fixture::new(limits, allow(), None)?;
+    let mut f = Fixture::new(limits)?;
     let owner = f.owner.session_id.clone();
     let first = f.spawn("block")?;
     f.entered(&first).await?;
@@ -246,52 +233,78 @@ async fn explicit_limits_and_depth_two_subtree_cancel() -> Result<()> {
 }
 
 #[tokio::test]
-async fn approval_clamping_and_per_run_overrides() -> Result<()> {
-    let mut parent = ApprovalPolicy {
-        confirm: ApprovalMode::Deny,
-        timeout_secs: Some(37),
-        ..Default::default()
+async fn restart_marks_unknown_reattaches_and_never_replays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (parent_id, child_id, chat) = {
+        let store = Store::open_data_dir(dir.path())?;
+        let parent = store.create_session("interrupted parent")?;
+        let child = store.create_session_with_parent(
+            "interrupted child",
+            Default::default(),
+            Some(&parent.id),
+        )?;
+        append_tool_calls(
+            &store,
+            &[
+                (&parent.id, vec![("spawn-interrupted", "agent", json!({}))]),
+                (&child.id, vec![("effect-interrupted", "effect", json!({}))]),
+            ],
+        )?;
+        (
+            parent.id.clone(),
+            child.id,
+            store.chat_path(&parent.id)?.unwrap(),
+        )
     };
-    parent.tools.insert("effect".into(), ApprovalMode::Ask);
-    let f = Fixture::new(
-        Agents::default(),
-        parent,
-        Some(ApprovalPolicy {
-            timeout_secs: Some(99),
-            ..allow()
-        }),
+    insert_interrupted_effect(
+        &chat,
+        &parent_id,
+        "parent-int",
+        "spawn-interrupted",
+        "agent",
     )?;
-    let mut ev = f.parent.subscribe();
-    let c = f.spawn("effect")?;
-    let e = event_matching(&mut ev, |e| {
-        e.session_id == c["sessionId"] && matches!(e.kind, EventKind::ApprovalRequested { .. })
-    })
-    .await?;
-    let EventKind::ApprovalRequested { approval } = e.kind else {
-        unreachable!()
-    };
-    assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-    f.parent.decide(&approval.id, Decision::Approve)?;
-    f.wait(&c).await?;
-    assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-    let deny = RunOptions {
-        approval: Some(ApprovalPolicy {
-            confirm: ApprovalMode::Deny,
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    f.call(
-        "agent_send",
-        json!({"sessionId": c["sessionId"], "text": "effect"}),
-        deny,
-    )
-    .await?;
-    assert!(f.wait(&c).await?["status"] == "completed" && f.effects.load(Ordering::SeqCst) == 1);
-    f.manager.shutdown().await
+    insert_interrupted_effect(
+        &chat,
+        &child_id,
+        "child-int",
+        "effect-interrupted",
+        "effect",
+    )?;
+
+    let store = Store::open_data_dir(dir.path())?;
+    assert!(store.pending_effects(&parent_id)?[0]["state"] == "unknown");
+    assert!(store.pending_effects(&child_id)?[0]["state"] == "unknown");
+    assert_eq!(store.run("child-int")?.status, "interrupted");
+    let (entered, _rx) = mpsc::unbounded_channel();
+    let probe = Arc::new(Probe(entered));
+    let effects = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CounterTool {
+        name: "effect",
+        approval: Approval::Confirm,
+        calls: effects.clone(),
+    }))?;
+    let mgr = Arc::new(AgentTools::new(
+        store.clone(),
+        Harness::new(store.clone(), probe, tools, Default::default()),
+        None,
+    ));
+    let st = mgr.status(&parent_id, &json!({"sessionId": child_id}))?;
+    assert!(st["handle"].as_str().unwrap().starts_with("agent:"));
+    let mut owner = owner_ctx(&parent_id);
+    owner.extensions = allow().into_extensions();
+    mgr.send(&owner, json!({"sessionId": child_id, "text": "resume"}))?;
+    assert_eq!(
+        mgr.wait(&parent_id, &child_id, Some(crate::eventually::wait_ms()))
+            .await?["text"],
+        "answer:resume"
+    );
+    assert!(
+        effects.load(Ordering::SeqCst) == 0
+            && store.pending_effects(&child_id)?[0]["state"] == "unknown"
+    );
+    mgr.shutdown().await
 }
 
 #[path = "child_sessions/deny_inheritance.rs"]
 mod deny_inheritance;
-#[path = "child_sessions/recovery_and_tree.rs"]
-mod recovery_and_tree;

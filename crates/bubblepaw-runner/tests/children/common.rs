@@ -92,10 +92,7 @@ impl<F: Fn(ModelRequest) -> Result<ModelResponse> + Send + Sync> Provider for Sy
 }
 
 #[derive(Default)]
-pub struct CodeScript(
-    pub Mutex<HashSet<(String, String)>>,
-    pub Mutex<Vec<ModelRequest>>,
-);
+pub struct CodeScript(Mutex<HashSet<(String, String)>>);
 #[async_trait]
 impl Provider for CodeScript {
     async fn generate(
@@ -121,7 +118,6 @@ impl Provider for CodeScript {
             .lock()
             .unwrap()
             .insert((req.session_id.clone(), task.to_string()));
-        self.1.lock().unwrap().push(req);
         Ok(match task["code"].as_str().filter(|_| first) {
             Some(code) => js_call(code),
             None => text_resp("script finished"),
@@ -136,14 +132,11 @@ pub async fn wait_child(mgr: &AgentTools, owner: &str, child: &str) -> Result<Va
     assert_ne!(r["status"], "timeout", "child failed to settle: {r}");
     Ok(r)
 }
-pub fn make_repl_raw(dir: &Path) -> Result<CodeMode> {
-    CodeMode::new(
+pub fn make_repl(dir: &Path) -> Result<Arc<CodeMode>> {
+    Ok(Arc::new(CodeMode::new(
         dir.to_owned(),
         Arc::new(ArtifactStore::new(dir, dir.join("artifacts"))?),
-    )
-}
-pub fn make_repl(dir: &Path) -> Result<Arc<CodeMode>> {
-    Ok(Arc::new(make_repl_raw(dir)?))
+    )))
 }
 pub fn js_host_tools(
     dir: &Path,
@@ -272,12 +265,30 @@ pub fn insert_interrupted_effect(
     name: &str,
 ) -> Result<()> {
     let conn = rusqlite::Connection::open(chat)?;
-    let run = json!({"id":run_id,"session_id":session,"model":"scripted","status":"running","text":null,"error":null,"started_at":"2026-10-15T00:00:00Z","ended_at":null,"usage":null});
+    let run = json!({
+        "id": run_id,
+        "session_id": session,
+        "model": "scripted",
+        "status": "running",
+        "text": null,
+        "error": null,
+        "started_at": "2026-10-15T00:00:00Z",
+        "ended_at": null,
+        "usage": null
+    });
     conn.execute(
         "INSERT INTO runs(id,session_id,status,data) VALUES(?1,?2,'running',?3)",
         rusqlite::params![run_id, session, run.to_string()],
     )?;
-    conn.execute("INSERT INTO effects(id,session_id,run_id,call_id,state,detail) VALUES(?1,?2,?3,?1,'dispatched',?4)", rusqlite::params![call_id, session, run_id, json!({"id":call_id,"name":name,"arguments":{}}).to_string()])?;
+    conn.execute(
+        "INSERT INTO effects(id,session_id,run_id,call_id,state,detail) VALUES(?1,?2,?3,?1,'dispatched',?4)",
+        rusqlite::params![
+            call_id,
+            session,
+            run_id,
+            json!({"id": call_id, "name": name, "arguments": {}}).to_string()
+        ],
+    )?;
     Ok(())
 }
 pub type ToolCallEntry<'a> = (&'a str, Vec<(&'a str, &'a str, Value)>);

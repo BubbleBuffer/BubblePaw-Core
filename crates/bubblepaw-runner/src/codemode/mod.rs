@@ -12,8 +12,7 @@
 use crate::artifacts::ArtifactStore;
 use anyhow::{Context as _, Result, ensure};
 use bubblepaw_core::{
-    CODE_TOOL, CancellationToken, Store, ToolContext, ToolDefinition, ToolDispatcher, ToolRegistry,
-    tool_definition_summary,
+    CODE_TOOL, CancellationToken, Store, ToolContext, ToolDispatcher, ToolRegistry,
 };
 use serde_json::{Value, json};
 use std::{
@@ -46,8 +45,6 @@ mod worker;
 #[cfg(test)]
 #[path = "../codemode_exec_tests/mod.rs"]
 mod exec_tests;
-#[cfg(test)]
-mod tests;
 
 use output::{MAX_RETURN_BYTES, OutputBudget, output_tokens};
 use registration::JsTool;

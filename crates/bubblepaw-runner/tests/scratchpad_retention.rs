@@ -188,7 +188,11 @@ fn workspace_leases_exclude_sweeping_across_processes() -> Result<()> {
     let ready = data.path().join("lease-ready");
     let mut child = ChildGuard(
         Command::new(std::env::current_exe()?)
-            .args(["--exact", "lease_holder_subprocess", "--nocapture"])
+            .args([
+                "--exact",
+                "scratchpad_retention::lease_holder_subprocess",
+                "--nocapture",
+            ])
             .env("BUBBLEPAW_SCRATCH_TEST_DATA", data.path())
             .env("BUBBLEPAW_SCRATCH_TEST_WORKSPACE", workspace.path())
             .env("BUBBLEPAW_SCRATCH_TEST_READY", &ready)

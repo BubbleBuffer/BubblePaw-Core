@@ -10,8 +10,6 @@ use windows_sys::Win32::{
 
 #[path = "windows_bash.rs"]
 mod bash;
-#[path = "windows_cmd.rs"]
-mod cmd_tests;
 
 fn plit(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "''"))

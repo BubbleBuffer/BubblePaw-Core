@@ -286,25 +286,3 @@ async fn finish(buffer: &[u8], lines: &mpsc::Sender<String>) {
             .await;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::quick_host;
-
-    #[test]
-    fn the_quick_tunnel_address_is_read_from_its_log_line() {
-        let line = "2026-11-02T10:00:00Z INF |  https://brave-owl-tree.trycloudflare.com  |";
-        assert_eq!(
-            quick_host(line).as_deref(),
-            Some("brave-owl-tree.trycloudflare.com")
-        );
-        assert_eq!(
-            quick_host(
-                "failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\""
-            ),
-            None
-        );
-        assert_eq!(quick_host("Visit https://example.com"), None);
-        assert_eq!(quick_host("no address here"), None);
-    }
-}

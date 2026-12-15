@@ -462,7 +462,7 @@ fn process_restart_resumes_at_reset_in_a_new_run() -> Result<()> {
                 .args([
                     "--ignored",
                     "--exact",
-                    "restart_process_fixture",
+                    "quota_scheduling::restart_process_fixture",
                     "--nocapture",
                 ])
                 .env("BUBBLEPAW_QUOTA_TEST_DIR", root.path())

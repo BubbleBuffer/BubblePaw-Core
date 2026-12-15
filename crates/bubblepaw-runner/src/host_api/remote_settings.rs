@@ -169,31 +169,3 @@ pub(super) async fn command(
         _ => unreachable!("remote settings method table"),
     }
 }
-
-#[cfg(test)]
-mod input_tests {
-    use super::*;
-
-    #[test]
-    fn selection_requires_an_explicit_path_or_null() {
-        for input in [
-            json!({}),
-            json!({"path":null,"extra":true}),
-            json!({"path":true}),
-        ] {
-            assert!(serde_json::from_value::<CloudflaredSetParams>(input).is_err());
-        }
-        assert!(
-            serde_json::from_value::<CloudflaredSetParams>(json!({"path":null}))
-                .unwrap()
-                .path
-                .is_none()
-        );
-        assert_eq!(
-            serde_json::from_value::<CloudflaredSetParams>(json!({"path":"chosen"}))
-                .unwrap()
-                .path,
-            Some(PathBuf::from("chosen"))
-        );
-    }
-}

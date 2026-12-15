@@ -44,7 +44,11 @@ fn raw_http_dumps_local_transports() {
             std::fs::write(&dump, "a file, not a directory").unwrap();
         }
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "raw_http_dumps_local_transports", "--nocapture"])
+        cmd.args([
+            "--exact",
+            "provider_http_dump::raw_http_dumps_local_transports",
+            "--nocapture",
+        ])
             .env_clear()
             .env(CHILD, mode)
             .env(DIR_ENV, &dump);

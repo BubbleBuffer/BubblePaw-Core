@@ -22,7 +22,9 @@ fn provider(name: &str, arguments: Value) -> Arc<ScriptedProvider> {
     let args = if name == "js" {
         arguments
     } else {
-        json!({"code":format!("const r = await tools.{name}({arguments}); text(JSON.stringify(r));")})
+        json!({
+            "code": format!("const r = await tools.{name}({arguments}); text(JSON.stringify(r));")
+        })
     };
     let calls = vec![ToolCall {
         id: "c1".into(),
@@ -48,12 +50,27 @@ async fn shared_dispatch_preserves_json_cursors_and_full_exec_objects() {
     let command = windows_command::powershell_file(
         root.path(),
         "zero.ps1",
-        "$b = New-Object byte[] 180000; [Console]::OpenStandardOutput().Write($b, 0, 180000); [Console]::OpenStandardError().Write($b, 0, 180000)",
+        concat!(
+            "$b = New-Object byte[] 180000; ",
+            "[Console]::OpenStandardOutput().Write($b, 0, 180000); ",
+            "[Console]::OpenStandardError().Write($b, 0, 180000)",
+        ),
     );
     #[cfg(not(windows))]
     let command = "head -c 180000 /dev/zero; head -c 180000 /dev/zero >&2";
     let code = format!(
-        "const p=await tools.exec({}); await wait({{handle:p.handle}}); const out=await tools.poll({{handle:p.handle}}); if(typeof out!=='object'||out.cursor.stdout!==180000) throw Error('lost'); const next=await tools.poll({{handle:p.handle,cursor:out.cursor}}); if(next.stdout!=='') throw Error('dup'); const r=await tools.read({{path:'control.txt'}}); if(r.content.length!==4096||!r.truncated) throw Error('read'); text(JSON.stringify({{stdout:out.stdout.length,stderr:out.stderr.length,m:out.stdout.includes('omitted bytes'),gaps:out.capture.stdout.gaps,read:r.content.length}}));",
+        concat!(
+            "const p=await tools.exec({}); await wait({{handle:p.handle}}); ",
+            "const out=await tools.poll({{handle:p.handle}}); ",
+            "if(typeof out!=='object'||out.cursor.stdout!==180000) throw Error('lost'); ",
+            "const next=await tools.poll({{handle:p.handle,cursor:out.cursor}}); ",
+            "if(next.stdout!=='') throw Error('dup'); ",
+            "const r=await tools.read({{path:'control.txt'}}); ",
+            "if(r.content.length!==4096||!r.truncated) throw Error('read'); ",
+            "text(JSON.stringify({{stdout:out.stdout.length,stderr:out.stderr.length,",
+            "m:out.stdout.includes('omitted bytes'),gaps:out.capture.stdout.gaps,",
+            "read:r.content.length}}));",
+        ),
         json!({"command":command,"yieldMs":0})
     );
     let cfg = HarnessConfig {
@@ -94,39 +111,6 @@ async fn shared_dispatch_preserves_json_cursors_and_full_exec_objects() {
     procs.shutdown().await;
 }
 
-#[tokio::test]
-async fn js_running_process_blocks_fork_until_terminal() {
-    let (root, store, mut tools) = (
-        tempfile::tempdir().unwrap(),
-        Store::in_memory().unwrap(),
-        ToolRegistry::new(),
-    );
-    let sid = store.create_session("active").unwrap().id;
-    let procs = register_native_tools(&mut tools, root.path(), false, &store).unwrap();
-    let repl = crate::test_support::codemode(root.path(), &mut tools, &store);
-    let h = crate::test_support::js_harness(
-        store.clone(),
-        provider("exec", json!({"command":SLEEP,"yieldMs":0})),
-        tools,
-    );
-    assert_eq!(
-        h.prompt(&sid, "launch", RunOptions::default())
-            .await
-            .unwrap()
-            .status,
-        "completed"
-    );
-    assert_eq!(
-        store.pending_effects(&sid).unwrap()[0]["state"],
-        "dispatched"
-    );
-    assert!(store.fork(&sid, "blocked").is_err() && h.cancel(&sid));
-    procs.shutdown().await;
-    crate::test_support::wait_until(|| store.pending_effects(&sid).unwrap().is_empty()).await;
-    assert!(store.fork(&sid, "terminal").is_ok());
-    repl.shutdown().await;
-}
-
 #[test]
 fn pending_completed_run_recovers_unknown_without_replaying_process() {
     let root = tempfile::tempdir().unwrap();
@@ -156,15 +140,39 @@ fn pending_completed_run_recovers_unknown_without_replaying_process() {
             store.pending_effects(&session).unwrap()[0]["state"],
             "dispatched"
         );
+        assert!(store.fork(&session, "blocked").is_err());
         (session, repl)
     });
     drop(rt);
-    tokio::runtime::Builder::new_current_thread()
+    let rt2 = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap()
-        .block_on(repl.shutdown());
-    drop(repl);
+        .unwrap();
+    rt2.block_on(async {
+        repl.shutdown().await;
+        drop(repl);
+        let (store, mut tools) = (Store::in_memory().unwrap(), ToolRegistry::new());
+        let sid = store.create_session("active").unwrap().id;
+        let procs = register_native_tools(&mut tools, root.path(), false, &store).unwrap();
+        let repl2 = crate::test_support::codemode(root.path(), &mut tools, &store);
+        let h = crate::test_support::js_harness(
+            store.clone(),
+            provider("exec", json!({"command":SLEEP,"yieldMs":0})),
+            tools,
+        );
+        assert_eq!(
+            h.prompt(&sid, "launch", RunOptions::default())
+                .await
+                .unwrap()
+                .status,
+            "completed"
+        );
+        assert!(store.fork(&sid, "blocked").is_err() && h.cancel(&sid));
+        procs.shutdown().await;
+        crate::test_support::wait_until(|| store.pending_effects(&sid).unwrap().is_empty()).await;
+        assert!(store.fork(&sid, "terminal").is_ok());
+        repl2.shutdown().await;
+    });
     let recovered = Store::open(&path).unwrap();
     let pending = recovered.pending_effects(&session).unwrap();
     assert!(pending.len() == 1 && pending[0]["state"] == "unknown");
