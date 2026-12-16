@@ -311,15 +311,6 @@ async fn extension_lifecycle_tool_calls_cursor_and_failover() {
             .unwrap();
     }
     assert_eq!(*codex.closed.lock().unwrap(), ["s"]);
-<<<<<<< HEAD
-    let reqs = other.requests.lock().unwrap().clone();
-    assert!(
-        reqs[0].model == "m1"
-            && reqs[0].history.epoch != "e1"
-            && reqs[0].history.rewritten_from.is_none()
-            && reqs[1].history.epoch == reqs[0].history.epoch
-    );
-=======
     {
         let reqs = other.requests.lock().unwrap();
         assert!(
@@ -329,7 +320,6 @@ async fn extension_lifecycle_tool_calls_cursor_and_failover() {
                 && reqs[1].history.epoch == reqs[0].history.epoch
         );
     }
->>>>>>> origin/chore/prune-tests-runner
 
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.toml");
