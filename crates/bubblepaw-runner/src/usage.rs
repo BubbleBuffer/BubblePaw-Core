@@ -1,8 +1,8 @@
 //! Host usage projections over retained telemetry; never reads or rewrites history.
 use crate::{
     config::{EffectiveConfig, Settings},
+    lcm::{LcmConfig, cached_context_window},
     pricing::{PriceTable, instant},
-    summarization::{LcmConfig, SummaryConfig, cached_context_window},
 };
 use anyhow::Result;
 use async_trait::async_trait;

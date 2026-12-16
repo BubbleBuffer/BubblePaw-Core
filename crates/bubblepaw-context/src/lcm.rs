@@ -1,27 +1,135 @@
-//! Pure single-stage LCM cut planning, verbatim user extraction, and rendering.
-//! Contains no store, async runtime, or host types.
+//! Single-stage LCM configuration, cut planning, verbatim user extraction, and rendering.
 
-use crate::episodes::{
-    HISTORY_RETRIEVAL_WITH_TOOLS, HISTORY_RETRIEVAL_WITHOUT_TOOLS, text_tokens, token_excerpt,
-};
-use crate::summarization::HISTORY_RETRIEVAL_INSTRUCTION;
+use crate::lcm_tokens::{text_tokens, token_excerpt};
+use anyhow::{Result, ensure};
 use bubblepaw_ai::{Message, MessageOrigin, Role, is_typed_user};
+use bubblepaw_core::{config_schema::RESTART, config_section};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use serde_json::Value;
+use std::{collections::HashSet, path::Path, time::Duration};
 
 pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
 pub const MIN_SUMMARY_TARGET_TOKENS: usize = 1_500;
 pub const MAX_SUMMARY_TARGET_TOKENS: usize = 5_000;
 pub const MAX_USER_MESSAGE_TOKENS: usize = 2_000;
 pub const MAX_SPAN_USER_TOKENS: usize = 4_000;
-pub const BASIC_SUMMARY_PROMPT: &str = include_str!("basic_summary_prompt.txt");
 
+pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
+
+pub const HISTORY_RETRIEVAL_WITH_TOOLS: &str = "History lookup: history_read and history_search are available, so the next agent can retrieve original messages and tool results using their exact source message and tool-call IDs.";
+
+pub const HISTORY_RETRIEVAL_WITHOUT_TOOLS: &str = "History lookup: history retrieval tools are not available to the next agent, so it cannot inspect earlier messages by ID. Treat source/call IDs as compact provenance labels only, and include the actual values, rules, definitions, snippets and working details needed to continue inside this summary.";
+
+pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. Original messages remain available through the history_search and history_read tools. Retrieve only when a needed detail is missing, ambiguous or conflicting, or original wording is required; a fact being summarized does not itself require a lookup.";
+
+/// Input policy for span summary calls.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum LcmCompactor {
+pub enum EpisodeSummaryInput {
+    /// Fork the main request's prefix when the captured route's provider supports
+    /// summary forks; otherwise fall back to span-only input.
     #[default]
-    Episodes,
-    Basic,
+    Auto,
+    /// Always fork the main prefix; an unsupported provider is an error.
+    Fork,
+    /// Always summarize from the rendered span input.
+    Episode,
+}
+
+config_section! {
+    /// Single-stage LCM configuration under `[context.lcm]`.
+    #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(default)]
+    pub struct LcmConfig {
+        pub summary_input: EpisodeSummaryInput => RESTART,
+        /// Target tokens per span summary; 0 scales as `clamp(span_tokens / 40, 1500, 5000)`.
+        pub summary_target_tokens: usize => RESTART,
+        /// 0 retains complete tool results/arguments in span-only input; positive values budget lossy excerpts.
+        pub tool_evidence_tokens: usize => RESTART,
+        pub raw_tail_tokens: usize => RESTART,
+        pub output_reserve_tokens: usize => RESTART,
+        #[serde(default)]
+        pub child_compact_threshold_tokens: Option<usize> => RESTART,
+    }
+}
+
+impl Default for LcmConfig {
+    fn default() -> Self {
+        Self {
+            summary_input: EpisodeSummaryInput::Auto,
+            summary_target_tokens: 0,
+            tool_evidence_tokens: 0,
+            raw_tail_tokens: DEFAULT_RAW_TAIL_TOKENS,
+            output_reserve_tokens: 16_000,
+            child_compact_threshold_tokens: Some(100_000),
+        }
+    }
+}
+
+impl LcmConfig {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.raw_tail_tokens > 0,
+            "context.lcm.raw_tail_tokens must be positive"
+        );
+        ensure!(
+            self.child_compact_threshold_tokens != Some(0),
+            "context.lcm.child_compact_threshold_tokens must be positive"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SummaryConfig {
+    pub lcm: LcmConfig,
+    pub context_window: Option<usize>,
+    pub threshold_cap: usize,
+    pub timeout: Duration,
+    pub max_request_bytes: usize,
+}
+
+impl Default for SummaryConfig {
+    fn default() -> Self {
+        Self {
+            lcm: LcmConfig::default(),
+            context_window: None,
+            threshold_cap: 200_000,
+            timeout: Duration::from_secs(180),
+            max_request_bytes: 2 * 1024 * 1024,
+        }
+    }
+}
+
+impl SummaryConfig {
+    pub fn threshold(&self) -> usize {
+        self.context_window
+            .unwrap_or(self.threshold_cap)
+            .min(self.threshold_cap)
+            .saturating_sub(self.lcm.output_reserve_tokens)
+    }
+}
+
+/// Local metadata is a capacity hint, not a tokenizer or an effective-window multiplier.
+pub fn cached_context_window(path: &Path, model: &str) -> Option<usize> {
+    let cache: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    cache["models"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["slug"].as_str() == Some(model))?["context_window"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
+}
+
+#[doc(hidden)]
+pub fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[doc(hidden)]
+pub fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,10 +187,7 @@ pub fn complete_prefix_end(history: &[Message], limit: usize) -> usize {
 /// Index where the raw tail begins inside `prev_end..counts.len()` so the tail
 /// has at least `tail_budget` tokens (or `prev_end` if total < budget).
 pub fn tail_start(counts: &[usize], prev_end: usize, tail_budget: usize) -> usize {
-    if prev_end >= counts.len() {
-        return counts.len();
-    }
-    if tail_budget == 0 {
+    if prev_end >= counts.len() || tail_budget == 0 {
         return counts.len();
     }
     let mut tokens = 0_usize;
@@ -244,7 +349,7 @@ pub fn render_lcm_message(spans: &[LcmSpan], has_history_tools: bool) -> (String
 }
 
 /// Render the single-stage LCM summary system prompt.
-pub fn render_basic_summary_prompt(
+pub fn render_summary_prompt(
     target: usize,
     limit: usize,
     has_history_tools: bool,
@@ -261,7 +366,7 @@ pub fn render_basic_summary_prompt(
     } else {
         "Record all durable standing facts established in this span."
     };
-    let mut prompt = BASIC_SUMMARY_PROMPT
+    let mut prompt = SUMMARY_PROMPT
         .replace("{target}", &target.to_string())
         .replace("{limit}", &limit.to_string())
         .replace("{retrieval}", retrieval)

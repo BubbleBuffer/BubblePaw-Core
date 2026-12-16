@@ -2,8 +2,6 @@
 
 #[path = "../support/checkpoint_write.rs"]
 mod checkpoint_write;
-#[path = "../support/episode_fixture.rs"]
-mod episode_fixture;
 #[path = "../support/eventually.rs"]
 mod eventually;
 #[path = "../support/fixture_binary.rs"]

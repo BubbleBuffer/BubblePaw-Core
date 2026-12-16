@@ -2,7 +2,7 @@ use super::*;
 use bubblepaw_core::{
     ContextBlockKind, ContextEventKind, ContextState, ContextTrigger, PrepareMode,
 };
-use bubblepaw_runner::summarization::{LcmConfig, canonical_message_tokens};
+use bubblepaw_runner::lcm_tokens::canonical_message_tokens;
 use serde_json::{Value, json};
 
 /// A provider estimate with genuine extra wire framing. This exercises the max
@@ -68,7 +68,7 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
 {
     for (explicit, byte_only) in [(false, false), (true, false), (false, true)] {
         for projected in [false, true] {
-            let f = Fixture::new(ContextStrategy::Lcm)?;
+            let f = Fixture::new()?;
             let mut history = vec![
                 f.message(Role::User, "Private initial task"),
                 f.message(Role::Assistant, " datum".repeat(34_000)),
@@ -85,9 +85,10 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
             } else {
                 Arc::new(NoMain)
             };
-            let context = Arc::new(SummarizingContext::new(
+            let context = Arc::new(LcmContext::new(
                 f.store.clone(),
                 provider.clone(),
+                f.models.clone(),
                 SummaryConfig {
                     threshold_cap: if byte_only { 100_000 } else { 5_000 },
                     max_request_bytes: if byte_only { 20_000 } else { 2 * 1024 * 1024 },
@@ -99,8 +100,6 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
                 },
                 None,
             )?);
-            let worker = new_episode_worker(f.store.clone(), f.models.clone(), context.clone());
-            context.set_episode_worker(&worker);
             let request = ModelRequest {
                 model: "scripted".into(),
                 system_prompt: "Keep original instructions".into(),
@@ -108,16 +107,6 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
                 ..Default::default()
             };
             let input_before = context.estimated_tokens(&request);
-            // Gathering produces durable memory without publishing any view.
-            worker.precompute(&f.session).await?;
-            assert!(!f.store.context_episodes(&f.session)?.is_empty());
-            assert!(f.store.context_view(&f.session)?.is_none());
-            assert!(
-                f.store
-                    .context_events(&f.session)?
-                    .iter()
-                    .all(|event| event.kind != ContextEventKind::Applied)
-            );
             f.store.flush_serving()?;
             let before = f.store.storage_stats()?;
             let mode = if explicit {
@@ -227,24 +216,24 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
             let pending = f.store.storage_stats()?;
             assert_eq!(
                 pending.chat_transaction_count - before.chat_transaction_count,
-                1
+                2
             );
             assert_eq!(
                 pending.serving_transaction_count,
                 before.serving_transaction_count
             );
-            assert_eq!(pending.transaction_count - before.transaction_count, 1);
+            assert_eq!(pending.transaction_count - before.transaction_count, 2);
             f.store.flush_serving()?;
             let after = f.store.storage_stats()?;
             assert_eq!(
                 after.chat_transaction_count - before.chat_transaction_count,
-                1
+                2
             );
             assert_eq!(
                 after.serving_transaction_count - before.serving_transaction_count,
                 1
             );
-            assert_eq!(after.transaction_count - before.transaction_count, 2);
+            assert_eq!(after.transaction_count - before.transaction_count, 3);
             let frozen = serde_json::to_value(&view)?;
             let reused = prepare_fresh(&*context, provider, &f.session, request).await?;
             assert_eq!(
@@ -281,7 +270,7 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
 
 #[tokio::test]
 async fn manual_apply_records_manual_trigger_and_noop_keeps_event_count() -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     f.turns(3)?;
     let history = f.store.messages(&f.session)?;
     f.harness
@@ -317,11 +306,12 @@ async fn manual_apply_records_manual_trigger_and_noop_keeps_event_count() -> Res
 #[tokio::test]
 async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_fact() -> Result<()>
 {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     f.turns(3)?;
-    let context = Arc::new(SummarizingContext::new(
+    let context = Arc::new(LcmContext::new(
         f.store.clone(),
         Arc::new(NoMain),
+        f.models.clone(),
         SummaryConfig {
             threshold_cap: 5_000,
             lcm: LcmConfig {
@@ -332,8 +322,6 @@ async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_f
         },
         None,
     )?);
-    let worker = new_episode_worker(f.store.clone(), f.models.clone(), context.clone());
-    context.set_episode_worker(&worker);
     let request = ModelRequest {
         messages: f.store.messages(&f.session)?,
         ..Default::default()

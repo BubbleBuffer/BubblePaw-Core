@@ -2,9 +2,8 @@ mod common;
 
 use anyhow::Result;
 use bubblepaw_ai::ModelResponse;
-use bubblepaw_context::basic_context::BasicLcmContext;
-use bubblepaw_context::episodes::EpisodeSummaryInput;
-use bubblepaw_context::summarization::prepare_main;
+use bubblepaw_context::lcm::EpisodeSummaryInput;
+use bubblepaw_context::lcm_context::{LcmContext, prepare_main};
 use bubblepaw_core::{
     ContextEventKind, ContextPreparation, ContextTrigger, Harness, HarnessConfig, Store,
     ToolRegistry,
@@ -25,7 +24,7 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
         ScriptOutcome::FatalError("upstream timeout"),
         ScriptOutcome::FatalError("second timeout on new turn"),
     ]);
-    let ctx = BasicLcmContext::new(
+    let ctx = LcmContext::new(
         store.clone(),
         provider.clone(),
         models.clone(),
@@ -91,7 +90,7 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
 
     // Exceeding `context_window - output_reserve_tokens` propagates failure.
     let overflow_session = store.create_session("hard overflow")?;
-    let small_window_ctx = BasicLcmContext::new(
+    let small_window_ctx = LcmContext::new(
         store.clone(),
         MockProvider::new(Some(1_300), false),
         RecordingModels::with_outcomes([ScriptOutcome::FatalError("cannot summarize")]),
@@ -117,7 +116,6 @@ async fn failed_summary_lets_fitting_turn_continue_and_suppresses_same_turn_retr
 #[tokio::test]
 async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_fork() -> Result<()>
 {
-    // Case A: first fork overflows -> shrinks cut once (>=25% retained) -> fork succeeds.
     let store = Store::in_memory()?;
     let provider = MockProvider::new(Some(100_000), true);
     let s1 = store.create_session("shrink succeeds")?;
@@ -125,7 +123,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::Ok("Shrunk Fork"),
     ]);
-    let ctx1 = BasicLcmContext::new(
+    let ctx1 = LcmContext::new(
         store.clone(),
         provider.clone(),
         models1.clone(),
@@ -178,7 +176,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::Ok("Span Fallback"),
     ]);
-    let ctx2 = BasicLcmContext::new(
+    let ctx2 = LcmContext::new(
         store.clone(),
         provider.clone(),
         models2.clone(),
@@ -229,7 +227,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::Ok("Must Not Run"),
     ]);
-    let ctx3 = BasicLcmContext::new(
+    let ctx3 = LcmContext::new(
         store.clone(),
         provider.clone(),
         models3.clone(),
@@ -264,8 +262,6 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let req3 = main_request(&s3.id, msgs3);
     ctx3.observe_request(&s3.id, &req3, provider.clone());
     ctx3.observe_response(&s3.id, &ModelResponse::default());
-    // A failed summary never loses history or falls back under explicit `fork`:
-    // the request still fits the real window, so the turn continues with a warning.
     let continued = prepare_main(&ctx3, provider, &s3.id, req3).await?.1;
     assert!(continued.notice.is_some());
     assert!(store.context_episodes(&s3.id)?.is_empty());
@@ -280,7 +276,7 @@ async fn manual_compact_works_via_harness_compact_session() -> Result<()> {
     let session = store.create_session("manual compact")?;
     let provider = MockProvider::new(Some(100_000), false);
     let models = RecordingModels::with_outcomes([ScriptOutcome::Ok("Manual Snapshot")]);
-    let basic = BasicLcmContext::new(
+    let lcm = LcmContext::new(
         store.clone(),
         provider.clone(),
         models.clone(),
@@ -292,7 +288,7 @@ async fn manual_compact_works_via_harness_compact_session() -> Result<()> {
         provider,
         ToolRegistry::new(),
         HarnessConfig {
-            context: Arc::new(basic),
+            context: Arc::new(lcm),
             ..Default::default()
         },
     );

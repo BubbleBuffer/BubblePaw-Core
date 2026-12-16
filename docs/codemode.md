@@ -64,7 +64,7 @@ its accepted result completes the run. The first valid submission wins; further
 submissions return a tool error. Work-tool budget exhaustion still permits the
 completion tool and its access wrappers, while ordinary targets remain blocked.
 Submission ends the current run; queued input is handled by the next run.
-Summary and chapter forks refuse `submit_result` and use their own fork-local
+Summary forks refuse `submit_result` and use their own fork-local
 return instructions.
 
 ## Shared calls and native discovery

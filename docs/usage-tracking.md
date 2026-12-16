@@ -7,9 +7,9 @@ subscription-quota meter or a live-provider billing reconciliation.
 ## Durable records
 
 Every dispatched model request has a small row in `request_usage` in the owning
-chat SQLite file (schema 9). Main turns, physical output continuations, summaries,
-chapter/classical summaries, repeated decider samples, retries and fallback
-routes keep separate request UUIDs. Failed calls retain any reported billable
+chat SQLite file (schema 9). Main turns, physical output continuations, span
+summaries, repeated decider samples, retries and fallback routes (plus legacy
+chapter summaries in older chats) keep separate request UUIDs. Failed calls retain any reported billable
 usage; missing counts are zero and unknown reasoning is null. A provider future
 interrupted before it reports usage cannot reveal unreported tokens.
 

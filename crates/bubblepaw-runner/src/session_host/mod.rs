@@ -15,7 +15,7 @@ use cli_run::{OneShot, run_session};
 use dispatch_cmd::{CommandDispatch, cancel_owned_sessions, dispatch_command};
 use host_context::{HostContextMode, host_context};
 use open::{open_session, providers, workspace_roots};
-use setup::{build_auto_approval, init_episode_services, open_trace};
+use setup::{build_auto_approval, init_lcm_context, open_trace};
 
 /// Reason recorded on every approval a one-shot run denies without a client.
 const UNATTENDED: &str = "no client to approve; use --approve-all";
@@ -176,7 +176,7 @@ pub(super) async fn execute(
         &workspace,
         &model_provider,
     ));
-    let context_services = init_episode_services(
+    let context = init_lcm_context(
         &store,
         &model_provider,
         &live_config,
@@ -187,8 +187,7 @@ pub(super) async fn execute(
         trace.clone(),
         &output,
     )?;
-    let episode_services = context_services.background;
-    config.context = Arc::new(UsageContext::new(store.clone(), context_services.context));
+    config.context = Arc::new(UsageContext::new(store.clone(), context));
     // One-shot runs have no client to answer. Children share the parent's
     // event stream (docs/session-api.md), so one subscription sees every request.
     let one_shot = scoped_request;
@@ -274,24 +273,6 @@ pub(super) async fn execute(
     ctx.input_files = Some(input_files.clone());
     ctx.processes = Some(processes.clone());
     ctx.questions = Some(questions.clone());
-    // Resolved per trigger, so the episode worker sees the live prompt and tools.
-    let weak_harness = Arc::downgrade(&harness);
-    let episode_template: EpisodeTemplate = Arc::new(move |session: &str| {
-        let harness = weak_harness.upgrade().context("Harness is shutting down")?;
-        harness.request_template(session)
-    });
-    let episode_background = episode_services.map(|(summary, worker)| {
-        let filter_store = store.clone();
-        let filter_scope = scope.clone();
-        EpisodeBackground::start_filtered(
-            harness.subscribe(),
-            store.clone(),
-            summary,
-            worker,
-            episode_template,
-            Arc::new(move |session| filter_scope.contains(&filter_store, session)),
-        )
-    });
     if !scoped_request {
         agents.recover_questions()?;
     }
@@ -361,15 +342,6 @@ pub(super) async fn execute(
         cancel_owned_sessions(&ctx, &store, &scope).await?;
     }
     let children_stopped = agents.shutdown().await;
-    if let Some(background) = episode_background {
-        background
-            .shutdown(if one_shot && !cancellation.is_cancelled() {
-                EpisodeBackground::ONE_SHOT_DRAIN
-            } else {
-                EpisodeBackground::HOST_DRAIN
-            })
-            .await;
-    }
     repl.shutdown().await;
     processes.shutdown().await;
     mcp.shutdown(Duration::from_secs(2)).await;

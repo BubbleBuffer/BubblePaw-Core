@@ -103,7 +103,7 @@ facts that change during a chat into a reminder instead. The runner's
 mode-aware resolver reads the chat's execution mode without binding it; the
 mode binds at admission. There is no `ContextWriter::observe_system_prompt`.
 
-## Episode worker template
+## Request template
 
 `Harness::request_template(session)` is the request a default root run starts
 from, without messages: the bound model, and the chat's system prompt and tool
@@ -111,7 +111,7 @@ declarations. Once the chat is bound these are the frozen surface, so a live
 prompt or tool reload does not reach a bound chat's template; it reaches only
 chats that bind later. Before the first admission the template previews the
 surface a first run would bind, without persisting it or binding the execution
-mode. The episode worker reads it per trigger. It observes and declares nothing.
+mode. It observes and declares nothing.
 
 ## Tests
 

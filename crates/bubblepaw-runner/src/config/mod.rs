@@ -213,7 +213,7 @@ pub struct Settings {
     pub context_window_tokens: Option<usize>,
     pub auto_summarize: bool,
     pub retry_base_ms: u64,
-    pub lcm: crate::summarization::LcmConfig,
+    pub lcm: crate::lcm::LcmConfig,
     pub approvals: ApprovalSettings,
     pub agents: Agents,
     pub web: WebSettings,

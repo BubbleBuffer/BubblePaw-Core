@@ -127,9 +127,8 @@ cache-finalization access warnings on V:, which may reduce later cache reuse.
 
 The current example has no default round ceiling and explicitly selects a 200k
 root physical context cap and a 100k child cap, including the configured response
-reserve (16k by default). Root/native/hidden workers gather episodes
-as source work grows and keep the serving prefix frozen until apply. Episode,
-chapter, evidence and serving allocations are configurable in `[context.lcm]`.
+reserve (16k by default). Root, child and worker sessions compact older spans on
+demand under `[context.lcm]`.
 See the approved [LCM contract](lcm-contract.md) for implementation and verification.
 The live smoke results above are historical and predate this change.
 The launcher writes a separate metadata-only trace under the worker data directory's

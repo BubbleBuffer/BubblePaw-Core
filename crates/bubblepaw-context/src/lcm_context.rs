@@ -1,12 +1,12 @@
-//! Single-stage LCM `ContextPreparation` implementation beside `SummarizingContext`.
+//! Single-stage LCM `ContextPreparation` implementation.
 use crate::{
     CatalogWindowResolver, ContextLive, RuntimeInventory,
-    episode_models::EpisodeModels,
-    summarization::{
-        SummaryConfig, SurfaceRefresh, cached_context_window,
-        summarization_tokens::{
-            TokenCache, canonical_message_tokens, message_fingerprint, source_reasoning_tokens,
-        },
+    episode_models::{EpisodeFork, EpisodeModels},
+    history_snapshot::HistorySnapshot,
+    lcm::{SummaryConfig, cached_context_window},
+    lcm_tokens::{
+        IMAGE_ATTACHMENT_TOKENS, TokenCache, canonical_message_tokens, message_fingerprint,
+        source_reasoning_tokens,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -23,14 +23,22 @@ use std::{
 };
 use tiktoken_rs::CoreBPE;
 
-#[path = "basic_context_compact.rs"]
+#[path = "lcm_context_compact.rs"]
 mod compact;
-#[path = "basic_context_fork.rs"]
+#[path = "lcm_context_fork.rs"]
 mod fork;
-#[path = "basic_context_meter.rs"]
+#[path = "lcm_context_meter.rs"]
 mod meter;
-#[path = "basic_context_summarize.rs"]
+#[path = "lcm_context_summarize.rs"]
 mod summarize;
+#[path = "lcm_context_view.rs"]
+mod view;
+pub use view::{built_after_prepare, has_inventory, prepare_main};
+
+/// Prepare a new host-owned prompt component for an applied compaction. The
+/// returned metadata is published atomically with that view, never on reuse.
+pub type SurfaceRefresh =
+    Arc<dyn Fn(&str, &str) -> Result<Option<bubblepaw_core::ContextSurfaceRebind>> + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct Meter {
@@ -42,7 +50,7 @@ pub(super) struct Meter {
 }
 
 #[derive(Clone)]
-pub struct BasicLcmContext {
+pub struct LcmContext {
     pub(super) store: Store,
     pub(super) provider: Arc<dyn Provider>,
     pub(super) models: Arc<dyn EpisodeModels>,
@@ -62,7 +70,7 @@ pub struct BasicLcmContext {
     context: Option<tokio::sync::watch::Receiver<Arc<ContextLive>>>,
 }
 
-impl BasicLcmContext {
+impl LcmContext {
     pub fn new(
         store: Store,
         provider: Arc<dyn Provider>,
@@ -70,11 +78,7 @@ impl BasicLcmContext {
         config: SummaryConfig,
         notes: Option<Arc<dyn RuntimeInventory>>,
     ) -> Result<Self> {
-        ensure!(
-            config.lcm.raw_tail_tokens > 0,
-            "context.lcm.raw_tail_tokens must be positive"
-        );
-        config.lcm.episodes.validate_basic()?;
+        config.lcm.validate()?;
         ensure!(
             config
                 .context_window
@@ -91,7 +95,7 @@ impl BasicLcmContext {
             models,
             config,
             notes,
-            tokenizer: crate::episodes::token_encoder(),
+            tokenizer: crate::lcm_tokens::token_encoder(),
             meters: Arc::default(),
             captures: Arc::default(),
             token_cache: Arc::default(),
@@ -137,10 +141,53 @@ impl BasicLcmContext {
             .map_or(self.automatic, |context| context.borrow().auto_summarize)
     }
 
+    #[doc(hidden)]
+    pub fn meter_pending(&self, session: &str) -> usize {
+        self.meters
+            .lock()
+            .unwrap()
+            .get(session)
+            .map_or(0, |m| m.pending)
+    }
+
+    #[doc(hidden)]
+    pub fn meter_anchor(&self, session: &str) -> Option<(usize, usize)> {
+        self.meters.lock().unwrap().get(session)?.anchor
+    }
+
+    #[doc(hidden)]
+    pub fn token_cache_computations(&self) -> usize {
+        self.token_cache.lock().unwrap().computations
+    }
+
+    #[doc(hidden)]
+    pub fn episode_fork_route(&self, session: &str) -> Option<String> {
+        self.captures
+            .lock()
+            .unwrap()
+            .get(session)
+            .and_then(|saved| saved.confirmed_route())
+    }
+
+    #[doc(hidden)]
+    pub fn episode_fork(
+        &self,
+        session: &str,
+        first: &str,
+        last: &str,
+    ) -> Result<Option<EpisodeFork>> {
+        let snapshot = HistorySnapshot::index(&self.store, session)?;
+        let config = self.config_for(session, "");
+        Ok(self
+            .build_fork(session, &snapshot, first, last, &config)?
+            .map(|(fork, _)| fork))
+    }
+
     pub(super) fn tokens(&self, text: &str) -> usize {
         self.tokenizer.encode_ordinary(text).len()
     }
 
+    #[doc(hidden)]
     pub fn message_tokens(&self, message: &Message) -> usize {
         let key = message_fingerprint(message);
         if let Some(count) = self.token_cache.lock().unwrap().counts.get(&key).copied() {
@@ -169,8 +216,7 @@ impl BasicLcmContext {
             .flat_map(|message| message.images())
             .map(|image| image.id.clone())
             .collect();
-        ids.len()
-            .saturating_mul(crate::summarization::IMAGE_ATTACHMENT_TOKENS)
+        ids.len().saturating_mul(IMAGE_ATTACHMENT_TOKENS)
     }
 
     pub fn estimated_tokens(&self, request: &ModelRequest) -> usize {
@@ -200,7 +246,8 @@ impl BasicLcmContext {
         }
     }
 
-    pub(super) fn config_for(&self, session: &str, model: &str) -> SummaryConfig {
+    #[doc(hidden)]
+    pub fn config_for(&self, session: &str, model: &str) -> SummaryConfig {
         let mut config = self.config.clone();
         if let Some(context) = self.context.as_ref().map(|rx| rx.borrow().clone()) {
             config.threshold_cap = context.compact_threshold_tokens;
@@ -225,11 +272,8 @@ impl BasicLcmContext {
         config
     }
 
-    pub(super) fn config_for_request(
-        &self,
-        session: &str,
-        request: &ModelRequest,
-    ) -> SummaryConfig {
+    #[doc(hidden)]
+    pub fn config_for_request(&self, session: &str, request: &ModelRequest) -> SummaryConfig {
         let mut config = self.config_for(session, &request.model);
         config.lcm.output_reserve_tokens = config
             .lcm
@@ -349,7 +393,7 @@ impl BasicLcmContext {
 }
 
 #[async_trait]
-impl ContextPreparation for BasicLcmContext {
+impl ContextPreparation for LcmContext {
     fn validate_prepared_request(
         &self,
         session: &str,

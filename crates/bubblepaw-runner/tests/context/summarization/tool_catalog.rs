@@ -71,7 +71,7 @@ impl Provider for RecordingProvider {
 async fn real_lcm_apply_preserves_frozen_chat_prefix_and_refreshes_cold_tool_catalog() -> Result<()>
 {
     let f = Fixture::new()?;
-    let (policy, worker, models) = f.worker(60_000)?;
+    let (policy, models) = f.lcm(60_000)?;
     let provider = Arc::new(RecordingProvider::default());
     let mut initial = ToolRegistry::new();
     initial.register_host(Arc::new(InventoryTool("keep_core")))?;
@@ -168,10 +168,9 @@ async fn real_lcm_apply_preserves_frozen_chat_prefix_and_refreshes_cold_tool_cat
     let main_calls = provider.requests.lock().unwrap().len();
     let compacted = harness.compact_session(&f.session, None).await?;
     assert!(compacted.is_some());
-    worker.wait_idle(&f.session).await;
     assert!(
         models.calls.load(Ordering::SeqCst) > 0,
-        "real EpisodeWorker produced memory"
+        "compaction produced memory"
     );
     assert!(f.store.context_view(&f.session)?.is_some());
     assert_eq!(

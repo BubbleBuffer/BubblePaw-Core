@@ -184,9 +184,12 @@ fn layer_precedence_explicit_config_env_mapping_and_unknown_keys() {
 #[test]
 fn retired_keys_are_ignored_with_one_warning_and_other_unknown_keys_still_fail() {
     let file = "[roles]\nchapter='main'\ndecider='main'\n[context]\nstrategy='classical'\n\
-                [context.classical]\nkeep=1\n[context.lcm]\ndecider_enabled=true\n\
-                chapter_summary_max_tokens=1\nchapter_description_tokens=1\n\
-                chapter_rollover_tokens=1\ndecision_context_tokens=1\nchapter_budget_percent=7\n";
+                [context.classical]\nkeep=1\n[context.lcm]\ncompactor='episodes'\n\
+                decider_enabled=true\nsource_target_tokens=1\nsource_max_tokens=1\n\
+                chapter_budget_percent=7\nchapter_summary_max_tokens=1\n\
+                chapter_description_tokens=1\nchapter_rollover_tokens=1\n\
+                decision_context_tokens=1\nindex_tokens=1\napply_target_tokens=1\n\
+                raw_tail_tokens=7\n";
     let root = tempfile::tempdir().unwrap();
     let opts = options(root.path());
     write(&opts.workspace.join(".bubblepaw/config.toml"), file);
@@ -207,9 +210,22 @@ fn retired_keys_are_ignored_with_one_warning_and_other_unknown_keys_still_fail()
         "{warn_text}"
     );
     assert_eq!(
-        config.value["context"]["lcm"]["chapter_budget_percent"].as_integer(),
+        config.value["context"]["lcm"]["raw_tail_tokens"].as_integer(),
         Some(7)
     );
+    for retired in [
+        "compactor",
+        "source_target_tokens",
+        "source_max_tokens",
+        "chapter_budget_percent",
+        "index_tokens",
+        "apply_target_tokens",
+    ] {
+        assert!(
+            config.value["context"]["lcm"].get(retired).is_none(),
+            "expected retired key {retired} to be stripped"
+        );
+    }
     assert!(config.value["context"].get("strategy").is_none());
     assert!(config.value["context"].get("classical").is_none());
     assert!(config.value["roles"].get("chapter").is_none());

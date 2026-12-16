@@ -42,8 +42,13 @@ async fn reload_changes_threshold_auto_and_model_window_but_retains_lcm() -> Res
     let live = Arc::new(LiveProviderConfig::new(effective)?);
     let store = Store::in_memory()?;
     let session = store.create_session("live context")?.id;
+    let models = Arc::new(HttpEpisodeModels::from_live(
+        EpisodeModelConfig::default(),
+        live.clone(),
+        None,
+    )?);
     let context = crate::with_live_config(
-        SummarizingContext::new(store, live.clone(), SummaryConfig::default(), None)?,
+        LcmContext::new(store, live.clone(), models, SummaryConfig::default(), None)?,
         live.clone(),
     );
     assert_eq!(
@@ -69,11 +74,7 @@ async fn reload_changes_threshold_auto_and_model_window_but_retains_lcm() -> Res
     assert!(!context.automatic());
     let request = ModelRequest {
         model: live.main_model(),
-        messages: vec![SummarizingContext::synthetic(
-            &session,
-            Role::User,
-            "x ".repeat(200000),
-        )],
+        messages: vec![Message::new(&session, Role::User, "x ".repeat(200000))],
         ..Default::default()
     };
     // Automatic admission is skipped with the ordinary history left intact, but
@@ -89,11 +90,7 @@ async fn reload_changes_threshold_auto_and_model_window_but_retains_lcm() -> Res
         "{error}"
     );
     let small = ModelRequest {
-        messages: vec![SummarizingContext::synthetic(
-            &session,
-            Role::User,
-            "x ".repeat(1000),
-        )],
+        messages: vec![Message::new(&session, Role::User, "x ".repeat(1000))],
         ..request.clone()
     };
     context.validate_final_request(&session, &small, live.clone())?;
@@ -126,10 +123,18 @@ async fn reload_changes_threshold_auto_and_model_window_but_retains_lcm() -> Res
 #[test]
 fn image_attachments_count_once_toward_the_estimate() -> Result<()> {
     use crate::images::{ImageRef, blocks_with_images};
-    let provider = crate::provider::ChatCompletionsProvider::without_key("http://127.0.0.1:1")?;
-    let context = SummarizingContext::new(
+    let provider: Arc<dyn Provider> = Arc::new(
+        crate::provider::ChatCompletionsProvider::without_key("http://127.0.0.1:1")?,
+    );
+    let models = Arc::new(HttpEpisodeModels::from_registry(
+        EpisodeModelConfig::default(),
+        Arc::new(ProviderRegistry::new("mock", provider.clone())),
+        None,
+    )?);
+    let context = LcmContext::new(
         Store::in_memory()?,
-        Arc::new(provider),
+        provider,
+        models,
         SummaryConfig::default(),
         None,
     )?;
@@ -140,7 +145,7 @@ fn image_attachments_count_once_toward_the_estimate() -> Result<()> {
         bytes: 1000,
     };
     let tool = |call: &str, images: &[ImageRef]| {
-        let mut message = SummarizingContext::synthetic("s", Role::Tool, String::new());
+        let mut message = Message::new("s", Role::Tool, String::new());
         message.content = blocks_with_images("ok".into(), images);
         message.tool_call_id = Some(call.into());
         message

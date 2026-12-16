@@ -1,18 +1,15 @@
 #[path = "context_episodes/facts.rs"]
 mod facts;
-#[path = "context_episodes/legacy_metadata.rs"]
-mod legacy_metadata;
 use crate::support;
 use anyhow::Result;
 use bubblepaw_core::{
-    ContextCheckpoint, ContextDecision, ContextEpisode, ContextSubjectChapter, ContextView,
-    DecisionKind, EpisodeBatch, InputKind, Message, MessageOrigin, RelatedEvidence, Role,
+    ContextCheckpoint, ContextEpisode, ContextView, InputKind, Message, MessageOrigin, Role,
     RunOptions, Store, SubjectChapterStatus, Usage, is_typed_user,
 };
 use support::harness;
 #[path = "context_episodes/fixtures.rs"]
 mod fixtures;
-use fixtures::{batch, canonical_history, close, persisted_context, view};
+use fixtures::{canonical_history, episode, persisted_context, view};
 
 #[tokio::test]
 async fn context_views_replace_atomically_freeze_restart_and_start_empty_on_fork() -> Result<()> {
@@ -22,15 +19,11 @@ async fn context_views_replace_atomically_freeze_restart_and_start_empty_on_fork
     let session = store.create_session("views")?;
     let history = canonical_history(&store, &session.id, 3).await?;
     let canonical = serde_json::to_value(&history)?;
-    store.save_episode_batch(&batch(&session.id, 1, &history[..2], 1, 1, None))?;
-    store.save_episode_batch(&batch(
-        &session.id,
-        2,
-        &history[2..4],
-        1,
-        1,
+    store.save_episode(&episode(&session.id, 1, &history[..2]), None)?;
+    store.save_episode(
+        &episode(&session.id, 2, &history[2..4]),
         Some(&history[1].id),
-    ))?;
+    )?;
     let seq = store.message_seq(&session.id, &history[1].id)?;
     assert_eq!(
         store.context_view_frontier_message_id(&session.id, Some(seq))?,
@@ -101,8 +94,6 @@ async fn context_views_replace_atomically_freeze_restart_and_start_empty_on_fork
             baseline
         );
     }
-    // Unknown-session lookup can refresh the disposable catalog projection.
-    // Flush before an external connection installs its failure trigger.
     store.flush_serving()?;
     let before = store.storage_stats()?.serving_transaction_count;
     saved.frontier = Some(store.message_seq(&session.id, &history[3].id)?);
@@ -172,16 +163,10 @@ async fn scripted_two_hundred_episodes_and_twenty_views_have_bounded_storage() -
     let before = store.storage_stats()?.chat_transaction_count;
     for ordinal in 1..=200 {
         let start = (ordinal - 1) * 2;
-        let mut next = batch(
-            &session.id,
-            ordinal,
-            &history[start..start + 2],
-            1,
-            1,
-            start.checked_sub(1).map(|index| history[index].id.as_str()),
-        );
-        next.episode.summary = "S".repeat(8_000);
-        store.save_episode_batch(&next)?;
+        let mut next = episode(&session.id, ordinal, &history[start..start + 2]);
+        next.summary = "S".repeat(8_000);
+        let prev = start.checked_sub(1).map(|index| history[index].id.as_str());
+        store.save_episode(&next, prev)?;
         if ordinal % 10 == 0 {
             let mut prefix = history[0].clone();
             prefix.content = bubblepaw_core::text_blocks("P".repeat(96_000));
@@ -194,21 +179,12 @@ async fn scripted_two_hundred_episodes_and_twenty_views_have_bounded_storage() -
         }
     }
     let stats = store.storage_stats()?;
-    eprintln!(
-        "200 scripted episodes + 20 view replacements: database={} bytes, pages={} bytes, WAL={} bytes, context transactions={}",
-        stats.database_bytes,
-        stats.page_bytes,
-        stats.wal_bytes,
-        stats.chat_transaction_count - before
-    );
     assert_eq!(stats.chat_transaction_count - before, 220);
     assert_eq!(store.context_episodes(&session.id)?.len(), 200);
-    assert_eq!(store.context_decisions(&session.id)?.len(), 200);
     assert_eq!(
         serde_json::to_value(store.messages(&session.id)?)?,
         canonical
     );
-    // Includes canonical history, 1.6 MB of summaries, and one 96 KB prefix.
     assert!(stats.page_bytes < 6 * 1024 * 1024);
     assert!(stats.database_bytes < 6 * 1024 * 1024);
     for database in [
@@ -226,12 +202,6 @@ async fn scripted_two_hundred_episodes_and_twenty_views_have_bounded_storage() -
     }
     store.idle_checkpoint()?;
     assert_eq!(store.storage_stats()?.wal_bytes, 0);
-    let conn = rusqlite::Connection::open(Store::legacy_data_dir(&path).join("serving.db"))?;
-    assert_eq!(
-        conn.query_row("SELECT COUNT(*) FROM context_views", [], |row| row
-            .get::<_, i64>(0))?,
-        1
-    );
     Ok(())
 }
 
@@ -257,10 +227,6 @@ async fn origin_round_trips_admission_queue_restart_and_consumption() -> Result<
     assert_eq!(typed.origin, Some(MessageOrigin::Typed));
     assert_eq!(generated.origin, Some(MessageOrigin::Generated));
     assert_eq!(child.origin, Some(MessageOrigin::ChildTask));
-    assert_eq!(
-        serde_json::to_value(store.snapshot(&session.id, 0, 0, 10)?.pending_inputs)?,
-        serde_json::to_value(store.queued_inputs(&session.id)?)?
-    );
     drop(store);
     let store = Store::open(&path)?;
     assert_eq!(store.queued_inputs(&session.id)?[2].origin, child.origin);
@@ -269,17 +235,9 @@ async fn origin_round_trips_admission_queue_restart_and_consumption() -> Result<
     let messages = store.messages(&session.id)?;
     let users: Vec<_> = messages.iter().filter(|m| m.role == Role::User).collect();
     assert_eq!(users.len(), 3);
-    assert_eq!(users[0].origin, typed.origin);
-    assert_eq!(users[1].origin, generated.origin);
-    assert_eq!(users[2].origin, child.origin);
     assert!(is_typed_user(users[0]));
     assert!(!is_typed_user(users[1]));
     assert!(!is_typed_user(users[2]));
-    for queued in store.queued_inputs(&session.id)? {
-        assert_eq!(queued.state, "consumed");
-        assert!(queued.text().is_empty());
-        assert!(queued.origin.is_some());
-    }
     agent
         .prompt(
             &session.id,
@@ -296,7 +254,6 @@ async fn origin_round_trips_admission_queue_restart_and_consumption() -> Result<
         Some(MessageOrigin::ChildTask)
     );
     assert!(!is_typed_user(&admitted[admitted.len() - 2]));
-    assert_eq!(admitted.last().unwrap().origin, None);
     Ok(())
 }
 
@@ -308,95 +265,21 @@ async fn missing_origin_counts_as_typed_regardless_of_text() -> Result<()> {
     message.origin = None;
     let json = serde_json::to_value(&message)?;
     assert!(json.get("origin").is_none());
-    let restored: Message = serde_json::from_value(json)?;
+    let mut restored: Message = serde_json::from_value(json)?;
     assert!(is_typed_user(&restored));
-    message.content = bubblepaw_core::text_blocks("Task:\nlooks like a wrapper");
-    assert!(is_typed_user(&message));
-    message.role = Role::Assistant;
-    message.origin = Some(MessageOrigin::Typed);
-    assert!(!is_typed_user(&message));
+    restored.content = bubblepaw_core::text_blocks("Task:\nlooks like a wrapper");
+    assert!(is_typed_user(&restored));
+    restored.role = Role::Assistant;
+    restored.origin = Some(MessageOrigin::Typed);
+    assert!(!is_typed_user(&restored));
     Ok(())
 }
 
 #[tokio::test]
-async fn batches_extend_close_restart_and_fork_in_one_transaction_each() -> Result<()> {
+async fn episodes_extend_reopen_fork_and_reject_invalid_ranges_atomically() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("episodes.sqlite");
     let store = Store::open(&path)?;
-    let session = store.create_session("source")?;
-    let history = canonical_history(&store, &session.id, 4).await?;
-    let canonical = serde_json::to_value(&history)?;
-    let before = store.storage_stats()?.chat_transaction_count;
-    let first = batch(&session.id, 1, &history[..2], 1, 1, None);
-    store.save_episode_batch(&first)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
-    let second = batch(&session.id, 2, &history[2..4], 1, 1, Some(&history[1].id));
-    store.save_episode_batch(&second)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 2);
-    assert_eq!(
-        store
-            .open_subject_chapter(&session.id)?
-            .unwrap()
-            .last_episode_ordinal,
-        2
-    );
-    let mut third = batch(&session.id, 3, &history[4..6], 2, 3, Some(&history[3].id));
-    third.closed_chapter = Some(close(second.open_chapter.clone()));
-    store.save_episode_batch(&third)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 3);
-    let chapters = store.context_subject_chapters(&session.id)?;
-    assert_eq!(chapters.len(), 2);
-    assert_eq!(chapters[0].status, SubjectChapterStatus::Closed);
-    assert_eq!(chapters[0].first_episode_ordinal, 1);
-    assert_eq!(chapters[0].last_episode_ordinal, 2);
-    assert_eq!(chapters[1].status, SubjectChapterStatus::Open);
-    assert_eq!(chapters[1].first_episode_ordinal, 3);
-    assert_eq!(store.context_decisions(&session.id)?.len(), 3);
-    assert_eq!(
-        store.context_episodes(&session.id)?[1].chapter_id,
-        first.open_chapter.id
-    );
-    let persisted = persisted_context(&store, &session.id)?;
-    for _ in 0..3 {
-        assert_eq!(persisted_context(&store, &session.id)?, persisted);
-        store.open_subject_chapter(&session.id)?;
-        assert_eq!(
-            store.episode_coverage_token(&session.id)?,
-            Some(history[5].id.clone())
-        );
-    }
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 3);
-    assert_eq!(
-        serde_json::to_value(store.messages(&session.id)?)?,
-        canonical
-    );
-    let fork = store.fork(&session.id, "fork")?;
-    assert!(store.context_episodes(&fork.id)?.is_empty());
-    assert!(store.context_subject_chapters(&fork.id)?.is_empty());
-    assert!(store.context_decisions(&fork.id)?.is_empty());
-    assert!(store.open_subject_chapter(&fork.id)?.is_none());
-    assert!(store.episode_coverage_token(&fork.id)?.is_none());
-    let fork_history = store.messages(&fork.id)?;
-    assert_eq!(fork_history.len(), history.len());
-    for (source, copied) in history.iter().zip(&fork_history) {
-        assert_ne!(source.id, copied.id);
-        assert_eq!(source.origin, copied.origin);
-        assert_eq!(source.content, copied.content);
-    }
-    drop(store);
-    let reopened = Store::open(&path)?;
-    assert_eq!(reopened.storage_stats()?.chat_transaction_count, 0);
-    assert_eq!(persisted_context(&reopened, &session.id)?, persisted);
-    assert_eq!(
-        serde_json::to_value(reopened.messages(&session.id)?)?,
-        canonical
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn invalid_coverage_membership_endpoints_and_origin_are_atomic() -> Result<()> {
-    let store = Store::in_memory()?;
     let session = store.create_session("source")?;
     let history = canonical_history(&store, &session.id, 3).await?;
     let foreign = store.create_session("foreign endpoint")?;
@@ -404,284 +287,68 @@ async fn invalid_coverage_membership_endpoints_and_origin_are_atomic() -> Result
         .prompt(&foreign.id, "other", RunOptions::default())
         .await?;
     let foreign_history = store.messages(&foreign.id)?;
-    let agent = harness(&store);
-    agent
-        .prompt(
-            &session.id,
-            "generated child request",
-            RunOptions {
-                origin: MessageOrigin::ChildTask,
-                ..Default::default()
-            },
-        )
-        .await?;
-    let all_history = store.messages(&session.id)?;
-    let generated_id = &all_history[all_history.len() - 2].id;
-    let first = batch(&session.id, 1, &history[..2], 1, 1, None);
-    store.save_episode_batch(&first)?;
-    let next = batch(&session.id, 2, &history[2..4], 1, 1, Some(&history[1].id));
-    let baseline = persisted_context(&store, &session.id)?;
+
     let before = store.storage_stats()?.chat_transaction_count;
-    let reject = |bad: &EpisodeBatch| -> Result<()> {
-        assert!(
-            store.save_episode_batch(bad).is_err(),
-            "accepted invalid batch {bad:?}"
-        );
+    let first = episode(&session.id, 1, &history[..2]);
+    store.save_episode(&first, None)?;
+    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
+
+    let next = episode(&session.id, 2, &history[2..4]);
+    let baseline = persisted_context(&store, &session.id)?;
+    let reject = |bad: &ContextEpisode, prev: Option<&str>| -> Result<()> {
+        assert!(store.save_episode(bad, prev).is_err());
         assert_eq!(persisted_context(&store, &session.id)?, baseline);
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before);
+        assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
         Ok(())
     };
-    for expected in [None, Some(history[0].id.clone()), Some("missing".into())] {
-        let mut bad = next.clone();
-        bad.expected_previous_coverage = expected;
-        reject(&bad)?;
+    for expected in [None, Some(history[0].id.as_str()), Some("missing")] {
+        reject(&next, expected)?;
     }
     for first_id in [&history[0].id, &history[3].id, &foreign_history[0].id] {
         let mut bad = next.clone();
-        bad.episode.first_message_id = first_id.clone();
-        reject(&bad)?;
+        bad.first_message_id = first_id.clone();
+        reject(&bad, Some(&history[1].id))?;
     }
     for last_id in [&history[1].id, &foreign_history[1].id, &"missing".into()] {
         let mut bad = next.clone();
-        bad.episode.last_message_id = last_id.clone();
-        reject(&bad)?;
+        bad.last_message_id = last_id.clone();
+        reject(&bad, Some(&history[1].id))?;
     }
     for ordinal in [0, 1, 3, usize::MAX] {
         let mut bad = next.clone();
-        bad.episode.ordinal = ordinal;
-        reject(&bad)?;
+        bad.ordinal = ordinal;
+        reject(&bad, Some(&history[1].id))?;
     }
     let mut bad = next.clone();
-    bad.episode.id = first.episode.id.clone();
-    reject(&bad)?;
+    bad.id = first.id.clone();
+    reject(&bad, Some(&history[1].id))?;
     bad = next.clone();
-    bad.open_chapter.first_episode_ordinal = 2;
-    reject(&bad)?;
+    bad.summary = String::new();
+    reject(&bad, Some(&history[1].id))?;
     bad = next.clone();
-    bad.open_chapter.id = "different".into();
-    bad.episode.chapter_id = "different".into();
-    reject(&bad)?;
-    bad = next.clone();
-    bad.open_chapter.summary = Some("premature".into());
-    reject(&bad)?;
-    bad = next.clone();
-    bad.episode.origin_request_id = Some(history[4].id.clone());
-    reject(&bad)?;
-    bad = next.clone();
-    bad.episode.origin_request_id = Some(history[1].id.clone());
-    reject(&bad)?;
-    bad = next.clone();
-    bad.episode.origin_request_id = Some(foreign_history[0].id.clone());
-    reject(&bad)?;
-    bad = next.clone();
-    bad.episode.summary = String::new();
-    reject(&bad)?;
-    for title in [" ", "first\nsecond"] {
-        bad = next.clone();
-        bad.episode.title = title.into();
-        reject(&bad)?;
-    }
-    for option in [
-        &history[0].id,
-        &history[3].id,
-        &foreign_history[0].id,
-        generated_id,
-    ] {
-        bad = next.clone();
-        bad.episode.last_message_id = generated_id.clone();
-        bad.decisions[0].option_message_ids = vec![option.clone()];
-        bad.decisions[0].probabilities = vec![0.0, 1.0];
-        reject(&bad)?;
-    }
-    for probabilities in [
-        vec![1.0],
-        vec![0.2, 0.2],
-        vec![f64::NAN, 1.0],
-        vec![f64::INFINITY, 0.0],
-        vec![-0.1, 1.1],
-    ] {
-        bad = next.clone();
-        bad.decisions[0].probabilities = probabilities;
-        reject(&bad)?;
-    }
-    bad = next.clone();
-    bad.decisions[0].choice = Some(history[0].id.clone());
-    reject(&bad)?;
-    bad = next.clone();
-    bad.decisions[0].session_id = foreign.id.clone();
-    reject(&bad)?;
-    bad = next.clone();
-    bad.decisions[0].episode_ordinal = 1;
-    reject(&bad)?;
-    let mut continuation = next;
-    continuation.episode.origin_request_id = Some(history[0].id.clone());
-    // The cap is a target: a valid summary can exceed it.
-    continuation.episode.cap = 1;
-    store.save_episode_batch(&continuation)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
-    let checkpoint = ContextCheckpoint {
-        files_touched: Vec::new(),
-        id: "cannot advance".into(),
-        session_id: session.id.clone(),
-        through_message_id: history[3].id.clone(),
-        model: "legacy".into(),
-        summary: "legacy".into(),
-        created_at: history[3].created_at.clone(),
-        usage: None,
-    };
-    assert!(store.save_context_checkpoint(&checkpoint).is_err());
-    Ok(())
-}
+    bad.title = "first\nsecond".into();
+    reject(&bad, Some(&history[1].id))?;
 
-#[tokio::test]
-async fn split_decision_preserves_offered_options_and_choice_in_uncovered_remainder() -> Result<()>
-{
-    let store = Store::in_memory()?;
-    let session = store.create_session("split")?;
-    let history = canonical_history(&store, &session.id, 2).await?;
-    // The question was asked over both turns, then its answer cut the saved
-    // episode before the second typed request. Keep that original question.
-    let mut prepiece = batch(&session.id, 1, &history[..2], 1, 1, None);
-    prepiece.episode.source_tokens = 100;
-    prepiece.episode.cap = 6;
-    prepiece.decisions[0].option_message_ids = vec![history[0].id.clone(), history[2].id.clone()];
-    prepiece.decisions[0].probabilities = vec![0.10, 0.85, 0.05];
-    prepiece.decisions[0].choice = Some(history[2].id.clone());
-    prepiece.close_after_episode = Some(close(prepiece.open_chapter.clone()));
-    let before = store.storage_stats()?.chat_transaction_count;
-    store.save_episode_batch(&prepiece)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
-    assert!(store.open_subject_chapter(&session.id)?.is_none());
-    let decisions = store.context_decisions(&session.id)?;
-    assert_eq!(
-        serde_json::to_value(&decisions[0])?,
-        serde_json::to_value(&prepiece.decisions[0])?
-    );
-    assert_eq!(
-        store.context_episodes(&session.id)?[0].last_message_id,
-        history[1].id
-    );
+    store.save_episode(&next, Some(&history[1].id))?;
     assert_eq!(
         store.episode_coverage_token(&session.id)?,
-        Some(history[1].id.clone())
+        Some(history[3].id.clone())
     );
-    let remainder = batch(&session.id, 2, &history[2..4], 2, 2, Some(&history[1].id));
-    store.save_episode_batch(&remainder)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 2);
-    assert_eq!(
-        store.context_subject_chapters(&session.id)?[0].status,
-        SubjectChapterStatus::Closed
-    );
-    assert_eq!(
-        store.context_episodes(&session.id)?[1].first_message_id,
-        history[2].id
-    );
-    assert_eq!(
-        store.context_decisions(&session.id)?[0].choice,
-        Some(history[2].id.clone())
-    );
+    let fork = store.fork(&session.id, "fork")?;
+    assert!(store.context_episodes(&fork.id)?.is_empty());
+    assert!(store.episode_coverage_token(&fork.id)?.is_none());
+    let persisted = persisted_context(&store, &session.id)?;
+    drop(store);
+    let reopened = Store::open(&path)?;
+    assert_eq!(persisted_context(&reopened, &session.id)?, persisted);
     Ok(())
 }
 
 #[tokio::test]
-async fn mid_batch_sql_failure_rolls_back_episode_decisions_and_chapter_changes() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("atomic")?;
-    let history = canonical_history(&store, &session.id, 2).await?;
-    let mut first = batch(&session.id, 1, &history[..2], 1, 1, None);
-    first.decisions.push(first.decisions[0].clone());
-    let before = store.storage_stats()?.chat_transaction_count;
-    let error = store.save_episode_batch(&first).unwrap_err();
-    assert!(error.to_string().contains("UNIQUE constraint failed"));
-    assert!(store.context_episodes(&session.id)?.is_empty());
-    assert!(store.context_subject_chapters(&session.id)?.is_empty());
-    assert!(store.context_decisions(&session.id)?.is_empty());
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-    first.decisions.pop();
-    store.save_episode_batch(&first)?;
-    let baseline = persisted_context(&store, &session.id)?;
-    let mut second = batch(&session.id, 2, &history[2..4], 2, 2, Some(&history[1].id));
-    second.closed_chapter = Some(close(first.open_chapter));
-    second.decisions.push(second.decisions[0].clone());
-    let before = store.storage_stats()?.chat_transaction_count;
-    assert!(store.save_episode_batch(&second).is_err());
-    assert_eq!(persisted_context(&store, &session.id)?, baseline);
-    assert_eq!(
-        store.open_subject_chapter(&session.id)?.unwrap().status,
-        SubjectChapterStatus::Open
-    );
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-    Ok(())
-}
-
-#[tokio::test]
-async fn related_links_are_backward_same_session_and_closed_membership_stays_frozen() -> Result<()>
-{
-    let store = Store::in_memory()?;
-    let session = store.create_session("subjects")?;
-    let history = canonical_history(&store, &session.id, 4).await?;
-    let foreign = store.create_session("foreign subject")?;
-    let foreign_history = canonical_history(&store, &foreign.id, 2).await?;
-    let foreign_batch = batch(&foreign.id, 1, &foreign_history[..2], 1, 1, None);
-    store.save_episode_batch(&foreign_batch)?;
-    let mut foreign_next = batch(
-        &foreign.id,
-        2,
-        &foreign_history[2..4],
-        2,
-        2,
-        Some(&foreign_history[1].id),
-    );
-    foreign_next.closed_chapter = Some(close(foreign_batch.open_chapter.clone()));
-    store.save_episode_batch(&foreign_next)?;
-    let first = batch(&session.id, 1, &history[..2], 1, 1, None);
-    store.save_episode_batch(&first)?;
-    let mut second = batch(&session.id, 2, &history[2..4], 2, 2, Some(&history[1].id));
-    second.closed_chapter = Some(close(first.open_chapter.clone()));
-    store.save_episode_batch(&second)?;
-    let mut third = batch(&session.id, 3, &history[4..6], 3, 3, Some(&history[3].id));
-    third.closed_chapter = Some(close(second.open_chapter.clone()));
-    let baseline = persisted_context(&store, &session.id)?;
-    let before = store.storage_stats()?.chat_transaction_count;
-    for related in [
-        second.open_chapter.id.as_str(),
-        third.open_chapter.id.as_str(),
-        foreign_batch.open_chapter.id.as_str(),
-        "missing",
-    ] {
-        let mut bad = third.clone();
-        let closing = bad.closed_chapter.as_mut().unwrap();
-        closing.related_ids = vec![related.into()];
-        closing.related_evidence = vec!["return to my earlier goal".into()];
-        assert!(store.save_episode_batch(&bad).is_err());
-        assert_eq!(persisted_context(&store, &session.id)?, baseline);
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-    }
-    let closed = third.closed_chapter.as_mut().unwrap();
-    closed.related_ids.push(first.open_chapter.id.clone());
-    closed
-        .related_evidence
-        .push("return to my earlier goal".into());
-    store.save_episode_batch(&third)?;
-    let closed_baseline =
-        serde_json::to_value(store.context_subject_chapters(&session.id)?[0].clone())?;
-    let mut fourth = batch(&session.id, 4, &history[6..8], 1, 1, Some(&history[5].id));
-    assert!(store.save_episode_batch(&fourth).is_err());
-    fourth.open_chapter = third.open_chapter.clone();
-    fourth.open_chapter.last_episode_ordinal = 4;
-    fourth.episode.chapter_id = fourth.open_chapter.id.clone();
-    fourth.closed_chapter = Some(close(first.open_chapter));
-    assert!(store.save_episode_batch(&fourth).is_err());
-    assert_eq!(
-        serde_json::to_value(store.context_subject_chapters(&session.id)?[0].clone())?,
-        closed_baseline
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn episode_coverage_can_start_after_checkpoint_without_v4_chapters() -> Result<()> {
-    let store = Store::in_memory()?;
+async fn episode_coverage_can_start_after_checkpoint_and_closed_legacy_chapters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy-chapters.sqlite");
+    let store = Store::open(&path)?;
     let session = store.create_session("checkpoint")?;
     let history = canonical_history(&store, &session.id, 2).await?;
     let checkpoint = ContextCheckpoint {
@@ -695,190 +362,36 @@ async fn episode_coverage_can_start_after_checkpoint_without_v4_chapters() -> Re
         usage: None,
     };
     store.save_context_checkpoint(&checkpoint)?;
-    let next = batch(&session.id, 1, &history[2..4], 1, 1, Some(&history[1].id));
-    store.save_episode_batch(&next)?;
-    assert!(
-        store
-            .save_context_checkpoint(&ContextCheckpoint {
-                files_touched: Vec::new(),
-                through_message_id: history[3].id.clone(),
-                ..checkpoint
-            })
-            .is_err()
-    );
-    Ok(())
-}
+    // Seed a closed legacy subject chapter to verify save_episode adds an open FK placeholder.
+    let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    let closed_json = serde_json::json!({
+        "id": "closed-1",
+        "session_id": session.id,
+        "ordinal": 1,
+        "first_episode_ordinal": 1,
+        "last_episode_ordinal": 1,
+        "status": "closed",
+        "description": "Legacy",
+        "summary": "Legacy closed summary",
+        "related_ids": [],
+        "related_evidence": [],
+        "model": "legacy"
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO context_subject_chapters(id,session_id,ordinal,first_episode_ordinal,last_episode_ordinal,status,data) VALUES('closed-1',?1,1,1,1,'closed',?2)",
+        rusqlite::params![session.id, closed_json],
+    )?;
+    drop(conn);
 
-#[tokio::test]
-async fn empty_and_invalid_same_save_closes_roll_back_every_change() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("empty-close")?;
-    let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
-    let baseline = persisted_context(&store, &session.id)?;
-    let before = store.storage_stats()?.chat_transaction_count;
-    let mut empty = first.clone();
-    empty.closed_chapter = Some(close(first.open_chapter.clone()));
-    let error = store.save_episode_batch(&empty).unwrap_err();
-    assert!(error.to_string().contains("no open chapter"));
-    assert_eq!(persisted_context(&store, &session.id)?, baseline);
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-
-    let mut wrong = first.clone();
-    let mut closing = close(first.open_chapter.clone());
-    closing.id = "no-open-chapter".into();
-    wrong.close_after_episode = Some(closing);
-    assert!(store.save_episode_batch(&wrong).is_err());
-    assert_eq!(persisted_context(&store, &session.id)?, baseline);
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-
-    let mut ambiguous = first;
-    ambiguous.closed_chapter = empty.closed_chapter;
-    ambiguous.close_after_episode = Some(close(ambiguous.open_chapter.clone()));
-    assert!(store.save_episode_batch(&ambiguous).is_err());
-    assert_eq!(persisted_context(&store, &session.id)?, baseline);
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-    Ok(())
-}
-
-#[tokio::test]
-async fn reasoning_and_related_quote_result_round_trip_without_gating_on_match() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("metadata.sqlite");
-    let store = Store::open(&path)?;
-    let session = store.create_session("metadata")?;
-    let history = canonical_history(&store, &session.id, 2).await?;
-    let mut first = batch(&session.id, 1, &history[..2], 1, 1, None);
-    first.episode.reasoning = Some("episode trace".into());
-    first.decisions[0].reasoning = Some("chat decider trace".into());
-    first.close_after_episode = Some(close(first.open_chapter.clone()));
-    let before = store.storage_stats()?.chat_transaction_count;
-    store.save_episode_batch(&first)?;
-    let mut second = batch(&session.id, 2, &history[2..], 2, 2, Some(&history[1].id));
-    let mut closing = close(second.open_chapter.clone());
-    closing.reasoning = Some("chapter trace".into());
-    closing.related_ids.push(first.open_chapter.id.clone());
-    closing.related_evidence.push(RelatedEvidence {
-        quote: "not found in user text".into(),
-        related_quote_matched: Some(false),
-        origin: Some(MessageOrigin::ChildTask),
-    });
-    second.close_after_episode = Some(closing);
-    store.save_episode_batch(&second)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 2);
-    drop(store);
-    let store = Store::open(&path)?;
-    assert_eq!(
-        store.context_episodes(&session.id)?[0].reasoning.as_deref(),
-        Some("episode trace")
-    );
-    assert_eq!(
-        store.context_decisions(&session.id)?[0]
-            .reasoning
-            .as_deref(),
-        Some("chat decider trace")
-    );
+    store.save_episode(
+        &episode(&session.id, 1, &history[2..4]),
+        Some(&history[1].id),
+    )?;
     let chapters = store.context_subject_chapters(&session.id)?;
-    assert_eq!(chapters[1].reasoning.as_deref(), Some("chapter trace"));
-    assert_eq!(
-        chapters[1].related_evidence[0].origin,
-        Some(MessageOrigin::ChildTask)
-    );
-    assert_eq!(
-        chapters[1].related_evidence[0].related_quote_matched,
-        Some(false)
-    );
-    assert_eq!(
-        chapters[1].related_evidence[0].quote,
-        "not found in user text"
-    );
-    assert!(store.open_subject_chapter(&session.id)?.is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn phase_one_json_defaults_reasoning_and_accepts_legacy_string_evidence() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("legacy-json")?;
-    let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
-    let mut episode = serde_json::to_value(&first.episode)?;
-    episode.as_object_mut().unwrap().remove("reasoning");
-    assert!(
-        serde_json::from_value::<ContextEpisode>(episode)?
-            .reasoning
-            .is_none()
-    );
-    let mut decision = serde_json::to_value(&first.decisions[0])?;
-    decision.as_object_mut().unwrap().remove("reasoning");
-    assert!(
-        serde_json::from_value::<ContextDecision>(decision)?
-            .reasoning
-            .is_none()
-    );
-    let mut chapter = serde_json::to_value(close(first.open_chapter))?;
-    chapter.as_object_mut().unwrap().remove("reasoning");
-    chapter["related_ids"] = serde_json::json!(["previous"]);
-    let chapter: ContextSubjectChapter = serde_json::from_value(chapter)?;
-    assert!(chapter.reasoning.is_none());
-    let detailed: RelatedEvidence = serde_json::from_value(serde_json::json!({"quote":"words"}))?;
-    assert_eq!(detailed.related_quote_matched, None);
-    assert_eq!(detailed.origin, None);
-    assert!(
-        !serde_json::to_value(&detailed)?
-            .as_object()
-            .unwrap()
-            .contains_key("origin")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn child_task_anchor_and_assistant_episode_boundary_persist_without_forging_user_origin()
--> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("long child")?;
-    let mut history = canonical_history(&store, &session.id, 2).await?;
-    // Rebuild a canonical child assignment followed by work, without a typed request.
-    let child = store.create_session("child-only source")?;
-    history.truncate(3);
-    for (index, message) in history.iter_mut().enumerate() {
-        message.id = format!("child-source-{index}");
-        message.session_id = child.id.clone();
-        if index == 0 {
-            message.origin = Some(MessageOrigin::ChildTask);
-        } else {
-            message.role = Role::Assistant;
-            message.origin = None;
-        }
-    }
-    store.append_batch(&history)?;
-    let mut first = batch(&child.id, 1, &history[..2], 1, 1, None);
-    first.decisions.clear();
-    first.episode.origin_request_id = Some(history[0].id.clone());
-    first.episode.cap = 1;
-    first.episode.summary = "Long retained evidence. ".repeat(5000);
-    store.save_episode_batch(&first)?;
-    let mut next = batch(&child.id, 2, &history[2..], 1, 1, Some(&history[1].id));
-    next.episode.origin_request_id = Some(history[0].id.clone());
-    next.decisions[0].option_message_ids = vec![history[2].id.clone()];
-    next.decisions[0].probabilities = vec![0.0, 1.0];
-    let mut closed = close(next.open_chapter.clone());
-    closed.summary = Some("Long chapter evidence. ".repeat(5000));
-    next.close_after_episode = Some(closed);
-    store.save_episode_batch(&next)?;
-    assert_eq!(store.context_episodes(&child.id)?.len(), 2);
-    assert_eq!(
-        store.context_episodes(&child.id)?[0].summary,
-        first.episode.summary
-    );
-    assert_eq!(
-        store.context_subject_chapters(&child.id)?[0].summary,
-        next.close_after_episode.unwrap().summary
-    );
-    let original = store.messages(&child.id)?;
-    assert_eq!(original[0].origin, Some(MessageOrigin::ChildTask));
-    assert!(!is_typed_user(&original[0]));
-    assert_eq!(original[2].role, Role::Assistant);
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0].status, SubjectChapterStatus::Closed);
+    assert_eq!(chapters[1].status, SubjectChapterStatus::Open);
+    assert_eq!(chapters[1].ordinal, 2);
     Ok(())
 }

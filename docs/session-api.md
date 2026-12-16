@@ -78,8 +78,9 @@ options use query parameters. Invalid parameters return 400, unknown summaries
 
 The saved view includes `frontier`, `prefix`, `tokens`, `blocks_estimated` and
 ordered `blocks`. Each block has `kind`, `tokens`, optional `id`, and optional
-`first_message_id`/`last_message_id`. Block kinds are `opening`, `memory_index`,
-`anchors`, `chapter_summary`, `episode_summary`, and `raw_suffix`. These are
+`first_message_id`/`last_message_id`. Block kinds produced by single-stage LCM
+are `opening`, `episode_summary`, and `raw_suffix` (older stored views may
+also contain legacy `memory_index`, `anchors`, or `chapter_summary`). These are
 apply-time measurements; appending a raw message does not rewrite the snapshot.
 Old views may have no blocks. See [context compaction](context-compaction.md).
 
@@ -103,9 +104,9 @@ When a fact is written, the session event stream emits `context_compaction`:
 {"sequence":42,"durable":true,"session_id":"chat-1","run_id":"","created_at":"2026-10-27T11:00:00Z","type":"context_compaction","event_id":"fact-1","kind":"applied","trigger":"pressure"}
 ```
 
-The payload fields are `event_id`, `kind` (`episode_written`, `chapter_closed`,
-or `applied`) and `trigger` (`pressure`, `emergency`, `source_size`,
-`subject_change`, or `manual`). Clients re-read the affected Context resources
+The payload fields are `event_id`, `kind` (`episode_written`, or legacy
+`chapter_closed`/`applied`) and `trigger` (`pressure`, `manual`, or legacy
+`emergency`/`source_size`/`subject_change`). Clients re-read the affected Context resources
 after this notification. It uses ordinary stdio event notifications,
 `events.after`, and the existing web SSE stream.
 

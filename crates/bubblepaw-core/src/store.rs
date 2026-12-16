@@ -20,9 +20,6 @@ pub use crate::context_facts::{ContextCheckpoint, ContextView};
 pub struct Store(Arc<Inner>);
 /// Host cleanup after canonical deletion. Filesystem cleanup is not a SQL transaction.
 pub type SessionCleanup = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
-#[path = "store_chapters.rs"]
-mod chapters;
-pub use chapters::{ChapterSection, ContextSubjectChapter};
 #[path = "store_cold.rs"]
 mod cold;
 #[path = "store_context_events.rs"]
@@ -96,8 +93,8 @@ mod view_codec;
 mod view_sources;
 use context_tables::ContextTables;
 pub use context_types::{
-    ContextChapter, ContextDecision, ContextEpisode, DecisionKind, EpisodeBatch, RelatedEvidence,
-    SubjectChapterStatus,
+    ChapterSection, ContextChapter, ContextDecision, ContextEpisode, ContextSubjectChapter,
+    DecisionKind, RelatedEvidence, SubjectChapterStatus,
 };
 use ownership::{FileLock, Owner, OwnershipLease};
 struct Inner {

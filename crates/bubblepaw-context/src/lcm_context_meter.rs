@@ -1,9 +1,9 @@
-//! Token metering, response calibration, and final admission for `BasicLcmContext`.
+//! Token metering, response calibration, and final admission for `LcmContext`.
 use super::*;
-use crate::summarization::{id, summarization_tokens::readable_thinking_tokens};
+use crate::{lcm::id, lcm_tokens::readable_thinking_tokens};
 use bubblepaw_core::is_typed_user;
 
-impl BasicLcmContext {
+impl LcmContext {
     pub(super) fn request_meter_signature(
         &self,
         session: &str,
@@ -22,7 +22,8 @@ impl BasicLcmContext {
         ))
     }
 
-    pub(super) fn register_request(&self, session: &str, request: &ModelRequest) -> Result<usize> {
+    #[doc(hidden)]
+    pub fn register_request(&self, session: &str, request: &ModelRequest) -> Result<usize> {
         let (estimated, rendered_input) = self.estimated_input(request);
         let signature = self.request_meter_signature(session, request)?;
         let mut meters = self.meters.lock().unwrap();

@@ -40,13 +40,15 @@ address, not the executable path. There is no remote certificate/data-path key.
   - Values parse as TOML (lists, tables, numbers, booleans). Anything that does
     not parse is a plain string.
   - Unknown keys are errors, not silently ignored.
-  - Retired keys are the one exception (2026-12-15): `roles.chapter`, `roles.decider`,
-    `context.strategy`, `context.classical.*` and `context.lcm.{decider_enabled,
+  - Retired keys are the one exception (2026-12-16): `roles.chapter`, `roles.decider`,
+    `context.strategy`, `context.classical.*` and `context.lcm.{compactor,
+    decider_enabled, source_target_tokens, source_max_tokens, chapter_budget_percent,
     chapter_summary_max_tokens, chapter_description_tokens, chapter_rollover_tokens,
-    decision_context_tokens}` were removed with the branch-first compactor. Old config
-    files, environment variables and `--set` values that still carry them are ignored
-    with one warning naming them, and startup continues. The list is
-    `RETIRED_KEYS` in `crates/bubblepaw-runner/src/config/retired_keys.rs`.
+    decision_context_tokens, index_tokens, apply_target_tokens}` were removed with the
+    two-level episode/chapter compactor. Old config files, environment variables and
+    `--set` values that still carry them are ignored with one warning naming them, and
+    startup continues. The list is `RETIRED_KEYS` in
+    `crates/bubblepaw-runner/src/config/retired_keys.rs`.
 - Common keys keep short flags (`--model`, `--approver`, `--summary-model`,
   `--auto-approve`, ...). They are aliases for `--set`.
 - `bubblepaw config` prints the effective merged config, naming the layer each
@@ -582,16 +584,11 @@ enabled = true                        # live: false leaves this one skill out of
 
 [context.lcm]
 summary_input = "auto"               # auto | fork | episode: auto forks the main prefix where the provider can (Chat, Messages, Responses, Claude Code extension), else episode input; fork errors if it cannot
-source_target_tokens = 0             # 0 scales episode target per compaction pass ([24k, 96k]) from threshold/apply headroom; positive values lock a fixed target
-source_max_tokens = 0                # 0 pairs with source_target_tokens=0 (target + target/3); positive requires source_target_tokens > 0 and max >= target
-summary_target_tokens = 3000         # semantic token target for episode summaries (prompt ceiling = target + target/3 = 4000)
-chapter_budget_percent = 10          # historical closed-chapter summaries may take this percent of the view threshold; oldest are left out, newest stays; 0 = no cap
-tool_evidence_tokens = 0             # full episode tool evidence; positive values opt into clipping (fork unchanged)
-raw_tail_tokens = 32000             # manual compaction tail; also the floor automatic apply leaves raw while summarizing toward the target
-index_tokens = 2000
+summary_target_tokens = 0            # 0 scales span summary targets as clamp(span_tokens / 40, 1500, 5000); positive values lock a target
+tool_evidence_tokens = 0             # full span tool evidence; positive values opt into clipping (fork unchanged)
+raw_tail_tokens = 32000              # raw tail retained during automatic compaction (capped at threshold / 4); manual /compact keeps the latest turn
 output_reserve_tokens = 16000
 child_compact_threshold_tokens = 100000
-# apply_target_tokens = 50000       # automatic apply summarizes complete episodes down to this; omitted: half the effective threshold (100000 of a 200000 threshold)
 
 [approvals]
 confirm = "auto"
@@ -699,38 +696,25 @@ layers, for example `--set agents.auto_wake=false`,
 `BUBBLEPAW_AGENTS__AUTO_WAKE=false`, or `--set agents.wake_debounce_ms=2000`.
 See [completion lifecycle](child-sessions.md#completion-notices-and-idle-wake).
 
-### LCM sizes and background gathering
+### LCM compaction sizing
 
-`context.lcm` settings apply when the host starts. Gathering is driven by complete
-source rounds, independently of the serving threshold, for root chats, native
-children and hidden parallel workers. Chapters can change phase without another
-human message. Summary lengths are token guidance; oversized outputs remain
-stored. Default tool evidence retains the complete delivered canonical arguments
-and results, status and original message/call IDs. A positive
-`tool_evidence_tokens` explicitly opts episode-only input into bounded excerpts.
+`context.lcm` settings apply when the host starts. Single-stage LCM runs on demand
+under token or byte pressure (or manual `/compact`) for root chats, native children
+and hidden parallel workers: older complete exchanges are summarized once and appended
+into a single `<harness kind="lcm_memory">` prefix alongside preserved verbatim user
+messages and the retained raw suffix. Summary lengths are token guidance; oversized
+outputs remain stored. Default tool evidence retains the complete delivered canonical
+arguments and results, status and original message/call IDs. A positive
+`tool_evidence_tokens` explicitly opts span-only input into bounded excerpts.
 
-`context.lcm.chapter_budget_percent` (default `10`, range 0-100) caps retained
-episode summaries in a served view at that percent of the view threshold (the context window
-less the output reserve; a child session uses its own window). Over it, the oldest
-summaries are left out at apply, oldest first; the newest summary always
-stays, and one open chapter tracks episode accumulation in the store. `0` turns the cap off. See the [LCM contract](lcm-contract.md).
-
-The approved [LCM contract](lcm-contract.md) treats
-`child_compact_threshold_tokens` as a child physical context cap, separately from
+`child_compact_threshold_tokens` sets a child physical context cap separately from
 the root. The response reserve is deducted exactly once: a 100k child cap with a
 16k reserve permits 84k input. The library accepts `None` to inherit the root cap.
-These apply caps constrain main serving requests. Full-prefix summary forks
+These thresholds constrain main serving requests. Full-prefix summary forks
 independently reserve response space against `context.window_tokens` and the
-candidate model's actual window; they do not inherit the smaller main apply cap.
-The [LCM contract](lcm-contract.md) explains this distinction and the live evidence.
-The standalone example uses a 200k root cap and 100k child cap. Provider capacity
-can lower these caps. A whole tool group may exceed a source target.
-
-Apply consumes ready complete coverage under pressure, waiting for needed memory
-before publishing. It serves complete chapter/open-episode memory and the exact
-uncovered raw suffix; title-only replacement is not accepted. The saved prefix
-then stays frozen until the next apply. Legacy per-body/raw-tail allowances must
-not silently omit prepared memory.
+candidate model's actual window; they do not inherit the smaller main cap. The
+standalone example uses a 200k root cap and 100k child cap. Provider capacity can
+lower these caps. See the [LCM contract](lcm-contract.md).
 
 ### Background worker retention
 

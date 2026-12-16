@@ -1,20 +1,28 @@
-use crate::basic_context::BasicLcmContext;
-use crate::basic_lcm::LcmCompactor;
 use crate::config::{EffectiveConfig, LoadOptions, Override};
-use crate::episode_models::{EpisodeModelConfig, HttpEpisodeModels};
-use crate::episodes::{EpisodeConfig, EpisodeSummaryInput};
+use crate::episode_models::{EpisodeModelConfig, EpisodeModels, HttpEpisodeModels};
+use crate::lcm::{
+    EpisodeSummaryInput, HISTORY_RETRIEVAL_INSTRUCTION, LcmConfig, SummaryConfig, id, now,
+};
+use crate::lcm_context::{LcmContext, built_after_prepare, has_inventory, prepare_main};
 use crate::provider::ProviderRegistry;
-use crate::summarization::{LcmConfig, SummaryConfig, prepare_main};
+use crate::runtime_note::RuntimeNotes;
 use crate::tools::register_history_tools;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    Branch, BranchView, CacheMode, CancellationToken, Capabilities, ContextPreparation, Extensions,
-    Message, MessageOrigin, ModelInfo, ModelRequest, ModelResponse, Provider, Role, Store,
-    StreamCallback, ToolContext, ToolRegistry, ToolSurface, Usage,
+    Branch, BranchView, CacheMode, CancellationToken, Capabilities, ContextPreparation,
+    ContextView, Extensions, Message, MessageOrigin, ModelInfo, ModelRequest, ModelResponse,
+    Provider, Role, Store, StreamCallback, ToolContext, ToolRegistry, ToolSurface, Usage,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+
+#[path = "summarization/bound_provider_tests.rs"]
+mod bound_provider_tests;
+#[path = "summarization_legacy_tests.rs"]
+mod legacy_tests;
+#[path = "summarization_live_tests.rs"]
+mod live_tests;
 
 struct BranchMock {
     captured: Arc<Mutex<Vec<ModelRequest>>>,
@@ -112,7 +120,7 @@ fn msg(session: &str, id: &str, role: Role, origin: Option<MessageOrigin>, text:
 }
 
 #[test]
-fn compactor_config_key_defaults_to_episodes_and_switches_via_set() {
+fn lcm_config_defaults_to_auto_scaling_and_validates_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let default_cfg = EffectiveConfig::load(LoadOptions {
         workspace: dir.path().to_path_buf(),
@@ -122,51 +130,39 @@ fn compactor_config_key_defaults_to_episodes_and_switches_via_set() {
         cli: vec![],
     })
     .unwrap();
-    assert_eq!(
-        default_cfg.settings().unwrap().lcm.compactor,
-        LcmCompactor::Episodes
-    );
+    let settings = default_cfg.settings().unwrap();
+    assert_eq!(settings.lcm, LcmConfig::default());
+    assert_eq!(settings.lcm.summary_target_tokens, 0);
+    assert_eq!(settings.lcm.summary_input, EpisodeSummaryInput::Auto);
 
-    let basic_cfg = EffectiveConfig::load(LoadOptions {
+    let zero_tail = EffectiveConfig::load(LoadOptions {
         workspace: dir.path().to_path_buf(),
         home: None,
         custom_file: None,
         env: vec![],
-        cli: vec![
-            Override::set("context.lcm.compactor=basic").unwrap(),
-            Override::set("context.lcm.summary_target_tokens=0").unwrap(),
-        ],
+        cli: vec![Override::set("context.lcm.raw_tail_tokens=0").unwrap()],
     })
-    .unwrap();
-    let settings = basic_cfg.settings().unwrap();
-    assert_eq!(settings.lcm.compactor, LcmCompactor::Basic);
-    assert_eq!(settings.lcm.episodes.summary_target_tokens, 0);
-
-    // Episodes rejects summary_target_tokens = 0, while Basic allows it for auto-scaling.
-    let episodes_zero = EffectiveConfig::load(LoadOptions {
-        workspace: dir.path().to_path_buf(),
-        home: None,
-        custom_file: None,
-        env: vec![],
-        cli: vec![Override::set("context.lcm.summary_target_tokens=0").unwrap()],
-    });
-    assert!(episodes_zero.is_err());
+    .unwrap()
+    .settings();
+    assert!(zero_tail.is_err());
 
     let invalid = EffectiveConfig::load(LoadOptions {
         workspace: dir.path().to_path_buf(),
         home: None,
         custom_file: None,
         env: vec![],
-        cli: vec![Override::set("context.lcm.compactor=unknown").unwrap()],
-    });
+        cli: vec![Override::set("context.lcm.summary_input=unknown").unwrap()],
+    })
+    .unwrap()
+    .settings();
     assert!(invalid.is_err());
 }
 
 #[tokio::test]
-async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary_fork_usage()
--> Result<()> {
+async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_usage() -> Result<()>
+{
     let store = Store::in_memory()?;
-    let session = store.create_session("runner basic fork")?;
+    let session = store.create_session("runner lcm fork")?;
     let captured = Arc::new(Mutex::new(Vec::new()));
     let provider: Arc<dyn Provider> = Arc::new(BranchMock {
         captured: captured.clone(),
@@ -177,15 +173,11 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
         registry,
         None,
     )?);
-    let mut lcm = LcmConfig {
-        compactor: LcmCompactor::Basic,
-        raw_tail_tokens: 120,
-        output_reserve_tokens: 1_000,
-        ..Default::default()
-    };
-    lcm.episodes = EpisodeConfig {
+    let lcm = LcmConfig {
         summary_input: EpisodeSummaryInput::Fork,
         summary_target_tokens: 0,
+        raw_tail_tokens: 120,
+        output_reserve_tokens: 1_000,
         ..Default::default()
     };
     let config = SummaryConfig {
@@ -194,7 +186,7 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
         threshold_cap: 1_500,
         ..Default::default()
     };
-    let ctx = BasicLcmContext::new(store.clone(), provider.clone(), models, config, None)?;
+    let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
 
     let body = "evidence ".repeat(260);
     let history = vec![
@@ -244,8 +236,6 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
     assert!(!system_control.contains("TASK ANCHOR"));
     assert!(!system_control.contains("PREVIOUS EPISODE"));
 
-    // Request-usage rows are written by the provider registry's `auxiliary_usage`
-    // wrapper, which this mock bypasses; the episode keeps the response usage.
     let episodes = store.context_episodes(&session.id)?;
     assert_eq!(episodes.len(), 1);
     let usage = episodes[0].usage.as_ref().expect("episode usage");
@@ -255,9 +245,9 @@ async fn http_episode_models_basic_fork_uses_compact_control_and_records_summary
 }
 
 #[tokio::test]
-async fn history_read_reads_original_messages_for_basic_lcm_episode() -> Result<()> {
+async fn history_read_reads_original_messages_for_lcm_episode() -> Result<()> {
     let store = Store::in_memory()?;
-    let session = store.create_session("history read basic")?;
+    let session = store.create_session("history read lcm")?;
     let provider: Arc<dyn Provider> = Arc::new(BranchMock {
         captured: Arc::default(),
     });
@@ -266,15 +256,11 @@ async fn history_read_reads_original_messages_for_basic_lcm_episode() -> Result<
         HttpEpisodeModels::from_registry(EpisodeModelConfig::default(), registry, None)?
             .with_history_tools(true),
     );
-    let mut lcm = LcmConfig {
-        compactor: LcmCompactor::Basic,
-        raw_tail_tokens: 120,
-        output_reserve_tokens: 1_000,
-        ..Default::default()
-    };
-    lcm.episodes = EpisodeConfig {
+    let lcm = LcmConfig {
         summary_input: EpisodeSummaryInput::Fork,
         summary_target_tokens: 0,
+        raw_tail_tokens: 120,
+        output_reserve_tokens: 1_000,
         ..Default::default()
     };
     let config = SummaryConfig {
@@ -283,7 +269,7 @@ async fn history_read_reads_original_messages_for_basic_lcm_episode() -> Result<
         threshold_cap: 1_500,
         ..Default::default()
     };
-    let ctx = BasicLcmContext::new(store.clone(), provider.clone(), models, config, None)?;
+    let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
 
     let body = "verbatim raw tool artifact ".repeat(120);
     let history = vec![

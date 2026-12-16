@@ -165,7 +165,7 @@ jobs:
       # show up here), but runs only the tests whose behaviour can differ by
       # platform: processes and shells, filesystem paths and locking, PTY,
       # codemode exec, the local transports and the remote relay. Pure logic
-      # (context, episodes, provider wire formats, store logic) runs on Linux
+      # (context, summarization, provider wire formats, store logic) runs on Linux
       # only. See docs/verification.md.
       - name: build all test targets
         run: |

@@ -7,12 +7,8 @@ use bubblepaw_ai::{
     MessageOrigin, ModelInfo, ModelRequest, ModelResponse, Provider, ProviderError,
     ProviderErrorKind, Role, StreamCallback, ToolCall, ToolSurface, Usage,
 };
-use bubblepaw_context::basic_lcm::LcmCompactor;
-use bubblepaw_context::episode_models::{
-    BasicSummaryInput, EpisodeFork, EpisodeModels, SummaryInput, SummaryResult,
-};
-use bubblepaw_context::episodes::{EpisodeConfig, EpisodeSummaryInput};
-use bubblepaw_context::summarization::{LcmConfig, SummaryConfig};
+use bubblepaw_context::episode_models::{EpisodeFork, EpisodeModels, SummaryInput, SummaryResult};
+use bubblepaw_context::lcm::{EpisodeSummaryInput, LcmConfig, SummaryConfig};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -192,7 +188,7 @@ pub enum ScriptOutcome {
 #[derive(Default)]
 pub struct RecordingModels {
     outcomes: Mutex<VecDeque<ScriptOutcome>>,
-    pub span_inputs: Mutex<Vec<BasicSummaryInput>>,
+    pub span_inputs: Mutex<Vec<SummaryInput>>,
     pub fork_ranges: Mutex<Vec<(String, String)>>,
     history_tools: bool,
 }
@@ -254,18 +250,14 @@ impl EpisodeModels for RecordingModels {
         self.history_tools
     }
 
-    async fn summarize(&self, _input: SummaryInput) -> Result<SummaryResult> {
-        self.next_summary("Legacy")
-    }
-
-    async fn summarize_basic(&self, input: BasicSummaryInput) -> Result<SummaryResult> {
+    async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
         self.span_inputs.lock().unwrap().push(input);
         self.next_summary("Span Summary")
     }
 
-    async fn summarize_basic_fork(
+    async fn summarize_fork(
         &self,
-        _input: BasicSummaryInput,
+        _input: SummaryInput,
         fork: EpisodeFork,
     ) -> Result<SummaryResult> {
         self.fork_ranges
@@ -281,15 +273,11 @@ pub fn config_with(
     window: Option<usize>,
     summary_input: EpisodeSummaryInput,
 ) -> SummaryConfig {
-    let mut lcm = LcmConfig {
-        compactor: LcmCompactor::Basic,
-        raw_tail_tokens: 120,
-        output_reserve_tokens: 1_000,
-        ..Default::default()
-    };
-    lcm.episodes = EpisodeConfig {
+    let lcm = LcmConfig {
         summary_input,
         summary_target_tokens: 0,
+        raw_tail_tokens: 120,
+        output_reserve_tokens: 1_000,
         ..Default::default()
     };
     SummaryConfig {

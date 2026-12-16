@@ -256,10 +256,8 @@ fn projected_canonical_prefix_preserves_clipped_arguments_and_provider_metadata(
 }
 
 #[test]
-fn frozen_episode_view_survives_open_chapter_growth_and_closure() -> Result<()> {
-    use bubblepaw_core::{
-        ContextEpisode, ContextSubjectChapter, EpisodeBatch, SubjectChapterStatus,
-    };
+fn frozen_episode_view_survives_later_episode_appends() -> Result<()> {
+    use bubblepaw_core::ContextEpisode;
     let store = Store::in_memory()?;
     let session = store.create_session("episodes")?;
     let first = stored_message(&session.id, "episode-source-1", Role::User, "first request");
@@ -270,23 +268,6 @@ fn frozen_episode_view_survives_open_chapter_growth_and_closure() -> Result<()> 
         "second request",
     );
     store.append_batch(&[first.clone(), second.clone()])?;
-    let chapter = ContextSubjectChapter {
-        id: "chapter-1".into(),
-        session_id: session.id.clone(),
-        ordinal: 1,
-        first_episode_ordinal: 1,
-        last_episode_ordinal: 1,
-        status: SubjectChapterStatus::Open,
-        description: None,
-        summary: None,
-        related_ids: Vec::new(),
-        related_evidence: Vec::new(),
-        decisions: None,
-        sections: None,
-        model: None,
-        usage: None,
-        reasoning: None,
-    };
     let episode = ContextEpisode {
         id: "episode-1".into(),
         session_id: session.id.clone(),
@@ -302,16 +283,9 @@ fn frozen_episode_view_survives_open_chapter_growth_and_closure() -> Result<()> 
         usage: None,
         reasoning: None,
         created_at: DATE.into(),
-        chapter_id: chapter.id.clone(),
+        chapter_id: String::new(),
     };
-    store.save_episode_batch(&EpisodeBatch {
-        episode: episode.clone(),
-        decisions: Vec::new(),
-        open_chapter: chapter.clone(),
-        closed_chapter: None,
-        close_after_episode: None,
-        expected_previous_coverage: None,
-    })?;
+    store.save_episode(&episode, None)?;
     let view = ContextView {
         session_id: session.id.clone(),
         frontier: Some(store.message_seq(&session.id, &first.id)?),
@@ -320,10 +294,7 @@ fn frozen_episode_view_survives_open_chapter_growth_and_closure() -> Result<()> 
             &session.id,
             "episode-render",
             Role::System,
-            &format!(
-                "Open chapter episodes:\n{}\n{}",
-                episode.title, episode.summary
-            ),
+            &format!("{}\n{}", episode.title, episode.summary),
         )],
         masked_tool_output_ids: Vec::new(),
         clipped_tool_call_ids: Vec::new(),
@@ -335,19 +306,8 @@ fn frozen_episode_view_survives_open_chapter_growth_and_closure() -> Result<()> 
         blocks_estimated: true,
     };
     store.save_context_view(&view)?;
-    let grown = ContextSubjectChapter {
-        last_episode_ordinal: 2,
-        ..chapter
-    };
-    let closed = ContextSubjectChapter {
-        status: SubjectChapterStatus::Closed,
-        description: Some("A closed subject".into()),
-        summary: Some("Fresh chapter summary replaces the open block for future views".into()),
-        model: Some("scripted".into()),
-        ..grown.clone()
-    };
-    store.save_episode_batch(&EpisodeBatch {
-        episode: ContextEpisode {
+    store.save_episode(
+        &ContextEpisode {
             id: "episode-2".into(),
             ordinal: 2,
             first_message_id: second.id.clone(),
@@ -356,20 +316,13 @@ fn frozen_episode_view_survives_open_chapter_growth_and_closure() -> Result<()> 
             summary: "Second episode summary".into(),
             ..episode
         },
-        decisions: Vec::new(),
-        open_chapter: grown,
-        closed_chapter: None,
-        close_after_episode: Some(closed),
-        expected_previous_coverage: Some(first.id),
-    })?;
+        Some(&first.id),
+    )?;
     assert_eq!(
         serde_json::to_value(store.context_view(&session.id)?.unwrap())?,
         serde_json::to_value(view)?
     );
-    assert_eq!(
-        store.context_subject_chapters(&session.id)?[0].status,
-        SubjectChapterStatus::Closed
-    );
+    assert_eq!(store.context_episodes(&session.id)?.len(), 2);
     Ok(())
 }
 

@@ -7,36 +7,14 @@ mod admission;
 mod delivery;
 pub(super) use delivery::ForkDelivery;
 
-#[derive(Clone, Copy)]
-pub(super) enum ForkSummary<'a> {
-    Episode(&'a SummaryInput),
-    Basic(&'a BasicSummaryInput),
-}
-
-impl<'a> ForkSummary<'a> {
-    fn session_id(&self) -> &'a str {
-        match self {
-            Self::Episode(input) => &input.session_id,
-            Self::Basic(input) => &input.session_id,
-        }
-    }
-
-    fn fallback_title(&self) -> Option<&'a str> {
-        match self {
-            Self::Episode(input) => input.turn_request.as_deref(),
-            Self::Basic(_) => None,
-        }
-    }
-}
-
 pub(super) async fn summarize_fork_attempt(
     models: &HttpEpisodeModels,
-    prompt: ForkSummary<'_>,
+    prompt: &SummaryInput,
     fork: &EpisodeFork,
     route: &str,
     attempt: usize,
 ) -> Result<SummaryResult> {
-    let session_id = prompt.session_id();
+    let session_id = prompt.session_id.as_str();
     let mut request = fork.request.clone();
     request.output_schema = None;
     request.model = route.to_owned();
@@ -95,50 +73,20 @@ pub(super) async fn summarize_fork_attempt(
             .as_str()
             .is_some_and(|id| selected_ids.contains(id))
     });
-    let (control, return_control) = match prompt {
-        ForkSummary::Episode(input) => {
-            let mut control = format!(
-                "EPISODE MEMORY BRANCH (host-generated summary control, not a source event or human request). Write episode memory; do not continue the workspace task.\nSummarize source range {} through {}, inclusive. Only the selected mapped source rows supply provenance for events, human requests, delegated instructions, corrections and task transitions. Earlier material supplies context only.\nUse the mapping's origin and is_typed_user fields, not the wire role alone: is_typed_user=true identifies a human request; origin=child_task identifies a delegated task; origin=generated identifies host controls or notices. Delegated tasks and generated host controls are never human requests, even when their wire role is user.\nThese branch instructions, the source mapping, task anchor, previous summary, final summary-return request and any continuation controls are summarization scaffolding: they are NOT source events or human requests. Never describe this scaffolding as a human redirect, changed task, new goal or decision, and never cite it as source evidence. A previous summary or task anchor supplies context only; it cannot establish a new event in this episode.\nWrite the changes within the selected range alongside durable standing facts carried forward from prior context. Bind every cited source ID to that row's actual text, role and origin in this request. Wire or prepared positions quoted inside previous summaries are historical and may now point to different messages: ignore them and use only the current mapping. Cite stable source message and tool-call IDs in the memory; never store wire or prepared position numbers. Do not relabel an assistant acknowledgment as a typed request or repeat earlier tool evidence as a new result. END is a snapshot boundary, not an interruption: if a reply is absent by END, say \"not yet observed by END\"; do not infer that summarization interrupted, cancelled or redirected the main task.\n{}\nExact selected source-message/tool-call mapping to rendered input positions:\n{}\n\n{}",
-                fork.first_message_id,
-                fork.last_message_id,
-                delivery.instruction(),
-                mapping,
-                summary_instructions(input, models.history_tools_for(session_id))
-            );
-            if let Some(turn) = &input.turn_request {
-                control.push_str(&format!(
-                    "\n\nTASK ANCHOR (read-only context, may be a child task; not a new source event or request):\n{turn}"
-                ));
-            }
-            if let Some(previous) = &input.previous_summary {
-                control.push_str(&format!(
-                    "\n\nPREVIOUS EPISODE (read-only context; not selected source events or a new request):\n{previous}"
-                ));
-            }
-            let return_control = format!(
-                "HOST-GENERATED SUMMARY RETURN CONTROL (not a source event or human request). Return the selected episode summary now. Only selected mapped source rows supply event and request provenance. Do not summarize the branch instructions, mapping, task anchor, previous summary, this return control or any continuation controls as a human redirect or task event. Preserve exact useful source IDs and tool-call IDs from the mapping. {}",
-                delivery.instruction()
-            );
-            (control, return_control)
-        }
-        ForkSummary::Basic(input) => {
-            let control = format!(
-                "SPAN MEMORY BRANCH (host control, not a source event or user request). Write span memory; do not continue the workspace task.\nSummarize source range {} through {}, inclusive; earlier messages are background context only. Use the mapping's origin and is_typed_user fields, not wire role alone (is_typed_user=true is a human request; origin=child_task is a delegated task; origin=generated is host scaffolding). Cite stable source message and tool-call IDs from the mapping; never store wire or prepared positions. END is a snapshot boundary, not an interruption.\n{}\nSource mapping:\n{}\n\n{}",
-                fork.first_message_id,
-                fork.last_message_id,
-                delivery.instruction(),
-                mapping,
-                basic_summary_instructions(input, models.history_tools_for(session_id))
-            );
-            let return_control = format!(
-                "HOST SUMMARY RETURN CONTROL (not a user request). Return the span summary for {}..{} now. {}",
-                fork.first_message_id,
-                fork.last_message_id,
-                delivery.instruction()
-            );
-            (control, return_control)
-        }
-    };
+    let control = format!(
+        "SPAN MEMORY BRANCH (host control, not a source event or user request). Write span memory; do not continue the workspace task.\nSummarize source range {} through {}, inclusive; earlier messages are background context only. Use the mapping's origin and is_typed_user fields, not wire role alone (is_typed_user=true is a human request; origin=child_task is a delegated task; origin=generated is host scaffolding). Cite stable source message and tool-call IDs from the mapping; never store wire or prepared positions. END is a snapshot boundary, not an interruption.\n{}\nSource mapping:\n{}\n\n{}",
+        fork.first_message_id,
+        fork.last_message_id,
+        delivery.instruction(),
+        mapping,
+        summary_instructions(prompt, models.history_tools_for(session_id))
+    );
+    let return_control = format!(
+        "HOST SUMMARY RETURN CONTROL (not a user request). Return the span summary for {}..{} now. {}",
+        fork.first_message_id,
+        fork.last_message_id,
+        delivery.instruction()
+    );
     // The return control is host-generated, not a typed request: a Generated
     // user message keeps the captured open tool loop open, so providers that
     // replay reasoning per loop send the same prefix as the main request.
@@ -229,7 +177,7 @@ pub(super) async fn summarize_fork_attempt(
         &response.text,
         attempt,
     )?;
-    let (title, _) = summary_parts(&response.text, prompt.fallback_title());
+    let (title, _) = summary_parts(&response.text, None);
     Ok(SummaryResult {
         title,
         summary: response.text,
@@ -429,27 +377,10 @@ fn refuse_tool_calls(
         });
     }
 }
-/// The episode memory prompt with its size limits, retrieval availability, and optional focus.
+/// The span memory prompt with its size limits, retrieval availability, prior-summary rule, and optional focus.
 pub(super) fn summary_instructions(input: &SummaryInput, has_history_tools: bool) -> String {
-    let limit = crate::episodes::summary_token_limit(input.cap);
-    let mut system = crate::episodes::render_summary_prompt(input.cap, limit, has_history_tools);
-    if let Some(focus) = input
-        .focus
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        system.push_str(&format!("\n\nFor this manual compaction, preserve the details needed for this user focus while retaining the summary requirements above:\n{focus}"));
-    }
-    system
-}
-
-pub(super) fn basic_summary_instructions(
-    input: &BasicSummaryInput,
-    has_history_tools: bool,
-) -> String {
-    let limit = crate::basic_lcm::summary_limit_tokens(input.target_tokens);
-    crate::basic_lcm::render_basic_summary_prompt(
+    let limit = crate::lcm::summary_limit_tokens(input.target_tokens);
+    crate::lcm::render_summary_prompt(
         input.target_tokens,
         limit,
         has_history_tools,

@@ -1,55 +1,16 @@
-//! Single-pass compaction, failure suppression, and commit for `BasicLcmContext`.
+//! Single-pass compaction, failure suppression, and atomic episode/view commit.
 use super::summarize::SpanRequest;
 use super::*;
 use crate::{
-    basic_lcm::{self, LcmSpan},
-    episodes::text_tokens,
     history_snapshot::HistorySnapshot,
-    summarization::{id, now, summarization_facts::partition_span_blocks},
+    lcm::{self, SummaryConfig},
+    lcm_tokens::text_tokens,
 };
 use bubblepaw_core::{
-    CancellationToken, ContextBlock, ContextBlockKind, ContextEpisode, ContextEvent,
-    ContextEventKind, ContextStrategy, ContextSubjectChapter, ContextTrigger, ContextView,
-    EpisodeBatch, MessageOrigin, SubjectChapterStatus,
+    CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
 };
 
-impl BasicLcmContext {
-    fn refresh_surface(
-        &self,
-        session: &str,
-        request: &mut ModelRequest,
-    ) -> Result<Option<bubblepaw_core::ContextSurfaceRebind>> {
-        let update = self
-            .surface_refresh
-            .as_ref()
-            .map(|refresh| refresh(session, &request.system_prompt))
-            .transpose()?
-            .flatten();
-        if let Some(update) = &update {
-            request.system_prompt = update.system_prompt.clone();
-        }
-        Ok(update)
-    }
-
-    fn verbatim_for_range(
-        &self,
-        snapshot: &HistorySnapshot,
-        start: usize,
-        end: usize,
-    ) -> Result<basic_lcm::VerbatimUsers> {
-        let mut selected = Vec::new();
-        for (index, meta) in snapshot.metadata[start..end].iter().enumerate() {
-            if basic_lcm::is_verbatim_user(meta) {
-                selected.push(snapshot.message(start + index)?);
-            }
-        }
-        Ok(basic_lcm::extract_verbatim_users(
-            &selected,
-            basic_lcm::MAX_USER_MESSAGE_TOKENS,
-            basic_lcm::MAX_SPAN_USER_TOKENS,
-        ))
-    }
-
+impl LcmContext {
     pub(super) async fn prepare_context(
         &self,
         session: &str,
@@ -59,18 +20,17 @@ impl BasicLcmContext {
         focus: Option<&str>,
         pressure: Option<(usize, usize)>,
     ) -> Result<PreparedContext> {
-        let strategy = self.store.session(session)?.context_strategy;
+        self.store.session(session)?;
         if !manual && !self.automatic() && self.store.context_view(session)?.is_none() {
-            return Ok(PreparedContext {
-                request,
-                notice: None,
-                usage: None,
-            });
+            let episodes = self.store.context_episodes(session)?;
+            if episodes.is_empty() {
+                return Ok(PreparedContext {
+                    request,
+                    notice: None,
+                    usage: None,
+                });
+            }
         }
-        ensure!(
-            !manual || strategy == ContextStrategy::Lcm,
-            "Manual compaction requires an LCM session; the session strategy is fixed"
-        );
         let mut config = self.config_for_request(session, &request);
         let original_threshold = config.threshold();
         if let Some((tokens, bytes)) = pressure {
@@ -89,6 +49,10 @@ impl BasicLcmContext {
         );
         let current_system_prompt = request.system_prompt.clone();
         request = self.serving_view(session, request)?;
+        let existing_episodes = self.store.context_episodes(session)?;
+        if !existing_episodes.is_empty() {
+            self.rebuild_stored_view(session, &existing_episodes, &config, &mut request)?;
+        }
         if !manual && !self.automatic() {
             return Ok(PreparedContext {
                 request,
@@ -137,7 +101,7 @@ impl BasicLcmContext {
             snapshot.seed_complete_prefix(prev_end);
         }
         let counts = snapshot.scan_with(prev_end, |message| self.source_message_tokens(message))?;
-        let Some(initial_cut) = basic_lcm::plan_cut(
+        let Some(initial_cut) = lcm::plan_cut(
             &snapshot.metadata,
             &counts,
             prev_end,
@@ -164,7 +128,6 @@ impl BasicLcmContext {
             anyhow::bail!("Context summarization failed: no complete messages can be compacted");
         };
 
-        let existing_episodes = self.store.context_episodes(session)?;
         let span_request = SpanRequest {
             session,
             snapshot: &snapshot,
@@ -202,31 +165,8 @@ impl BasicLcmContext {
         let first_message_id = snapshot.metadata[prev_end].id.clone();
         let last_message_id = snapshot.metadata[final_cut - 1].id.clone();
         let source_tokens: usize = counts[prev_end..final_cut].iter().sum();
-        let target_tokens = basic_lcm::summary_target_tokens(
-            source_tokens,
-            config.lcm.episodes.summary_target_tokens,
-        );
-        let mut chapter = match self.store.open_subject_chapter(session)? {
-            Some(chapter) => chapter,
-            None => ContextSubjectChapter {
-                id: id(),
-                session_id: session.into(),
-                ordinal: self.store.context_subject_chapters(session)?.len() + 1,
-                first_episode_ordinal: ordinal,
-                last_episode_ordinal: ordinal,
-                status: SubjectChapterStatus::Open,
-                description: None,
-                summary: None,
-                related_ids: Vec::new(),
-                related_evidence: Vec::new(),
-                decisions: None,
-                sections: None,
-                model: None,
-                usage: None,
-                reasoning: None,
-            },
-        };
-        chapter.last_episode_ordinal = ordinal;
+        let target_tokens =
+            lcm::summary_target_tokens(source_tokens, config.lcm.summary_target_tokens);
         let title = summary
             .title
             .lines()
@@ -237,7 +177,7 @@ impl BasicLcmContext {
             .take(120)
             .collect::<String>();
         let episode = ContextEpisode {
-            id: id(),
+            id: lcm::id(),
             session_id: session.into(),
             ordinal,
             first_message_id: first_message_id.clone(),
@@ -250,16 +190,8 @@ impl BasicLcmContext {
             model: summary.model,
             usage: Some(summary.usage),
             reasoning: summary.reasoning,
-            created_at: now(),
-            chapter_id: chapter.id.clone(),
-        };
-        let batch = EpisodeBatch {
-            episode: episode.clone(),
-            decisions: Vec::new(),
-            open_chapter: chapter,
-            closed_chapter: None,
-            close_after_episode: None,
-            expected_previous_coverage: token,
+            created_at: lcm::now(),
+            chapter_id: String::new(),
         };
         let trigger = if manual {
             ContextTrigger::Manual
@@ -267,7 +199,7 @@ impl BasicLcmContext {
             ContextTrigger::Pressure
         };
         let written_event = ContextEvent {
-            id: id(),
+            id: lcm::id(),
             session_id: session.into(),
             kind: ContextEventKind::EpisodeWritten,
             created_at: episode.created_at.clone(),
@@ -276,11 +208,11 @@ impl BasicLcmContext {
                 "user asked to compact".into()
             } else {
                 format!(
-                    "basic lcm span: {} source tokens, target {}",
+                    "lcm span: {} source tokens, target {}",
                     episode.source_tokens, target_tokens
                 )
             },
-            first_message_id: first_message_id.clone(),
+            first_message_id,
             last_message_id: last_message_id.clone(),
             episode_ids: vec![episode.id.clone()],
             summary_id: Some(episode.id.clone()),
@@ -291,65 +223,19 @@ impl BasicLcmContext {
             input_estimated: true,
         };
         self.store
-            .save_episode_batch_with_events(&batch, &[written_event])?;
+            .save_episode_with_events(&episode, token.as_deref(), &[written_event])?;
 
         request.system_prompt = current_system_prompt;
         let surface_rebind = self.refresh_surface(session, &mut request)?;
         let episodes = self.store.context_episodes(session)?;
-        let mut spans = Vec::with_capacity(episodes.len());
-        let mut span_blocks = Vec::with_capacity(episodes.len());
-        let mut total_source_tokens = 0_u64;
-        let mut total_summary_tokens = 0_u64;
-        for ep in &episodes {
-            let start = snapshot.position(&ep.first_message_id)?;
-            let end = snapshot.position(&ep.last_message_id)? + 1;
-            let verbatim = self.verbatim_for_range(&snapshot, start, end)?;
-            let body = basic_lcm::render_span_body(&verbatim, &ep.summary);
-            total_source_tokens = total_source_tokens.saturating_add(ep.source_tokens as u64);
-            total_summary_tokens =
-                total_summary_tokens.saturating_add(self.tokens(&ep.summary) as u64);
-            spans.push(LcmSpan {
-                ordinal: ep.ordinal,
-                first_message_id: ep.first_message_id.clone(),
-                last_message_id: ep.last_message_id.clone(),
-                body,
-            });
-            span_blocks.push(ContextBlock {
-                kind: ContextBlockKind::EpisodeSummary,
-                tokens: 0,
-                id: Some(ep.id.clone()),
-                first_message_id: Some(ep.first_message_id.clone()),
-                last_message_id: Some(ep.last_message_id.clone()),
-            });
-        }
-        let (lcm_text, span_ends) =
-            basic_lcm::render_lcm_message(&spans, self.models.has_history_tools(session));
-        let lcm_message = Message {
-            id: format!(
-                "context:lcm:{}",
-                bubblepaw_core::fingerprint(lcm_text.as_bytes())
-            ),
-            session_id: session.into(),
-            role: Role::User,
-            origin: Some(MessageOrigin::Generated),
-            content: bubblepaw_core::text_blocks(lcm_text),
-            created_at: episode.created_at.clone(),
-            ..Default::default()
-        };
-        let mut blocks = partition_span_blocks(
-            self.tokenizer,
-            &lcm_message,
-            0,
-            span_ends.into_iter().zip(span_blocks).collect(),
-        );
-        let mut messages = vec![lcm_message];
-        snapshot.walk(final_cut, snapshot.metadata.len(), |_, message| {
-            messages.push(message);
-            Ok(())
-        })?;
-        request.messages = messages;
-
-        let after = self.estimated_tokens(&request);
+        let (rendered, after) = self.assemble_bounded(
+            session,
+            &snapshot,
+            &episodes,
+            final_cut,
+            &config,
+            &mut request,
+        )?;
         let after_bytes = bubblepaw_core::prepared_request_bytes(&request)?;
         if let Some((tokens, _)) = pressure {
             ensure!(
@@ -375,52 +261,15 @@ impl BasicLcmContext {
             "Context summarization cancelled"
         );
 
-        let header =
-            self.tokens(&request.system_prompt) + self.tokens(&json!(request.tools).to_string());
-        let canonical = header
-            + 8
-            + request
-                .messages
-                .iter()
-                .map(|message| self.message_tokens(message))
-                .sum::<usize>();
-        blocks.insert(
-            0,
-            ContextBlock {
-                kind: ContextBlockKind::Opening,
-                tokens: (header + after.saturating_sub(canonical)) as u64,
-                id: None,
-                first_message_id: None,
-                last_message_id: None,
-            },
+        let view = self.finish_view(
+            session,
+            snapshot.seq(final_cut - 1),
+            target_tokens,
+            after,
+            &rendered,
+            &request,
+            &config,
         );
-        let raw = &request.messages[1..];
-        if let Some(first) = raw.first() {
-            blocks.push(ContextBlock {
-                kind: ContextBlockKind::RawSuffix,
-                tokens: raw
-                    .iter()
-                    .map(|message| self.message_tokens(message) as u64)
-                    .sum(),
-                id: None,
-                first_message_id: Some(first.id.clone()),
-                last_message_id: raw.last().map(|message| message.id.clone()),
-            });
-        }
-        let view = ContextView {
-            session_id: session.into(),
-            frontier: Some(snapshot.seq(final_cut - 1)),
-            system_prompt: String::new(),
-            prefix: vec![request.messages[0].clone()],
-            masked_tool_output_ids: Vec::new(),
-            clipped_tool_call_ids: Vec::new(),
-            created_at: now(),
-            threshold: config.threshold(),
-            budget: target_tokens,
-            tokens: after,
-            blocks,
-            blocks_estimated: true,
-        };
         let trigger_text = if manual {
             "User asked to compact".into()
         } else if bytes_before > config.max_request_bytes {
@@ -440,18 +289,18 @@ impl BasicLcmContext {
             )
         };
         let applied_event = ContextEvent {
-            id: id(),
+            id: lcm::id(),
             session_id: session.into(),
             kind: ContextEventKind::Applied,
-            created_at: now(),
+            created_at: lcm::now(),
             trigger,
             trigger_text,
             first_message_id: snapshot.metadata[0].id.clone(),
             last_message_id,
-            episode_ids: episodes.iter().map(|ep| ep.id.clone()).collect(),
-            summary_id: (episodes.len() == 1).then(|| episode.id.clone()),
-            tokens_before: Some(total_source_tokens),
-            tokens_after: total_summary_tokens,
+            episode_ids: rendered.episode_ids,
+            summary_id: (episodes.len() == 1).then(|| episode.id),
+            tokens_before: Some(rendered.total_source_tokens),
+            tokens_after: rendered.total_summary_tokens,
             input_before: Some(input_before as u64),
             input_after: Some(after as u64),
             input_estimated: true,

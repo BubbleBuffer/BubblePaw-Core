@@ -1,5 +1,5 @@
 //! Read-only context inspection shared by SDK and transport hosts.
-use crate::summarization::canonical_message_tokens;
+use crate::lcm_tokens::{canonical_message_tokens, text_tokens};
 use anyhow::{Context, Result, bail, ensure};
 use bubblepaw_core::{
     ContextEvent, ContextView, Message, MessageTokenSource, MessageTokens, Store, StoreError,
@@ -27,7 +27,7 @@ fn invalid(message: impl Into<String>) -> anyhow::Error {
 }
 
 fn summary_tokens(text: &str) -> u64 {
-    crate::episodes::text_tokens(text) as u64
+    text_tokens(text) as u64
 }
 
 #[derive(Clone, Debug, Serialize)]

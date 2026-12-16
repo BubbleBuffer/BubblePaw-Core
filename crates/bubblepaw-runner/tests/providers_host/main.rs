@@ -1,8 +1,6 @@
 //! Consolidated provider, context, and episode integration test binary.
 #[path = "../support/chat_messages.rs"]
 mod chat_messages;
-#[path = "../support/episode_fixture.rs"]
-mod episode_fixture;
 #[path = "../common/hook.rs"]
 mod hook;
 #[path = "../support/http_server.rs"]
@@ -56,10 +54,6 @@ mod summarization;
 #[path = "../context/wire_order.rs"]
 mod wire_order;
 
-#[path = "../episode/episode_background.rs"]
-mod episode_background;
-#[path = "../episode/episode_background_lifecycle.rs"]
-mod episode_background_lifecycle;
 #[path = "../episode/episode_forks.rs"]
 mod episode_forks;
 #[path = "../episode/episode_forks_extension.rs"]

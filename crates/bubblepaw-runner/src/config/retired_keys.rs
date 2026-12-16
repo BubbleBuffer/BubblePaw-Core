@@ -9,11 +9,17 @@ pub(super) const RETIRED_KEYS: &[&str] = &[
     "roles.decider",
     "context.strategy",
     "context.classical",
+    "context.lcm.compactor",
     "context.lcm.decider_enabled",
+    "context.lcm.source_target_tokens",
+    "context.lcm.source_max_tokens",
+    "context.lcm.chapter_budget_percent",
     "context.lcm.chapter_summary_max_tokens",
     "context.lcm.chapter_description_tokens",
     "context.lcm.chapter_rollover_tokens",
     "context.lcm.decision_context_tokens",
+    "context.lcm.index_tokens",
+    "context.lcm.apply_target_tokens",
 ];
 
 /// Remove retired keys from `entry` and return the dotted names that were

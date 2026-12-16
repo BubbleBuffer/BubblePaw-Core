@@ -1,10 +1,11 @@
-//! Span summarization (fork, shrink-once, and auto span-only fallback) for `BasicLcmContext`.
+//! Span summarization (fork, shrink-once, and auto span-only fallback) for `LcmContext`.
 use super::*;
 use crate::{
-    basic_lcm,
-    episode_models::{BasicSummaryInput, SummaryResult, summary_output_reason},
-    episodes::{EpisodeSummaryInput, text_tokens},
+    episode_models::{SummaryInput, SummaryResult, summary_output_reason},
     history_snapshot::HistorySnapshot,
+    lcm::{self, EpisodeSummaryInput, SummaryConfig},
+    lcm_render::render_span_range,
+    lcm_tokens::text_tokens,
 };
 use bubblepaw_core::{CancellationToken, ProviderError, RequestKind};
 use std::time::Duration;
@@ -21,7 +22,7 @@ pub(super) struct SpanRequest<'a> {
     pub(super) cancellation: &'a CancellationToken,
 }
 
-impl BasicLcmContext {
+impl LcmContext {
     async fn counted_summary(
         &self,
         session: &str,
@@ -61,13 +62,9 @@ impl BasicLcmContext {
         cut: usize,
         target_tokens: usize,
     ) -> Result<SummaryResult> {
-        let configured_evidence = req.config.lcm.episodes.tool_evidence_tokens;
-        let mut span_text = crate::episode_worker::render_episode_range(
-            req.snapshot,
-            req.prev_end,
-            cut,
-            configured_evidence,
-        )?;
+        let configured_evidence = req.config.lcm.tool_evidence_tokens;
+        let mut span_text =
+            render_span_range(req.snapshot, req.prev_end, cut, configured_evidence)?;
         if configured_evidence == 0 {
             let max_input_tokens = req.config.context_window.map(|window| {
                 window
@@ -82,15 +79,10 @@ impl BasicLcmContext {
                     .unwrap_or(64_000)
                     .min(max_input_bytes / 4)
                     .max(512);
-                span_text = crate::episode_worker::render_episode_range(
-                    req.snapshot,
-                    req.prev_end,
-                    cut,
-                    budget,
-                )?;
+                span_text = render_span_range(req.snapshot, req.prev_end, cut, budget)?;
             }
         }
-        let input = BasicSummaryInput {
+        let input = SummaryInput {
             session_id: req.session.into(),
             focus: req.focus.map(str::to_owned),
             span_text,
@@ -102,7 +94,7 @@ impl BasicLcmContext {
                 req.session,
                 req.config.timeout,
                 req.cancellation,
-                self.models.summarize_basic(input),
+                self.models.summarize(input),
             )
             .await?;
         validate_summary(&summary)?;
@@ -114,11 +106,9 @@ impl BasicLcmContext {
         req: &SpanRequest<'_>,
     ) -> Result<(usize, SummaryResult)> {
         let span_tokens: usize = req.counts[req.prev_end..req.initial_cut].iter().sum();
-        let target_tokens = basic_lcm::summary_target_tokens(
-            span_tokens,
-            req.config.lcm.episodes.summary_target_tokens,
-        );
-        let summary_input = req.config.lcm.episodes.summary_input;
+        let target_tokens =
+            lcm::summary_target_tokens(span_tokens, req.config.lcm.summary_target_tokens);
+        let summary_input = req.config.lcm.summary_input;
         if summary_input == EpisodeSummaryInput::Episode {
             let summary = self
                 .summarize_span_only(req, req.initial_cut, target_tokens)
@@ -157,7 +147,7 @@ impl BasicLcmContext {
                 );
             }
         };
-        let fork_input = BasicSummaryInput {
+        let fork_input = SummaryInput {
             session_id: req.session.into(),
             focus: req.focus.map(str::to_owned),
             span_text: String::new(),
@@ -171,7 +161,7 @@ impl BasicLcmContext {
                 req.session,
                 req.config.timeout,
                 req.cancellation,
-                self.models.summarize_basic_fork(fork_input, fork.clone()),
+                self.models.summarize_fork(fork_input, fork.clone()),
             )
             .await;
         let mut error = match attempt {
@@ -208,7 +198,7 @@ impl BasicLcmContext {
             })
             .filter(|cap| *cap < span_tokens)
             .unwrap_or(span_tokens / 2);
-        if let Some(shrunk_cut) = basic_lcm::shrink_cut_for_fork(
+        if let Some(shrunk_cut) = lcm::shrink_cut_for_fork(
             &req.snapshot.metadata,
             req.counts,
             req.prev_end,
@@ -222,11 +212,9 @@ impl BasicLcmContext {
             req.config,
         )? {
             let shrunk_tokens: usize = req.counts[req.prev_end..shrunk_cut].iter().sum();
-            let shrunk_target = basic_lcm::summary_target_tokens(
-                shrunk_tokens,
-                req.config.lcm.episodes.summary_target_tokens,
-            );
-            let shrunk_input = BasicSummaryInput {
+            let shrunk_target =
+                lcm::summary_target_tokens(shrunk_tokens, req.config.lcm.summary_target_tokens);
+            let shrunk_input = SummaryInput {
                 session_id: req.session.into(),
                 focus: req.focus.map(str::to_owned),
                 span_text: String::new(),
@@ -240,7 +228,7 @@ impl BasicLcmContext {
                     req.session,
                     req.config.timeout,
                     req.cancellation,
-                    self.models.summarize_basic_fork(shrunk_input, shrunk_fork),
+                    self.models.summarize_fork(shrunk_input, shrunk_fork),
                 )
                 .await
             {

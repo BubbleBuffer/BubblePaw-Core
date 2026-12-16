@@ -25,23 +25,19 @@ Built-in adapters are configured by `ProviderEndpoints` in
 `crates/bubblepaw-runner/src/provider/endpoints.rs`: opencode chat has its base
 URL, key environment name and reasoning fields; OpenRouter and OpenAI decisions
 each have a URL and key environment name. Its `register` function adds every
-adapter with a present key to the registry once in `main.rs`. Episodes and
-approvals receive only roles and the registry; replay points these provider
-endpoints at its metering relay. URL, key-name and reasoning-field validation
-belongs to this provider boundary.
+adapter with a present key to the registry once in `main.rs`. Compaction and
+approvals receive only roles and the registry. URL, key-name and reasoning-field
+validation belongs to this provider boundary.
 
 Details pinned while building:
 
-- Summary and chapter default to `opencode/deepseek-v4.1-flash`, then the main
-  registry model. Decider and approver have no built-in model chain: set
-  `roles.decider` and `roles.approver` explicitly. A decision that needs a model
-  with none configured fails naming that key. Approver uses one repeat and a 0.9
-  threshold. Missing-key adapters are not
-  registered and are skipped. After a candidate exhausts its configured retry
-  policy, an explicitly configured next role candidate is tried. Known failed
-  usage is retained; partial samples from a failed model are not averaged with
-  the next model. Cancellation stops the sequence. Calibration uses the actual
-  successful model.
+- `roles.summary` defaults to `[]` (falling back to the active main model and
+  prefix-branching). Approver has no built-in model chain: set `roles.approver`
+  explicitly. A decision that needs a model with none configured fails naming
+  that key. Approver uses one repeat and a 0.9 threshold. Missing-key adapters are
+  not registered and are skipped. After a candidate exhausts its configured retry
+  policy, an explicitly configured next role candidate is tried. Cancellation stops
+  the sequence.
 - Split repeats and threshold follow the model selected at decision time
   (`ModelRole::decision_settings`, 2026-10-09): `openai/gpt-6-luna` uses one
   sample and ≥ 0.6, since it is deterministic and 0.6 was its best pipeline arm;

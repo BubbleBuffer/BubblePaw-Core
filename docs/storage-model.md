@@ -448,7 +448,7 @@ is added. Old rows without blocks continue to load. The runner records those
 blocks when it builds an applied view, with IDs and source ranges for summaries
 and original-message blocks.
 
-Gather events share `save_episode_batch`'s transaction. Apply events share the
+Episode writes share `save_episode_with_events`'s transaction (`context_subject_chapters` holds an open placeholder row to satisfy the schema 17 FK for new spans). Apply events share the
 chat transaction already used to validate/encode a view before saving its
 serving projection. Message links share existing assistant writes. These facts
 therefore add zero gather transactions and zero ordinary-turn transactions;

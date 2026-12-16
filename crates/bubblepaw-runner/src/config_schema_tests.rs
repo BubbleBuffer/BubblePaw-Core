@@ -83,9 +83,6 @@ fn docs_paths() -> Vec<String> {
     paths
 }
 
-/// Experimental keys intentionally omitted from user docs (`docs/config.md`).
-const UNDOCUMENTED_EXPERIMENTAL: &[&str] = &["context.lcm.compactor"];
-
 #[test]
 fn every_documented_key_is_a_schema_field_and_every_field_is_documented() {
     let schema = schema_leaves();
@@ -105,7 +102,6 @@ fn every_documented_key_is_a_schema_field_and_every_field_is_documented() {
     let missing: Vec<_> = schema
         .iter()
         .map(|(path, _)| path)
-        .filter(|leaf| !UNDOCUMENTED_EXPERIMENTAL.contains(&leaf.as_str()))
         .filter(|leaf| {
             !docs.iter().any(|doc| {
                 leaf == &doc
@@ -126,7 +122,7 @@ fn known_paths_come_from_the_schema() {
         "model.main",
         "providers.x.base_url",
         "providers.x.reasoning.thinking.type",
-        "context.lcm.index_tokens",
+        "context.lcm.raw_tail_tokens",
         "context.lcm.summary_input",
         "mcp.servers.s.headers_from.X-Api.Key",
         "mcp.servers.s.tools.t.approval",
@@ -152,7 +148,7 @@ fn liveness_is_declared_per_key() {
     for (path, expected) in [
         ("model.main", true),
         ("context.window_tokens", true),
-        ("context.lcm.index_tokens", false),
+        ("context.lcm.raw_tail_tokens", false),
         ("web.cache_ttl_secs", false),
         ("web.expose.fetch", true),
         ("storage.data_dir", false),
@@ -197,13 +193,8 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
         startup.settings().unwrap().web.cache_ttl_secs
     );
     assert_eq!(
-        projected.lcm.episodes.summary_target_tokens,
-        startup
-            .settings()
-            .unwrap()
-            .lcm
-            .episodes
-            .summary_target_tokens
+        projected.lcm.summary_target_tokens,
+        startup.settings().unwrap().lcm.summary_target_tokens
     );
     assert!(projected.providers.contains_key("extra"));
     assert!(projected.configured_providers.contains("extra"));

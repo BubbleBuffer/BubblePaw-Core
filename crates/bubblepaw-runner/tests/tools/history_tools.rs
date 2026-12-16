@@ -1,7 +1,7 @@
 use crate::test_support::assert_budget;
 use bubblepaw_core::{
-    ContextChapter, ContextCheckpoint, ContextEpisode, ContextSubjectChapter, EpisodeBatch,
-    Message, Role, RunOptions, Store, SubjectChapterStatus, ToolCall, ToolRegistry,
+    ContextChapter, ContextCheckpoint, ContextEpisode, ContextSubjectChapter, Message, Role,
+    RunOptions, Store, SubjectChapterStatus, ToolCall, ToolRegistry,
 };
 use bubblepaw_runner::tools::register_history_tools;
 use serde_json::{Value, json};
@@ -50,6 +50,14 @@ impl Fixture {
     fn msg(&self, text: &str) -> Message {
         self.insert(&self.session, Role::User, text, vec![], None)
     }
+    fn seq_of(&self, conn: &rusqlite::Connection, sess: &str, message_id: &str) -> i64 {
+        conn.query_row(
+            "SELECT seq FROM messages WHERE session_id=?1 AND message_id=?2",
+            rusqlite::params![sess, message_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
     fn chapter(&self, ord: usize, first: &Message, last: &Message, title: &str) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let c = ContextChapter {
@@ -64,35 +72,48 @@ impl Fixture {
             usage: None,
             created_at: first.created_at.clone(),
         };
-        self.store.save_context_chapter(&c).unwrap();
+        let conn = rusqlite::Connection::open(self.root.path().join("history.sqlite")).unwrap();
+        let first_seq = self.seq_of(&conn, &self.session, &first.id);
+        let last_seq = self.seq_of(&conn, &self.session, &last.id);
+        conn.execute(
+            "INSERT INTO context_chapters(session_id,id,ordinal,first_message_seq,last_message_seq,data) VALUES(?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![
+                c.session_id,
+                c.id,
+                ord as i64,
+                first_seq,
+                last_seq,
+                serde_json::to_string(&c).unwrap()
+            ],
+        )
+        .unwrap();
         id
     }
-    fn batch(&self, sess: &str, ord: usize, r: &[Message], ch: usize) -> EpisodeBatch {
+    fn save_closed_chapter_and_episode(
+        &self,
+        sess: &str,
+        ord: usize,
+        r: &[Message],
+        ch: usize,
+    ) -> (String, String) {
         let cid = format!("{sess}:s:{ch}");
-        let open = ContextSubjectChapter {
+        let closed = ContextSubjectChapter {
             id: cid.clone(),
             session_id: sess.into(),
             ordinal: ch,
             first_episode_ordinal: ord,
             last_episode_ordinal: ord,
-            status: SubjectChapterStatus::Open,
-            description: None,
-            summary: None,
+            status: SubjectChapterStatus::Closed,
+            description: Some("D".into()),
+            summary: Some("L".into()),
             related_ids: vec![],
             related_evidence: vec![],
             decisions: None,
             sections: None,
-            model: None,
+            model: Some("f".into()),
             usage: None,
             reasoning: None,
         };
-        let close = Some(ContextSubjectChapter {
-            status: SubjectChapterStatus::Closed,
-            description: Some("D".into()),
-            summary: Some("L".into()),
-            model: Some("f".into()),
-            ..open.clone()
-        });
         let ep = ContextEpisode {
             id: format!("{sess}:e:{ord}"),
             session_id: sess.into(),
@@ -108,16 +129,37 @@ impl Fixture {
             usage: None,
             reasoning: None,
             created_at: r.last().unwrap().created_at.clone(),
-            chapter_id: cid,
+            chapter_id: cid.clone(),
         };
-        EpisodeBatch {
-            episode: ep,
-            decisions: vec![],
-            open_chapter: open,
-            closed_chapter: None,
-            close_after_episode: close,
-            expected_previous_coverage: self.store.episode_coverage_token(sess).unwrap(),
-        }
+        let conn = rusqlite::Connection::open(self.root.path().join("history.sqlite")).unwrap();
+        let first_seq = self.seq_of(&conn, sess, &ep.first_message_id);
+        let last_seq = self.seq_of(&conn, sess, &ep.last_message_id);
+        conn.execute(
+            "INSERT INTO context_subject_chapters(id,session_id,ordinal,first_episode_ordinal,last_episode_ordinal,status,data) VALUES(?1,?2,?3,?4,?5,'closed',?6)",
+            rusqlite::params![
+                closed.id,
+                closed.session_id,
+                ch as i64,
+                ord as i64,
+                ord as i64,
+                serde_json::to_string(&closed).unwrap(),
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO context_episodes(id,session_id,ordinal,first_message_seq,last_message_seq,chapter_id,data) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![
+                ep.id,
+                ep.session_id,
+                ord as i64,
+                first_seq,
+                last_seq,
+                ep.chapter_id,
+                serde_json::to_string(&ep).unwrap(),
+            ],
+        )
+        .unwrap();
+        (cid, ep.id)
     }
     async fn c(&self, name: &str, input: Value) -> Value {
         self.call(&self.session, name, input).await
@@ -159,9 +201,7 @@ async fn episode_index_search_id_lookup_forks_and_js_readonly() {
     let legacy = f.msg("match legacy");
     let legacy_id = f.chapter(1, &legacy, &legacy, "Old");
     let h = [f.msg("match orig 0"), f.msg("match orig 1")];
-    let b1 = f.batch(&f.session, 1, &h, 1);
-    let (ch1, ep1) = (b1.open_chapter.id.clone(), b1.episode.id.clone());
-    f.store.save_episode_batch(&b1).unwrap();
+    let (ch1, ep1) = f.save_closed_chapter_and_episode(&f.session, 1, &h, 1);
     f.msg("match tail");
 
     let before = f.store.storage_stats().unwrap().transaction_count;

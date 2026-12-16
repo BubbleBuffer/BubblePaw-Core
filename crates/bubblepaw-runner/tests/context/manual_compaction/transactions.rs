@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn manual_compact_bypasses_disabled_auto_trigger_and_keeps_originals() -> Result<()> {
     for focus in [None, Some("Keep exact paths and unresolved work")] {
-        let f = Fixture::new(ContextStrategy::Lcm)?;
+        let f = Fixture::new()?;
         f.turns(3)?;
         let history = f.store.messages(&f.session)?;
         let before = f.store.storage_stats()?;
@@ -74,7 +74,7 @@ async fn manual_compact_bypasses_disabled_auto_trigger_and_keeps_originals() -> 
 
 #[tokio::test]
 async fn manual_compact_short_history_is_a_noop() -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     for count in [0, 1] {
         f.turns(count)?;
         let before = f.store.storage_stats()?.transaction_count;

@@ -532,8 +532,8 @@ be tested; a server cache hit is still best effort and must be measured.
 | Tools-off rounds | For ordinary runs, the first final-budget round keeps `tools` unchanged, queues the `tools_off` reminder and sends no tool-choice change. Only if the model still calls a tool does an enforcement round move definitions from `tools` to `disabled_tools`, keep them on the wire in order, and send the provider's tool choice off (`none`), declaring `tools_off_enforced`. Call parsing accepts only active tools. Required-result runs instead retain `submit_result` and its access wrappers after exhaustion; ordinary targets remain blocked. Missing-result reminders also leave declarations unchanged. | The reminder round is an `append` with the same declared set and tool choice. The enforcement round is a `frozen_change`, because the active/inactive split moves. Changing API `tool_choice` can lose reuse on the tested route (controlled fork below). Chat and Responses `tool_choice: none` is not measured yet. |
 | Execution modes and live tools | Native core declarations or the opt-in `js` declaration are persisted for the whole chat. Live tool publication updates dispatch and discovery. | Notices announce changes; apply refreshes the cold catalog. Declarations stay fixed; only the skill and memory-file prompt content may be rebound at apply. |
 | Chat reasoning replay | Default `tool_loop` remains configurable; the DeepSeek Flash free/Go worker models explicitly select `all`, matching their tool-use contract. | Preserve compatible native reasoning across completed turns and length continuations; retain adapter/model/route guards. |
-| Episode summaries | Default `summary_input = "auto"` (`"fork"` forces it) forks where the provider supports it and captures the final main request and appends branch-local system/user controls through the selected complete episode boundary. The opening prompt, declarations and compatible native reasoning are preserved. | Same source route and provider generation; no branch tool dispatch or main mirror mutation. Compact episode input remains explicit/configurable fallback with categorical diagnostics. |
-| Background LCM / apply | Gathering is independent; apply freezes ready chapters/episodes plus an exact uncovered suffix until the next apply. The r5 repair removes masked raw refilling; oversized completed batches can be summarized whole under pressure. | Gathering must not update the live index, chapter descriptions or old raw results in the main prefix. A complete call/result boundary and actual advancing summary coverage are required for replacement. |
+| Episode summaries | Default `summary_input = "auto"` (`"fork"` forces it) forks where the provider supports it and captures the final main request and appends branch-local system/user controls through the selected complete span boundary. The opening prompt, declarations and compatible native reasoning are preserved. | Same source route and provider generation; no branch tool dispatch or main mirror mutation. Span-only input remains explicit/configurable fallback with categorical diagnostics. |
+| Single-stage LCM | Compaction summarizes uncovered complete turns into immutable `ContextEpisode` spans and renders them in order (with preserved verbatim user messages) into one `<harness kind="lcm_memory">` user message before the raw suffix. Earlier span summaries remain byte-identical across compactions. | Only one `<harness kind="lcm_memory">` prefix is maintained; a complete call/result boundary and advancing coverage are required. |
 | Native thinking at apply | Replay compatibility currently checks adapter/model/route; earlier live work proved that changing signed-thinking prefixes can cause rejection. | An apply boundary needs its own native-thinking qualification. Complete call/result groups alone do not prove that retained signed state remains valid under a changed earlier prefix. |
 | Provider fallback | Free-first routing records actual route provenance and sticks to the successful route per source session. Auxiliary retries stay within the actual candidate. Token admission considers the largest known rendered input across still-reachable alternatives. | Free and Go are separate cache domains. A resumed session with Go reasoning must not be sized only as a cold free-route request. |
 | Token admission | Chat and Messages estimates share their actual message/tool/schema renderers. Core supplies the captured provider generation through preparation and UsageContext; parallel/image decorators forward estimation. Source cadence separately counts readable Chat/Messages reasoning. | Readable replayed thinking counts; archival SSE journals and opaque signatures/redacted payload are not semantic tokenizer text. These are local estimates, not exact provider token counts. Calibration cannot lower the conservative local bound; opaque output retains its measured residual without doubling represented thinking. Detected continuation/fallback usage is not matched to the wrong original request shape. |
@@ -618,7 +618,6 @@ into a hard thinking-plus-answer output cap. With no explicit role override,
 the original main output setting (including no limit) is retained. Admission
 reserves that actual allowance, or configured `context.lcm.output_reserve_tokens`
 when no hard output limit exists.
-Chapter synthesis and Jev decisions keep their compact independent inputs.
 
 The core observes the final logical request after admission, tool-surface and
 steering changes and before provider dispatch. The captured provider generation
@@ -741,11 +740,10 @@ the separately requested Jev provider can evaluate that compact state. Different
 models do not share a prefix cache. Do not force every auxiliary operation into a
 large main-model fork merely because one episode fork is cheap.
 
-LCM apply remains explicit at serving pressure (200k host / 100k workers, limited
-by physical model capacity and output reservation). Gathered summaries can wait
-while the existing main prefix continues earning cache hits. Apply replaces old
-raw content with the frozen chapter/episode projection, retrieval guidance and
-recent tail. New gathered material does not mutate an already applied prefix.
+LCM runs synchronously under serving pressure (200k host / 100k children,
+limited by physical model capacity and output reservation) or manual `/compact`,
+replacing covered raw content with `<harness kind="lcm_memory">` (append-only
+span summaries + verbatim user messages + retrieval guidance) before the raw tail.
 
 ## Measured probe and cost model
 

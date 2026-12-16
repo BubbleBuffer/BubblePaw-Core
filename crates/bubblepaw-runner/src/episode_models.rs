@@ -45,7 +45,6 @@ type HistoryToolsResolver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct HttpEpisodeModels {
     config: EpisodeModelConfig,
-    episode_config: crate::episodes::EpisodeConfig,
     registry: Arc<ProviderRegistry>,
     roles: ModelRoles,
     live: Option<Arc<LiveProviderConfig>>,
@@ -82,7 +81,6 @@ impl HttpEpisodeModels {
         let context_route = registry.context_route();
         Ok(Self {
             config,
-            episode_config: crate::episodes::EpisodeConfig::default(),
             registry,
             roles,
             live: None,
@@ -102,11 +100,6 @@ impl HttpEpisodeModels {
         let mut models = Self::from_registry(config, snapshot.registry.clone(), trace)?;
         models.live = Some(live);
         Ok(models)
-    }
-    pub fn with_episode_config(mut self, config: crate::episodes::EpisodeConfig) -> Result<Self> {
-        config.validate()?;
-        self.episode_config = config;
-        Ok(self)
     }
     pub fn with_history_tools(mut self, enabled: bool) -> Self {
         self.history_tools = enabled;
@@ -164,7 +157,7 @@ impl HttpEpisodeModels {
     async fn run_fork_routes(
         &self,
         session_id: &str,
-        prompt: fork_requests::ForkSummary<'_>,
+        prompt: &SummaryInput,
         fork: EpisodeFork,
     ) -> Result<SummaryResult> {
         let roles = self.current_models().0;
@@ -369,19 +362,14 @@ impl EpisodeModels for HttpEpisodeModels {
     fn record_fork_context(&self, session: &str, request: &ModelRequest, cold: &[usize]) {
         self.context_route.record_fork(session, request, cold);
     }
-    async fn summarize_basic(&self, input: BasicSummaryInput) -> Result<SummaryResult> {
+    async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
         if let Some(trace) = &self.trace {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
-                "policy":"basic", "session_id":input.session_id}));
+                "session_id":input.session_id}));
         }
-        let system = fork_requests::basic_summary_instructions(
-            &input,
-            self.history_tools_for(&input.session_id),
-        );
-        let user = format!(
-            "SPAN TO SUMMARIZE:\n{}\n\nEND OF SPAN. Summarize the span above. Do not continue it and do not call tools.",
-            input.span_text
-        );
+        let system =
+            fork_requests::summary_instructions(&input, self.history_tools_for(&input.session_id));
+        let user = format!("SPAN TO SUMMARIZE:\n{}\n\n{SUMMARY_CLOSE}", input.span_text);
         let response = self
             .chat(
                 "summary",
@@ -393,42 +381,6 @@ impl EpisodeModels for HttpEpisodeModels {
             .await?;
         self.validate_summary_output("summary", &input.session_id, &response, &response.text)?;
         let (title, _) = summary_parts(&response.text, None);
-        Ok(SummaryResult {
-            title,
-            summary: response.text,
-            model: response.model,
-            usage: response.usage,
-            reasoning: response.reasoning,
-        })
-    }
-    async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
-        if let Some(trace) = &self.trace {
-            trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
-                "policy":"explicit", "session_id":input.session_id}));
-        }
-        let system =
-            fork_requests::summary_instructions(&input, self.history_tools_for(&input.session_id));
-        let turn = input
-            .turn_request
-            .as_ref()
-            .map(|request| format!("TASK ANCHOR (read-only, may be a child task):\n{request}\n\n"))
-            .unwrap_or_default();
-        let user = format!(
-            "{turn}PREVIOUS EPISODE (read-only):\n{}\n\nCURRENT EPISODE:\n{}\n\n{EPISODE_SUMMARY_CLOSE}",
-            input.previous_summary.as_deref().unwrap_or("none"),
-            input.episode_text
-        );
-        let response = self
-            .chat(
-                "summary",
-                &input.session_id,
-                system,
-                user,
-                Some(bubblepaw_core::ContextState::SIDE_CALL_EPISODE_INPUT),
-            )
-            .await?;
-        self.validate_summary_output("summary", &input.session_id, &response, &response.text)?;
-        let (title, _) = summary_parts(&response.text, input.turn_request.as_deref());
         Ok(SummaryResult {
             title,
             summary: response.text,

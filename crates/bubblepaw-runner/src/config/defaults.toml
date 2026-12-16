@@ -65,13 +65,9 @@ auto_summarize = true
 retry_base_ms = 500
 [context.lcm]
 summary_input = "auto"
-source_target_tokens = 0
-source_max_tokens = 0
-summary_target_tokens = 3000
-chapter_budget_percent = 10
+summary_target_tokens = 0
 tool_evidence_tokens = 0
 raw_tail_tokens = 32000
-index_tokens = 2000
 output_reserve_tokens = 16000
 child_compact_threshold_tokens = 100000
 [skills]

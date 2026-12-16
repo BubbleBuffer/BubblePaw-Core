@@ -1,18 +1,15 @@
-#[allow(unused_imports)]
-use crate::episode_fixture;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, ContextStrategy, Harness, HarnessConfig, Message, ModelRequest,
-    ModelResponse, Provider, Role, RunOptions, Store, StreamCallback, ToolRegistry, Usage,
+    CancellationToken, Harness, HarnessConfig, Message, ModelRequest, ModelResponse, Provider,
+    Role, RunOptions, Store, StreamCallback, ToolRegistry, Usage,
 };
 use bubblepaw_runner::{
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    episode_worker::EpisodeWorker,
+    lcm::{LcmConfig, SummaryConfig},
+    lcm_context::LcmContext,
     session_control::compact_command,
-    summarization::{SummarizingContext, SummaryConfig},
 };
-use episode_fixture::new_episode_worker;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -73,29 +70,25 @@ struct Fixture {
     store: Store,
     session: String,
     models: Arc<Models>,
-    context: Arc<SummarizingContext>,
-    worker: Arc<EpisodeWorker>,
+    context: Arc<LcmContext>,
     harness: Harness,
 }
 impl Fixture {
-    fn new(strategy: ContextStrategy) -> Result<Self> {
+    fn new() -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let store = Store::open_data_dir(dir.path())?;
-        let session = store
-            .create_session_with_strategy("Manual compact", strategy)?
-            .id;
+        let session = store.create_session("Manual compact")?.id;
+        let models = Arc::new(Models::default());
         let context = Arc::new(
-            SummarizingContext::new(
+            LcmContext::new(
                 store.clone(),
                 Arc::new(NoMain),
+                models.clone(),
                 SummaryConfig::default(),
                 None,
             )?
             .with_auto_summarize(false),
         );
-        let models = Arc::new(Models::default());
-        let worker = new_episode_worker(store.clone(), models.clone(), context.clone());
-        context.set_episode_worker(&worker);
         let harness = Harness::new(
             store.clone(),
             Arc::new(NoMain),
@@ -113,7 +106,6 @@ impl Fixture {
             session,
             models,
             context,
-            worker,
             harness,
         })
     }
@@ -159,8 +151,8 @@ fn slash_compact_accepts_optional_focus_only_at_command_boundary() {
 }
 
 #[tokio::test]
-async fn manual_focus_does_not_leak_into_background_work() -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+async fn manual_focus_does_not_leak_into_later_compaction() -> Result<()> {
+    let f = Fixture::new()?;
     f.turns(2)?;
     let original = f.store.messages(&f.session)?;
     f.harness
@@ -170,7 +162,7 @@ async fn manual_focus_does_not_leak_into_background_work() -> Result<()> {
     let next_task = f.message(Role::User, "Next task");
     f.store
         .append_batch(&[large_round.clone(), next_task.clone()])?;
-    f.worker.precompute(&f.session).await?;
+    f.harness.compact_session(&f.session, None).await?;
     let episodes = f.store.context_episodes(&f.session)?;
     assert_eq!(
         episodes
@@ -179,8 +171,7 @@ async fn manual_focus_does_not_leak_into_background_work() -> Result<()> {
             .collect::<Vec<_>>(),
         [
             (&original[0].id, &original[1].id),
-            (&original[2].id, &original[3].id),
-            (&large_round.id, &large_round.id),
+            (&original[2].id, &large_round.id),
         ]
     );
     assert_eq!(
@@ -192,16 +183,15 @@ async fn manual_focus_does_not_leak_into_background_work() -> Result<()> {
         next_task.id
     );
     let inputs = f.models.inputs.lock().unwrap();
-    // The >32k indivisible round stands alone after the prior complete round.
-    assert_eq!(inputs.len(), 3);
+    assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[0].focus.as_deref(), Some("Keep paths"));
-    assert!(inputs[1..].iter().all(|input| input.focus.is_none()));
+    assert!(inputs[1].focus.is_none());
     Ok(())
 }
 
 #[tokio::test]
 async fn failed_manual_catchup_preserves_previous_view_and_history() -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     f.turns(2)?;
     f.harness.compact_session(&f.session, None).await?;
     let previous = serde_json::to_value(f.store.context_view(&f.session)?)?;
@@ -227,7 +217,7 @@ async fn failed_manual_catchup_preserves_previous_view_and_history() -> Result<(
 
 #[tokio::test]
 async fn compaction_reserves_session_and_cancels_without_publishing_a_view() -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     f.turns(2)?;
     let history = f.store.messages(&f.session)?;
     f.models.pause.store(true, Ordering::SeqCst);
@@ -256,7 +246,7 @@ async fn compaction_reserves_session_and_cancels_without_publishing_a_view() -> 
 
 #[tokio::test]
 async fn active_run_rejects_manual_compaction() -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     f.harness
         .start(&f.session, "active turn", RunOptions::default())?;
     let error = f
@@ -277,7 +267,7 @@ async fn active_run_rejects_manual_compaction() -> Result<()> {
 #[tokio::test]
 async fn disabled_auto_preserves_exact_request_until_explicit_compaction_with_runtime_notes()
 -> Result<()> {
-    let f = Fixture::new(ContextStrategy::Lcm)?;
+    let f = Fixture::new()?;
     f.turns(2)?;
     let artifacts = Arc::new(bubblepaw_runner::artifacts::ArtifactStore::new(
         f._dir.path(),
@@ -289,16 +279,15 @@ async fn disabled_auto_preserves_exact_request_until_explicit_compaction_with_ru
     )?);
     let notes = Arc::new(bubblepaw_runner::runtime_note::RuntimeNotes::without_processes(repl));
     let context = Arc::new(
-        SummarizingContext::new(
+        LcmContext::new(
             f.store.clone(),
             Arc::new(NoMain),
+            f.models.clone(),
             SummaryConfig::default(),
             Some(notes as _),
         )?
         .with_auto_summarize(false),
     );
-    let worker = new_episode_worker(f.store.clone(), f.models.clone(), context.clone());
-    context.set_episode_worker(&worker);
     let request = ModelRequest {
         model: "scripted".into(),
         system_prompt: "Keep original instructions".into(),
@@ -345,24 +334,17 @@ async fn disabled_auto_preserves_exact_request_until_explicit_compaction_with_ru
             .text()
             .starts_with("[host notice]\nCurrent volatile runtime facts")
     }));
-    // The view's lookup hint is staged as a cold note: it renders in the cold tier.
+    // The LCM memory prefix message is indexed as the cold tier.
     let indexes = bubblepaw_core::ContextPreparation::cold_message_indexes(
         &*context,
         &f.session,
         &prepared.request,
     )?;
-    let mut placed = prepared.request.clone();
-    state.place_cold_notes(&mut placed, &f.session, "root", &indexes);
-    assert_eq!(
-        placed.messages.len(),
-        prepared.request.messages.len() + 1,
-        "the view's lookup hint is a cold note"
-    );
+    assert_eq!(indexes, vec![0]);
     assert!(
-        placed
-            .messages
-            .iter()
-            .any(|message| message.text().contains("history_lookup")),
+        prepared.request.messages[0]
+            .text()
+            .contains("<harness kind=\"lcm_memory\">")
     );
     assert_eq!(f.models.inputs.lock().unwrap().len(), 1);
     Ok(())

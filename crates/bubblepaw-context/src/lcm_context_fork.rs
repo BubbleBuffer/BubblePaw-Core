@@ -1,4 +1,4 @@
-//! Main-request prefix capture and fork construction for `BasicLcmContext`.
+//! Main-request prefix capture and fork construction for `LcmContext`.
 use super::*;
 use crate::{episode_models::EpisodeFork, history_snapshot::HistorySnapshot};
 
@@ -19,7 +19,20 @@ pub(crate) struct CapturedRequest {
     pub(super) previous: Option<Arc<CapturedRequest>>,
 }
 
-impl BasicLcmContext {
+impl CapturedRequest {
+    pub(super) fn confirmed_route(&self) -> Option<String> {
+        match self.phase {
+            CapturePhase::Completed => Some(self.request.model.clone()),
+            CapturePhase::Pending => self
+                .previous
+                .as_ref()
+                .map(|previous| previous.request.model.clone()),
+            CapturePhase::Candidate => None,
+        }
+    }
+}
+
+impl LcmContext {
     pub(super) fn capture_request(
         &self,
         session: &str,

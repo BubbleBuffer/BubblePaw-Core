@@ -4,10 +4,7 @@ use super::*;
 use bubblepaw_core::{
     ExecutionMode, Harness, HarnessConfig, JsonSchema, RunOptions, Store, ToolRegistry,
 };
-use bubblepaw_runner::{
-    episode_worker::EpisodeWorker,
-    summarization::{SummarizingContext, SummaryConfig},
-};
+use bubblepaw_runner::{lcm::SummaryConfig, lcm_context::LcmContext};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -24,17 +21,7 @@ async fn pressure_reply(
     let summary = messages.iter().any(|message| {
         message["content"]
             .as_str()
-            .is_some_and(|text| text.starts_with("<harness>\nEPISODE MEMORY BRANCH"))
-    });
-    let chapter = messages.iter().any(|message| {
-        message["content"]
-            .as_str()
-            .is_some_and(|text| text.starts_with("<harness kind=\"chapter_task\">"))
-    });
-    let decision = messages.first().is_some_and(|message| {
-        message["content"]
-            .as_str()
-            .is_some_and(|text| text.contains("Allowed options:"))
+            .is_some_and(|text| text.starts_with("<harness>\nSPAN MEMORY BRANCH"))
     });
     wire.requests.lock().unwrap().push(body);
     Json(if summary {
@@ -42,13 +29,6 @@ async fn pressure_reply(
             "submit_summary",
             "# Delegated evidence\nThe delegated task produced exact evidence; implementation remains pending.\nOpen: complete the delegated task",
         )
-    } else if chapter {
-        native::submit(
-            "submit_chapter",
-            "# Delegated work\nThe delegated task produced evidence.\nRelated: none",
-        )
-    } else if decision {
-        reply("{\"choice\":\"none\"}")
     } else {
         let index = wire.main_calls.fetch_add(1, Ordering::SeqCst);
         let first = index == 0;
@@ -100,21 +80,13 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
     config.lcm.child_compact_threshold_tokens = Some(16_000);
     config.lcm.output_reserve_tokens = 0;
     config.lcm.raw_tail_tokens = 64;
-    config.lcm.episodes.source_target_tokens = 64;
-    config.lcm.episodes.source_max_tokens = 32_000;
-    let context = Arc::new(SummarizingContext::new(
+    let context = Arc::new(LcmContext::new(
         store.clone(),
         transport.clone(),
+        Arc::new(models(transport.clone(), None)?),
         config.clone(),
         None,
     )?);
-    let worker = EpisodeWorker::new_with_config(
-        store.clone(),
-        Arc::new(models(transport.clone(), None)?),
-        context.clone(),
-        config.lcm.episodes,
-    )?;
-    context.set_episode_worker(&worker);
     let harness = Harness::new(
         store.clone(),
         transport,
@@ -201,7 +173,7 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
     assert!(
         !messages
             .iter()
-            .any(|message| message.text().contains("EPISODE MEMORY BRANCH")
+            .any(|message| message.text().contains("SPAN MEMORY BRANCH")
                 || message.text().contains("submit_summary"))
     );
     let requests = wire.requests.lock().unwrap();
@@ -218,10 +190,9 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
                     .iter()
                     .any(|tool| tool["function"]["name"] == "submit_result")
             }) && !body["messages"].as_array().unwrap().iter().any(|message| {
-                message["content"].as_str().is_some_and(|text| {
-                    text.starts_with("<harness>\nEPISODE MEMORY BRANCH")
-                        || text.starts_with("<harness kind=\"chapter_task\">")
-                })
+                message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("<harness>\nSPAN MEMORY BRANCH"))
             })
         })
         .collect();
@@ -232,7 +203,7 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
             body["messages"].as_array().unwrap().iter().any(|message| {
                 message["content"]
                     .as_str()
-                    .is_some_and(|text| text.starts_with("<harness>\nEPISODE MEMORY BRANCH"))
+                    .is_some_and(|text| text.starts_with("<harness>\nSPAN MEMORY BRANCH"))
             })
         })
         .collect();
@@ -355,7 +326,7 @@ async fn configured_output_reservation_bounds_fork_when_no_request_limit_exists(
         ..Default::default()
     })?;
     let mut summary_input = input();
-    summary_input.cap = 400;
+    summary_input.target_tokens = 400;
     models(f.registry.clone(), Some(trace.clone()))?
         .summarize_fork(summary_input, captured)
         .await

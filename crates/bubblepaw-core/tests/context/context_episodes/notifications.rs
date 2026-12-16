@@ -33,21 +33,25 @@ async fn single_file_context_notifications_share_fact_commit_and_rollback_withou
     let agent = harness(&store);
     let mut receiver = agent.subscribe();
     let cursor = agent.last_sequence();
-    let first = batch(&session.id, 1, &history[..2], 1, 1, None);
+    let first = episode(&session.id, 1, &history[..2]);
     let written = event(&first, "written", ContextEventKind::EpisodeWritten);
     let before = store.storage_stats()?;
-    store.save_episode_batch_with_events(&first, std::slice::from_ref(&written))?;
+    store.save_episode_with_events(&first, None, std::slice::from_ref(&written))?;
     assert_eq!(
         store.storage_stats()?.chat_transaction_count - before.chat_transaction_count,
         1
     );
     assert_notification(&receiver.try_recv()?, &written, cursor + 1)?;
 
-    let next = batch(&session.id, 2, &history[2..], 1, 1, Some(&history[1].id));
+    let next = episode(&session.id, 2, &history[2..]);
     let mut bad = event(&next, "bad", ContextEventKind::EpisodeWritten);
     bad.last_message_id = "missing".into();
     let before_failure = store.storage_stats()?.transaction_count;
-    assert!(store.save_episode_batch_with_events(&next, &[bad]).is_err());
+    assert!(
+        store
+            .save_episode_with_events(&next, Some(&history[1].id), &[bad])
+            .is_err()
+    );
     assert_eq!(store.storage_stats()?.transaction_count, before_failure);
     assert_eq!(agent.last_sequence(), cursor + 1);
     assert!(matches!(
@@ -58,7 +62,11 @@ async fn single_file_context_notifications_share_fact_commit_and_rollback_withou
     assert_eq!(store.context_episodes(&session.id)?.len(), 1);
 
     let next_written = event(&next, "next", ContextEventKind::EpisodeWritten);
-    store.save_episode_batch_with_events(&next, std::slice::from_ref(&next_written))?;
+    store.save_episode_with_events(
+        &next,
+        Some(&history[1].id),
+        std::slice::from_ref(&next_written),
+    )?;
     assert_notification(&receiver.try_recv()?, &next_written, cursor + 2)?;
     let before_read = store.storage_stats()?;
     let notifications = agent.events_after(cursor, Some(&session.id), 10)?;
@@ -84,18 +92,16 @@ async fn central_context_notifications_piggyback_one_existing_flush_and_reopen_i
     let cursor = agent.last_sequence();
     store.flush_serving()?;
     let before = store.storage_stats()?;
-    let first = batch(&session.id, 1, &history[..2], 1, 1, None);
+    let first = episode(&session.id, 1, &history[..2]);
     let written = event(&first, "first", ContextEventKind::EpisodeWritten);
-    store.save_episode_batch_with_events(&first, std::slice::from_ref(&written))?;
-    let mut next = batch(&session.id, 2, &history[2..], 1, 1, Some(&history[1].id));
-    next.close_after_episode = Some(close(next.open_chapter.clone()));
+    store.save_episode_with_events(&first, None, std::slice::from_ref(&written))?;
+    let next = episode(&session.id, 2, &history[2..]);
     let next_written = event(&next, "second", ContextEventKind::EpisodeWritten);
-    let mut closed = event(&next, "closed", ContextEventKind::ChapterClosed);
-    closed.first_message_id = history[0].id.clone();
-    closed.episode_ids.insert(0, first.episode.id.clone());
-    closed.summary_id = Some(next.open_chapter.id.clone());
-    closed.trigger = ContextTrigger::SubjectChange;
-    store.save_episode_batch_with_events(&next, &[next_written.clone(), closed.clone()])?;
+    store.save_episode_with_events(
+        &next,
+        Some(&history[1].id),
+        std::slice::from_ref(&next_written),
+    )?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[3].id)?),
@@ -104,7 +110,7 @@ async fn central_context_notifications_piggyback_one_existing_flush_and_reopen_i
     let mut applied = event(&next, "applied", ContextEventKind::Applied);
     applied.trigger = ContextTrigger::Manual;
     store.save_context_view_with_event(&saved, &applied)?;
-    let expected = vec![written, next_written, closed, applied];
+    let expected = vec![written, next_written, applied];
     let buffered = store.storage_stats()?;
     assert_eq!(
         buffered.chat_transaction_count - before.chat_transaction_count,
@@ -140,7 +146,7 @@ async fn central_context_notifications_piggyback_one_existing_flush_and_reopen_i
     ));
     let before_read = store.storage_stats()?;
     assert_eq!(store.context_events(&session.id)?, expected);
-    assert_eq!(agent.events_after(cursor, Some(&session.id), 10)?.len(), 4);
+    assert_eq!(agent.events_after(cursor, Some(&session.id), 10)?.len(), 3);
     assert_eq!(
         store.storage_stats()?.transaction_count,
         before_read.transaction_count
@@ -165,7 +171,7 @@ async fn central_context_notifications_piggyback_one_existing_flush_and_reopen_i
             [i64::try_from(cursor)?],
             |row| row.get::<_, i64>(0)
         )?,
-        4
+        3
     );
     store.flush_serving()?;
     assert_eq!(
@@ -193,8 +199,8 @@ async fn rejected_central_apply_projection_writes_no_fact_or_notification() -> R
     let store = Store::open_data_dir(dir.path())?;
     let session = store.create_session("rejected projection")?;
     let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
-    store.save_episode_batch(&first)?;
+    let first = episode(&session.id, 1, &history);
+    store.save_episode(&first, None)?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),
@@ -251,8 +257,8 @@ async fn canonical_commit_failure_restores_only_the_staged_view_without_publishi
     let store = Store::open_data_dir(dir.path())?;
     let session = store.create_session("failed canonical commit")?;
     let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
-    store.save_episode_batch(&first)?;
+    let first = episode(&session.id, 1, &history);
+    store.save_episode(&first, None)?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),
@@ -314,8 +320,8 @@ async fn central_apply_journal_can_reread_the_new_view_before_broadcast() -> Res
     let store = Store::open_data_dir(dir.path())?;
     let session = store.create_session("visible apply projection")?;
     let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
-    store.save_episode_batch(&first)?;
+    let first = episode(&session.id, 1, &history);
+    store.save_episode(&first, None)?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),

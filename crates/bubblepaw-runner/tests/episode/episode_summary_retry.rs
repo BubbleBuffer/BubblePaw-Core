@@ -54,7 +54,9 @@ async fn fresh_summary_recovers_reasoning_only_once() -> Result<()> {
                 .iter()
                 .all(|r| r.tools.is_empty() && r.output_schema.is_none())
         );
-        assert!(requests[0].messages[0].text().ends_with("END OF CURRENT EPISODE. Summarize the episode above. Do not continue it and do not call tools."));
+        assert!(requests[0].messages[0].text().ends_with(
+            "END OF SPAN. Summarize the span above. Do not continue it and do not call tools."
+        ));
     }
     Ok(())
 }

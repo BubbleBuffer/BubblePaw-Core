@@ -61,10 +61,18 @@ async fn pending_sticky_go_main_keeps_completed_route_and_failed_main_cannot_pro
     registry.insert("go", go.clone())?;
     registry.set_model_fallbacks("free/main".into(), vec!["go/main".into()])?;
     let registry = Arc::new(registry);
+    let models = Arc::new(
+        bubblepaw_runner::episode_models::HttpEpisodeModels::from_registry(
+            bubblepaw_runner::episode_models::EpisodeModelConfig::default(),
+            registry.clone(),
+            None,
+        )?,
+    );
     let context = Arc::new(
-        SummarizingContext::new(
+        LcmContext::new(
             f.store.clone(),
             registry.clone(),
+            models,
             SummaryConfig::default(),
             None,
         )?

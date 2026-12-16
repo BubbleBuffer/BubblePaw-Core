@@ -1,5 +1,3 @@
-#[allow(unused_imports)]
-use crate::episode_fixture;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -10,10 +8,9 @@ use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    episode_worker::EpisodeWorker,
-    summarization::{SUMMARY_PROMPT, SummarizingContext, SummaryConfig},
+    lcm::{SUMMARY_PROMPT, SummaryConfig},
+    lcm_context::LcmContext,
 };
-use episode_fixture::new_episode_worker;
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
@@ -110,9 +107,8 @@ struct Fixture {
     store: Store,
     harness: Harness,
     provider: Arc<OfflineActions>,
-    policy: Arc<SummarizingContext>,
+    policy: Arc<LcmContext>,
     session: String,
-    _worker: Arc<EpisodeWorker>,
 }
 
 fn estimated_output_tokens(text: &str) -> Result<usize> {
@@ -160,12 +156,13 @@ impl Fixture {
         let mut tools = ToolRegistry::new();
         manager.register(&mut tools, &store)?;
         let provider = Arc::new(OfflineActions::default());
-        let policy = Arc::new(SummarizingContext::new(
+        let policy = Arc::new(LcmContext::new(
             store.clone(),
             provider.clone(),
+            Arc::new(FakeEpisodes),
             SummaryConfig {
                 threshold_cap: cap,
-                lcm: bubblepaw_runner::summarization::LcmConfig {
+                lcm: bubblepaw_runner::lcm::LcmConfig {
                     // This fixture's caps are synthetic input-only budgets.
                     output_reserve_tokens: 0,
                     ..Default::default()
@@ -175,8 +172,6 @@ impl Fixture {
             },
             None,
         )?);
-        let worker = new_episode_worker(store.clone(), Arc::new(FakeEpisodes), policy.clone());
-        policy.set_episode_worker(&worker);
         let harness = Harness::new(
             store.clone(),
             provider.clone(),
@@ -194,7 +189,6 @@ impl Fixture {
             provider,
             policy,
             session,
-            _worker: worker,
         })
     }
     async fn prompt(&self, input: &str) -> Result<bubblepaw_core::Run> {

@@ -1,32 +1,23 @@
-//! Episode model trait, request/response types, and output validation.
+//! Summary model trait, request/response types, and output validation.
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use bubblepaw_core::{ModelRequest, Provider, Usage};
 use serde_json::Value;
 use std::sync::Arc;
 
-/// Closes every episode-only summary request, after the transcript, so the
-/// model does not take the transcript's last tool output as its turn to act.
-pub const EPISODE_SUMMARY_CLOSE: &str = "END OF CURRENT EPISODE. Summarize the episode above. Do not continue it and do not call tools.";
+/// Closes every span-only summary request after the transcript so the model
+/// does not treat the final tool output as its turn to act.
+pub const SUMMARY_CLOSE: &str =
+    "END OF SPAN. Summarize the span above. Do not continue it and do not call tools.";
 
-#[derive(Clone, Debug)]
-pub struct BasicSummaryInput {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SummaryInput {
     pub session_id: String,
+    /// Extra instruction for this explicit compaction only.
     pub focus: Option<String>,
     pub span_text: String,
     pub target_tokens: usize,
     pub has_prior_summaries: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct SummaryInput {
-    /// Extra instruction for this explicit compaction only.
-    pub focus: Option<String>,
-    pub session_id: String,
-    pub previous_summary: Option<String>,
-    pub turn_request: Option<String>,
-    pub episode_text: String,
-    pub cap: usize,
 }
 
 #[derive(Clone)]
@@ -55,82 +46,33 @@ pub struct SummaryResult {
 
 #[async_trait]
 pub trait EpisodeModels: Send + Sync {
-    /// Stable model/config generation for automatic gather failure suppression.
-    fn gather_revision(&self) -> u64 {
-        0
-    }
     async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult>;
+
     fn has_history_tools(&self, _session: &str) -> bool {
         true
     }
-    async fn summarize_basic(&self, input: BasicSummaryInput) -> Result<SummaryResult> {
-        self.summarize(SummaryInput {
-            focus: input.focus,
-            session_id: input.session_id,
-            previous_summary: None,
-            turn_request: None,
-            episode_text: input.span_text,
-            cap: input.target_tokens,
-        })
-        .await
-    }
-    async fn summarize_basic_fork(
-        &self,
-        input: BasicSummaryInput,
-        fork: EpisodeFork,
-    ) -> Result<SummaryResult> {
-        self.summarize_fork(
-            SummaryInput {
-                focus: input.focus,
-                session_id: input.session_id,
-                previous_summary: None,
-                turn_request: None,
-                episode_text: input.span_text,
-                cap: input.target_tokens,
-            },
-            fork,
-        )
-        .await
-    }
+
     async fn summarize_fork(
         &self,
         _input: SummaryInput,
         _fork: EpisodeFork,
     ) -> Result<SummaryResult> {
         Err(anyhow!(
-            "This episode adapter does not support full-prefix summary forks; configure summary_input=auto or summary_input=episode to use episode-only input"
+            "This summary adapter does not support full-prefix summary forks; configure summary_input=auto or summary_input=episode to use span-only input"
         ))
     }
+
     /// Preserve host-owned tier annotations without changing the public fork payload.
     fn record_fork_context(&self, _session: &str, _request: &ModelRequest, _cold: &[usize]) {}
+
     fn record_fork_fallback(&self, _session: &str, _reason: &str) {}
-    fn record_pressure_gather(&self, _session: &str, _force: bool) {}
-    /// Best-effort diagnostic only; failure to write observations must not change
-    /// canonical coverage or turn a successful model result into a failure.
-    fn record_drain_failure(&self, _session: &str, _error: &anyhow::Error) {}
-    /// Best-effort diagnostic before a timed-out shutdown aborts gathering.
-    fn record_shutdown_abort(
-        &self,
-        _aborted_calls: usize,
-        _completed_results_uncommitted: usize,
-        _drain_timeout: std::time::Duration,
-    ) {
-    }
 }
 
-/// Reject executable/protocol responses, without imposing a cosmetic length or
+/// Reject executable/protocol responses without imposing a cosmetic length or
 /// requiring one heading style. Prose may quote protocol evidence in a fenced
 /// block or inline code span; unquoted markup anywhere is not memory.
-pub fn summary_output_reason(kind: &str, text: &str) -> Option<&'static str> {
-    let cleaned = if kind == "chapter" {
-        text.lines()
-            .filter(|line| !line.trim_start().starts_with("Related:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        text.to_owned()
-    };
-    let text = cleaned.trim().trim_start_matches('\u{feff}').trim();
+pub fn summary_output_reason(_kind: &str, text: &str) -> Option<&'static str> {
+    let text = text.trim().trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
         return Some("empty_output");
     }
@@ -181,7 +123,15 @@ pub fn summary_output_reason(kind: &str, text: &str) -> Option<&'static str> {
         }
     }
     static ACTION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    if ACTION.get_or_init(|| regex::Regex::new(r"^(?:(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*)?(?:(?:return|await)\s+)*tools\.[A-Za-z_$][A-Za-z0-9_$]*\s*\(").unwrap()).is_match(body) {
+    if ACTION
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"^(?:(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*)?(?:(?:return|await)\s+)*tools\.[A-Za-z_$][A-Za-z0-9_$]*\s*\(",
+            )
+            .unwrap()
+        })
+        .is_match(body)
+    {
         return Some("tool_action_output");
     }
     None

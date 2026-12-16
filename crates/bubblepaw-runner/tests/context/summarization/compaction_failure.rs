@@ -1,17 +1,16 @@
 //! A failed summary does not cost the turn while the request still fits the real window.
 use super::*;
 use bubblepaw_core::{ContextEventKind, ContextState, PrepareMode};
-use bubblepaw_runner::summarization::LcmConfig;
+use bubblepaw_runner::lcm::LcmConfig;
 
 const CAP: usize = 200_000;
 
-fn setup(
-    f: &Fixture,
-    window: usize,
-) -> Result<(Arc<SummarizingContext>, Arc<EpisodeWorker>, Arc<Models>)> {
-    let policy = Arc::new(SummarizingContext::new(
+fn setup(f: &Fixture, window: usize) -> Result<(Arc<LcmContext>, Arc<Models>)> {
+    let models = Arc::new(Models::default());
+    let policy = Arc::new(LcmContext::new(
         f.store.clone(),
         Script::normal(),
+        models.clone(),
         SummaryConfig {
             threshold_cap: CAP,
             context_window: Some(window),
@@ -23,10 +22,7 @@ fn setup(
         },
         None,
     )?);
-    let models = Arc::new(Models::default());
-    let worker = new_episode_worker(f.store.clone(), models.clone(), policy.clone());
-    policy.set_episode_worker(&worker);
-    Ok((policy, worker, models))
+    Ok((policy, models))
 }
 
 fn applied(f: &Fixture) -> Result<usize> {
@@ -46,38 +42,23 @@ fn long_history(f: &Fixture) -> Result<Vec<Message>> {
 
 #[tokio::test]
 async fn failed_summary_continues_when_the_request_fits_and_fails_when_it_does_not() -> Result<()> {
-    // (window, one summary succeeds before the failure, expected views applied)
-    for (window, partial, fits) in [
-        (400_000, false, true),
-        (400_000, true, true),
-        (220_000, false, false),
-    ] {
+    for (window, fits) in [(400_000, true), (220_000, false)] {
         let f = Fixture::new()?;
         let history = long_history(&f)?;
-        let (policy, _worker, models) = setup(&f, window)?;
-        if partial {
-            models.fail_after_one.store(true, Ordering::SeqCst);
-        } else {
-            models.fail.store(true, Ordering::SeqCst);
-        }
+        let (policy, models) = setup(&f, window)?;
+        models.fail.store(true, Ordering::SeqCst);
         let result = f.prepare(&policy).await;
         if !fits {
             let error = format!("{:#}", result.unwrap_err());
-            assert!(error.contains("gathering failed"), "{error}");
+            assert!(error.contains("fake exhausted retries"), "{error}");
             assert_eq!(applied(&f)?, 0);
             continue;
         }
         let prepared = result?;
         let notice = prepared.notice.clone().unwrap_or_default();
         assert!(notice.contains("Context summarization failed"), "{notice}");
-        if partial {
-            // The one complete episode that was committed is applied, once.
-            assert_eq!(applied(&f)?, 1);
-            assert!(prepared.request.messages.len() < history.len());
-        } else {
-            assert_eq!(applied(&f)?, 0);
-            assert_eq!(prepared.request.messages, history);
-        }
+        assert_eq!(applied(&f)?, 0);
+        assert_eq!(prepared.request.messages, history);
         // The final admission that follows preparation accepts the request too.
         policy.validate_final_request(&f.session, &prepared.request, Script::normal())?;
         assert_eq!(f.store.messages(&f.session)?, history);
@@ -89,7 +70,7 @@ async fn failed_summary_continues_when_the_request_fits_and_fails_when_it_does_n
 async fn failed_summary_is_not_retried_until_the_next_user_turn() -> Result<()> {
     let f = Fixture::new()?;
     let history = long_history(&f)?;
-    let (policy, _worker, models) = setup(&f, 400_000)?;
+    let (policy, models) = setup(&f, 400_000)?;
     models.fail.store(true, Ordering::SeqCst);
     f.prepare(&policy).await?;
     let calls = models.calls.load(Ordering::SeqCst);
@@ -112,7 +93,7 @@ async fn failed_summary_is_not_retried_until_the_next_user_turn() -> Result<()> 
 async fn cancelling_a_failing_summary_cancels_the_turn() -> Result<()> {
     let f = Fixture::new()?;
     long_history(&f)?;
-    let (policy, _worker, models) = setup(&f, 400_000)?;
+    let (policy, models) = setup(&f, 400_000)?;
     models.fail.store(true, Ordering::SeqCst);
     models.pause.store(true, Ordering::SeqCst);
     let token = bubblepaw_core::CancellationToken::new();

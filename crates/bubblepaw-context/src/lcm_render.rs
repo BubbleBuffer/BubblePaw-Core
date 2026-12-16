@@ -1,5 +1,11 @@
-//! Episode source rendering and bounded tool-evidence formatting.
-use super::*;
+//! Span source rendering and bounded tool-evidence formatting.
+use crate::{
+    history_snapshot::HistorySnapshot,
+    lcm::LcmConfig,
+    lcm_tokens::{text_tokens, token_excerpt},
+};
+use anyhow::Result;
+use bubblepaw_core::{Message, MessageOrigin, Role, is_typed_user};
 
 pub(crate) fn render_task_anchor(message: &Message) -> String {
     let label = if is_typed_user(message) {
@@ -12,7 +18,7 @@ pub(crate) fn render_task_anchor(message: &Message) -> String {
     format!("[source {}: {label}]\n{}", message.id, message.text())
 }
 
-pub(crate) fn render_episode_range(
+pub(crate) fn render_span_range(
     snapshot: &HistorySnapshot,
     start: usize,
     end: usize,
@@ -23,15 +29,15 @@ pub(crate) fn render_episode_range(
         messages.push(message);
         Ok(())
     })?;
-    Ok(render_episode_with_budget(&messages, budget))
+    Ok(render_span_with_budget(&messages, budget))
 }
 
 #[cfg(test)]
-pub(super) fn render_episode(messages: &[Message]) -> String {
-    render_episode_with_budget(messages, EpisodeConfig::default().tool_evidence_tokens)
+pub(super) fn render_span(messages: &[Message]) -> String {
+    render_span_with_budget(messages, LcmConfig::default().tool_evidence_tokens)
 }
 
-pub(super) fn render_episode_with_budget(messages: &[Message], budget: usize) -> String {
+pub(super) fn render_span_with_budget(messages: &[Message], budget: usize) -> String {
     let payloads: usize = messages
         .iter()
         .map(|m| usize::from(m.role == Role::Tool) + m.tool_calls.len())
@@ -193,3 +199,7 @@ fn result_record_failed(value: &serde_json::Value) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "lcm_render_tests.rs"]
+mod tests;

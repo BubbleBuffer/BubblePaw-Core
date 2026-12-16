@@ -131,10 +131,9 @@ async fn main_then_fork(
             SummaryInput {
                 focus: None,
                 session_id: session,
-                previous_summary: None,
-                turn_request: None,
-                episode_text: "unused".into(),
-                cap: 2000,
+                span_text: "unused".into(),
+                target_tokens: 2000,
+                has_prior_summaries: false,
             },
             EpisodeFork {
                 request,
@@ -227,7 +226,7 @@ async fn messages_fork_keeps_signed_thinking_prefix_and_marks_the_cut() -> Resul
     );
     assert_eq!(blocks[0]["cache_control"], json!({"type":"ephemeral"}));
     let ctrl = blocks[1]["text"].as_str().unwrap();
-    assert!(ctrl.starts_with("<harness>\nEPISODE MEMORY BRANCH"));
+    assert!(ctrl.starts_with("<harness>\nSPAN MEMORY BRANCH"));
     for pos in [
         r#""wire_positions":["1.0","1.1"]"#,
         r#""wire_positions":["3.0","3.1","3.2"]"#,
@@ -239,7 +238,7 @@ async fn messages_fork_keeps_signed_thinking_prefix_and_marks_the_cut() -> Resul
         blocks[2]["text"]
             .as_str()
             .unwrap()
-            .starts_with("HOST-GENERATED SUMMARY RETURN CONTROL")
+            .starts_with("HOST SUMMARY RETURN CONTROL")
     );
     Ok(())
 }
@@ -297,7 +296,7 @@ async fn responses_and_codex_forks_keep_reasoning_prefix_instructions_and_cache_
         fi.len() == mi.len() + 2 && &fi[..mi.len()] == mi && fi[4]["encrypted_content"] == "ENC2"
     );
     let ctrl = fi[mi.len()]["content"][0]["text"].as_str().unwrap();
-    assert!(ctrl.starts_with("<harness>\nEPISODE MEMORY BRANCH"));
+    assert!(ctrl.starts_with("<harness>\nSPAN MEMORY BRANCH"));
     for pos in [
         r#""wire_positions":[1,2]"#,
         r#""wire_positions":[4,5,6]"#,

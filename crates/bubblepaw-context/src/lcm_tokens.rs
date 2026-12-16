@@ -1,19 +1,68 @@
-//! Canonical token estimation and bounded message-content memoization.
-use super::*;
+//! Canonical token counting, bounded excerpt projection, and message memoization.
+use bubblepaw_core::{ContextBlock, Message, Role};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use tiktoken_rs::CoreBPE;
 
 /// Fixed token figure for one image attachment sent to an image-capable model
-/// when the provider has no estimate of its own. Provider image costs vary
-/// (roughly 1k-5k tokens for the largest accepted images), so this is the
-/// conservative end. Images are the only attachments carried in a request.
+/// when the provider has no estimate of its own.
 pub const IMAGE_ATTACHMENT_TOKENS: usize = 6_000;
 
+pub fn token_encoder() -> &'static CoreBPE {
+    tiktoken_rs::bpe_for_tokenizer(tiktoken_rs::tokenizer::Tokenizer::O200kBase)
+        .expect("Bundled O200k tokenizer")
+}
+
+/// Deterministic projection budget; original messages and provider reasoning are untouched.
+pub fn text_tokens(text: &str) -> usize {
+    token_encoder().encode_ordinary(text).len()
+}
+
+pub fn token_excerpt(text: &str, budget: usize) -> String {
+    let encoder = token_encoder();
+    let tokens = encoder.encode_ordinary(text);
+    if tokens.len() <= budget {
+        return text.into();
+    }
+    if budget == 0 {
+        return String::new();
+    }
+    let marker = "\n[excerpt clipped; retrieve original by message/call ID]\n";
+    let marker_tokens = text_tokens(marker);
+    let available = budget.saturating_sub(marker_tokens);
+    let mut head = tokens[..if budget <= marker_tokens {
+        budget
+    } else {
+        available.div_ceil(2)
+    }]
+        .to_vec();
+    let head = loop {
+        if let Ok(text) = encoder.decode(&head) {
+            break text;
+        }
+        head.pop();
+    };
+    if budget <= marker_tokens {
+        return head;
+    }
+    let mut tail = tokens[tokens.len() - available / 2..].to_vec();
+    let tail = loop {
+        if let Ok(text) = encoder.decode(&tail) {
+            break text;
+        }
+        tail.remove(0);
+    };
+    let mut projected = format!("{head}{marker}{tail}");
+    // Token joins can change segmentation. Preserve the strict configured content budget.
+    while text_tokens(&projected) > budget {
+        projected.pop();
+    }
+    projected
+}
+
 /// Estimate one canonical message using the runner's ordinary serving estimator.
-/// Responses replay items are hydrated from canonical text and calls; opaque
-/// encrypted reasoning is excluded. This is an estimate, never provider usage.
 pub fn canonical_message_tokens(message: &Message) -> usize {
-    // A system-role message is sent as user-role harness content.
     if message.role == Role::System {
         return canonical_message_tokens(&bubblepaw_core::ContextState::harness_user_message(
             message,
@@ -40,7 +89,7 @@ pub fn canonical_message_tokens(message: &Message) -> usize {
     } else {
         json!({"role":message.role,"content":message.text(),"tool_calls":message.tool_calls,"tool_call_id":message.tool_call_id}).to_string()
     };
-    crate::episodes::text_tokens(&body) + 4
+    text_tokens(&body) + 4
 }
 
 #[derive(Default)]
@@ -50,8 +99,6 @@ pub(crate) struct TokenCache {
     pub(crate) computations: usize,
 }
 
-// Count by message contents, including rendered context messages whose generated
-// IDs can change on every preparation. Bound disposable entries in a long-lived host.
 impl TokenCache {
     pub(crate) fn insert(&mut self, key: [u8; 32], count: usize) {
         const CAPACITY: usize = 65_536;
@@ -127,75 +174,6 @@ pub(crate) fn message_fingerprint(message: &Message) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-impl SummarizingContext {
-    #[doc(hidden)]
-    pub fn message_tokens(&self, message: &Message) -> usize {
-        let key = message_fingerprint(message);
-        if let Some(count) = self.token_cache.lock().unwrap().counts.get(&key).copied() {
-            return count;
-        }
-        let count = self.uncached_message_tokens(message);
-        let mut cache = self.token_cache.lock().unwrap();
-        cache.computations += 1;
-        cache.insert(key, count);
-        count
-    }
-    pub(super) fn uncached_message_tokens(&self, message: &Message) -> usize {
-        canonical_message_tokens(message)
-    }
-    pub(crate) fn source_message_tokens(&self, message: &Message) -> usize {
-        self.message_tokens(message)
-            .saturating_add(source_reasoning_tokens(self.tokenizer, message))
-    }
-    pub(super) fn readable_thinking_tokens(&self, blocks: &Value, include_withheld: bool) -> usize {
-        readable_thinking_tokens(self.tokenizer, blocks, include_withheld)
-    }
-    /// Image bytes travel as attachment refs in canonical messages and are only
-    /// hydrated at the provider boundary, so the refs alone say nothing of their
-    /// cost. Count each distinct image once, as hydration sends it once.
-    fn image_attachment_tokens(&self, request: &ModelRequest) -> usize {
-        if !self.provider.capabilities(&request.model).image_input {
-            return 0;
-        }
-        let ids: std::collections::HashSet<String> = request
-            .messages
-            .iter()
-            .filter(|message| message.role == Role::Tool)
-            .flat_map(|message| message.images())
-            .map(|image| image.id.clone())
-            .collect();
-        ids.len().saturating_mul(IMAGE_ATTACHMENT_TOKENS)
-    }
-    pub fn estimated_tokens(&self, request: &ModelRequest) -> usize {
-        self.estimated_input(request).0
-    }
-    pub(super) fn estimated_input(&self, request: &ModelRequest) -> (usize, bool) {
-        // The adapter supplies the same messages/schema it uses on the wire,
-        // including its replay policy and route/model compatibility checks.
-        // Unavailable projections retain the existing canonical estimate.
-        let canonical = self.tokens(&request.system_prompt)
-            + self.tokens(&json!(request.tools).to_string())
-            + 8
-            + request
-                .messages
-                .iter()
-                .map(|m| self.message_tokens(m))
-                .sum::<usize>()
-            + self.image_attachment_tokens(request);
-        match self
-            .provider
-            .estimate_input_tokens(request, &|input| {
-                self.tokens(&input.to_string()).saturating_add(8)
-            })
-            .ok()
-            .flatten()
-        {
-            Some(estimate) => (canonical.max(estimate), true),
-            None => (canonical, false),
-        }
-    }
-}
-
 /// Source cadence includes readable reasoning produced by native models,
 /// even when a later serving policy no longer replays that older state.
 pub(crate) fn source_reasoning_tokens(tokenizer: &CoreBPE, message: &Message) -> usize {
@@ -269,49 +247,67 @@ pub(crate) fn readable_thinking_tokens(
         .sum()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Source cadence counts a reply's readable reasoning from its thinking block, or
-    /// for a row stored before the block existed from `provider_state`; both agree.
-    #[test]
-    fn source_cadence_reads_reasoning_from_the_thinking_block_or_the_legacy_state() -> Result<()> {
-        let context = SummarizingContext::new(
-            Store::in_memory()?,
-            Arc::new(bubblepaw_ai::adapter::ChatCompletionsProvider::without_key(
-                "http://127.0.0.1:1",
-            )?),
-            SummaryConfig::default(),
-            None,
-        )?;
-        let thought = " thought".repeat(2_000);
-        let blank = SummarizingContext::synthetic("session", Role::Assistant, "done".into());
-        let bare = context.source_message_tokens(&blank);
-        let cases = [
-            (
-                json!({"adapter":"anthropic-messages","content":[{"type":"thinking","thinking":thought,"signature":"s"}]}),
-                json!({"adapter":"anthropic-messages","content":[{"type":"redacted_thinking","data":"s"}]}),
-            ),
-            (
-                json!({"adapter":"chat-completions","message_fields":{"reasoning_content":thought}}),
-                json!({"adapter":"chat-completions","message_fields":{"opaque":"s"}}),
-            ),
-        ];
-        for (legacy_state, typed_state) in cases {
-            let mut legacy = blank.clone();
-            legacy.provider_state = Some(legacy_state);
-            let mut typed = blank.clone();
-            typed.provider_state = Some(typed_state);
-            typed.content = bubblepaw_core::reply_blocks(&thought, "done");
-            let from_state = context.source_message_tokens(&legacy);
-            assert!(from_state > bare + 1_000);
-            assert_eq!(context.source_message_tokens(&typed), from_state);
-            // With both, the count is exactly the state-only number.
-            let mut both = legacy.clone();
-            both.content = bubblepaw_core::reply_blocks(" other", "done");
-            assert_eq!(context.source_message_tokens(&both), from_state);
-        }
-        Ok(())
-    }
+/// Partition one shared summary message at its original content boundaries.
+pub(crate) fn partition_span_blocks(
+    tokenizer: &CoreBPE,
+    message: &Message,
+    heading_bytes: usize,
+    spans: Vec<(usize, ContextBlock)>,
+) -> Vec<ContextBlock> {
+    let sent = (message.role == Role::System)
+        .then(|| bubblepaw_core::ContextState::harness_user_message(message));
+    let wrapper_bytes = sent.as_ref().map_or(0, |sent| {
+        json!(&sent.text()[..sent.text().len() - message.text().len() - "\n</harness>".len()])
+            .to_string()
+            .len()
+            - 2
+    });
+    let wire = sent.as_ref().unwrap_or(message);
+    let text = message.text();
+    let body = json!({
+        "role": wire.role,
+        "content": wire.text(),
+        "tool_calls": wire.tool_calls,
+        "tool_call_id": wire.tool_call_id
+    })
+    .to_string();
+    let content_start =
+        body.find("\"content\":").expect("canonical content field") + "\"content\":".len() + 1;
+    let encoded = tokenizer.encode_ordinary(&body);
+    let total = encoded.len();
+    let mut byte_offset = 0;
+    let starts = tokenizer
+        ._decode_native_and_split(encoded)
+        .map(|token| {
+            let start = byte_offset;
+            byte_offset += token.len();
+            start
+        })
+        .collect::<Vec<_>>();
+    let mut previous = 0;
+    let mut previous_content = 0;
+    let mut escaped_bytes = wrapper_bytes;
+    let span_count = spans.len();
+    spans
+        .into_iter()
+        .enumerate()
+        .map(|(index, (end, mut block))| {
+            let end = heading_bytes + end;
+            let escaped = json!(&text[previous_content..end]).to_string();
+            escaped_bytes += escaped.len() - 2;
+            previous_content = end;
+            let through = if index + 1 == span_count {
+                total
+            } else {
+                starts.partition_point(|start| *start < content_start + escaped_bytes)
+            };
+            block.tokens = (through - previous + usize::from(index == 0) * 4) as u64;
+            previous = through;
+            block
+        })
+        .collect()
 }
+
+#[cfg(test)]
+#[path = "lcm_token_tests.rs"]
+mod tests;
