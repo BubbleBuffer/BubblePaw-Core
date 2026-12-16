@@ -14,7 +14,7 @@ pub use bubblepaw_context::episode_models::*;
 
 use crate::{
     model_roles::ModelRoles,
-    provider::{LiveProviderConfig, ProviderRegistry},
+    provider::{LiveProviderConfig, ProviderRegistry, decision_error_usage},
     trace::JsonlTrace,
 };
 

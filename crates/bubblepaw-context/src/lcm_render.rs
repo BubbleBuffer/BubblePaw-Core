@@ -1,4 +1,6 @@
 //! Span source rendering and bounded tool-evidence formatting.
+#[cfg(test)]
+use crate::lcm::LcmConfig;
 use crate::{
     history_snapshot::HistorySnapshot,
     lcm_tokens::{text_tokens, token_excerpt},
