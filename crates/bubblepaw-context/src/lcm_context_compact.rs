@@ -97,21 +97,28 @@ impl LcmContext {
             snapshot.seed_complete_prefix(prev_end);
         }
         let counts = snapshot.scan_with(prev_end, |message| self.source_message_tokens(message))?;
-        // A request over the byte cap but under the token threshold cannot keep a
-        // token-sized tail, so it plans as if the whole history had to go.
-        let plan_threshold = if !manual && bytes_before > config.max_request_bytes {
-            0
+        // A provider overflow or a request over the byte cap plans one pressure
+        // cut whose raw tail really fits the tail budget.
+        let squeeze = !manual && (pressure.is_some() || bytes_before > config.max_request_bytes);
+        let planned = if squeeze {
+            lcm::plan_cut_squeezed(
+                &snapshot.metadata,
+                &counts,
+                prev_end,
+                config.lcm.raw_tail_tokens,
+                config.threshold(),
+            )
         } else {
-            config.threshold()
+            lcm::plan_cut(
+                &snapshot.metadata,
+                &counts,
+                prev_end,
+                config.lcm.raw_tail_tokens,
+                config.threshold(),
+                manual,
+            )
         };
-        let Some(initial_cut) = lcm::plan_cut(
-            &snapshot.metadata,
-            &counts,
-            prev_end,
-            config.lcm.raw_tail_tokens,
-            plan_threshold,
-            manual,
-        ) else {
+        let Some(initial_cut) = planned else {
             if manual {
                 return Ok(PreparedContext {
                     request,

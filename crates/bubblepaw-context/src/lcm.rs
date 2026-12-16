@@ -229,6 +229,61 @@ pub fn plan_cut(
     (cut > prev_end).then_some(cut)
 }
 
+/// Smallest complete prefix end `>= limit`: a tool group that straddles `limit`
+/// goes wholly before the cut, so a call is never split from its result.
+fn next_complete_boundary(history: &[Message], limit: usize) -> usize {
+    let mut pending = HashSet::new();
+    for (index, message) in history.iter().enumerate() {
+        for call in &message.tool_calls {
+            pending.insert(call.id.as_str());
+        }
+        if let Some(call_id) = &message.tool_call_id {
+            pending.remove(call_id.as_str());
+        }
+        if index + 1 >= limit && pending.is_empty() {
+            return index + 1;
+        }
+    }
+    history.len()
+}
+
+/// Cut for pressure compaction (provider overflow or a request over the byte
+/// cap). Like `plan_cut`, but when the retained tail overshoots its budget by
+/// more than the span being summarized could free, the cut moves past the
+/// message or tool group that straddles the budget so the raw tail fits it.
+pub fn plan_cut_squeezed(
+    history: &[Message],
+    counts: &[usize],
+    prev_end: usize,
+    raw_tail_tokens: usize,
+    threshold: usize,
+) -> Option<usize> {
+    if prev_end >= history.len() || prev_end >= counts.len() {
+        return None;
+    }
+    let budget = effective_raw_tail(raw_tail_tokens, threshold);
+    let mut cut = complete_prefix_end(history, tail_start(counts, prev_end, budget));
+    let kept: usize = counts.get(cut..).map_or(0, |slice| slice.iter().sum());
+    if kept > budget {
+        let span: usize = counts.get(prev_end..cut).map_or(0, |s| s.iter().sum());
+        if cut <= prev_end || kept >= threshold || span < kept - budget {
+            let mut fit = counts.len();
+            let mut tokens = 0_usize;
+            for index in (prev_end..counts.len()).rev() {
+                if tokens.saturating_add(counts[index]) > budget {
+                    break;
+                }
+                tokens += counts[index];
+                fit = index;
+            }
+            cut = cut.max(next_complete_boundary(history, fit));
+        }
+    } else if cut <= prev_end {
+        cut = complete_prefix_end(history, history.len());
+    }
+    (cut > prev_end).then_some(cut)
+}
+
 /// Step `cut` backward once to the largest complete boundary whose span tokens fit
 /// within `max_span_tokens`, provided it still covers at least 25% of the planned span.
 pub fn shrink_cut_for_fork(
@@ -280,10 +335,16 @@ pub fn extract_verbatim_users(
     per_msg_cap: usize,
     per_span_cap: usize,
 ) -> VerbatimUsers {
+    // The span cap is spent newest-first so the latest instruction always
+    // survives; the kept entries are returned in chronological order.
     let mut entries = Vec::new();
     let mut omitted = 0_usize;
     let mut remaining = per_span_cap;
-    for message in messages.iter().filter(|message| is_verbatim_user(message)) {
+    for message in messages
+        .iter()
+        .rev()
+        .filter(|message| is_verbatim_user(message))
+    {
         let text = message.text();
         if text.trim().is_empty() {
             continue;
@@ -301,6 +362,7 @@ pub fn extract_verbatim_users(
         remaining = remaining.saturating_sub(text_tokens(&clipped));
         entries.push((message.id.clone(), clipped));
     }
+    entries.reverse();
     VerbatimUsers { entries, omitted }
 }
 

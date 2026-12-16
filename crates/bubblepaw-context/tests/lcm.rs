@@ -5,8 +5,8 @@ use bubblepaw_ai::{MessageOrigin, Role};
 use bubblepaw_context::context_reads::{structure, view};
 use bubblepaw_context::lcm::{
     EpisodeSummaryInput, LcmSpan, MAX_SPAN_USER_TOKENS, MAX_USER_MESSAGE_TOKENS,
-    complete_prefix_end, extract_verbatim_users, plan_cut, render_lcm_message, render_span_body,
-    summary_target_tokens,
+    complete_prefix_end, extract_verbatim_users, plan_cut, plan_cut_squeezed, render_lcm_message,
+    render_span_body, summary_target_tokens,
 };
 use bubblepaw_context::lcm_context::{LcmContext, prepare_main};
 use bubblepaw_context::lcm_tokens::text_tokens;
@@ -48,6 +48,21 @@ fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
             plan_cut(&history, &counts, prev_end, raw_tail, threshold, manual),
             expected,
             "prev_end={prev_end}, threshold={threshold}, manual={manual}"
+        );
+    }
+
+    // Pressure moves the cut past whatever straddles the tail budget, whole tool
+    // groups included, so the raw tail fits; a tail within budget is kept.
+    let squeezed_cases = [
+        ([400, 400, 100, 100, 150, 100], Some(4)),
+        ([400, 400, 100, 100, 2_000, 100], Some(5)),
+        ([50, 50, 3_000, 3_000, 10, 10], Some(4)),
+    ];
+    for (counts, expected) in squeezed_cases {
+        assert_eq!(
+            plan_cut_squeezed(&history, &counts, 0, 200, 1_000),
+            expected,
+            "{counts:?}"
         );
     }
 
@@ -163,18 +178,39 @@ fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
         assistant_msg(s, "a-ignore", "assistant prose should stay out"),
         user_msg(s, "u-huge", &huge_user),
         user_msg(s, "u-huge2", &huge_user),
-        user_msg(s, "u-over-span-cap", "dropped when span cap reached"),
+        user_msg(
+            s,
+            "u-over-span-cap",
+            "the newest instruction always survives",
+        ),
     ];
     let extracted = extract_verbatim_users(&msgs, MAX_USER_MESSAGE_TOKENS, MAX_SPAN_USER_TOKENS);
-    assert_eq!(extracted.entries.len(), 4);
-    assert_eq!(extracted.omitted, 1);
-    assert_eq!(extracted.entries[0].0, "u-small");
-    assert_eq!(extracted.entries[0].1, "exact user instruction");
-    assert_eq!(extracted.entries[1].0, "c-task");
-    assert_eq!(extracted.entries[1].1, "delegated child instruction");
-    assert_eq!(extracted.entries[2].0, "u-huge");
-    assert!(text_tokens(&extracted.entries[2].1) <= MAX_USER_MESSAGE_TOKENS + 32);
-    assert!(extracted.entries[2].1.contains("clipped"));
+    // The span cap is spent newest-first; kept entries stay chronological.
+    let ids: Vec<_> = extracted.entries.iter().map(|e| e.0.as_str()).collect();
+    assert!(
+        ids.ends_with(&["u-huge", "u-huge2", "u-over-span-cap"]),
+        "{ids:?}"
+    );
+    assert!(
+        !ids.contains(&"u-small") && extracted.omitted >= 1,
+        "{ids:?}"
+    );
+    assert_eq!(ids.len() + extracted.omitted, 5);
+    assert_eq!(
+        extracted.entries.last().unwrap().1,
+        "the newest instruction always survives"
+    );
+    let huge2 = &extracted.entries[extracted.entries.len() - 2].1;
+    assert!(text_tokens(huge2) <= MAX_USER_MESSAGE_TOKENS + 32);
+    assert!(huge2.contains("clipped"));
+    assert!(
+        extracted
+            .entries
+            .iter()
+            .map(|e| text_tokens(&e.1))
+            .sum::<usize>()
+            <= MAX_SPAN_USER_TOKENS + 64
+    );
 
     let tight = extract_verbatim_users(&msgs, 20, 30);
     assert!(tight.omitted >= 1);
@@ -402,5 +438,46 @@ async fn old_chat_with_episodes_and_chapters_opens_continues_and_compacts() -> R
     assert!(wire2.contains("LEGACY_EPISODE_2_FACT"));
     assert!(wire2.contains("## Summary 3 ("));
     assert!(!wire2.contains("CLOSED_CHAPTER_SECRET_DO_NOT_USE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_oversized_first_message_ends_in_a_working_request_or_the_budget_error() -> Result<()>
+{
+    // One huge typed task: it is summarized with its text clipped to the
+    // per-message cap, and if even that cannot fit the budget the run gets the
+    // clear budget error instead of a retry loop.
+    for (threshold, fits) in [(4_000, true), (800, false)] {
+        let store = Store::in_memory()?;
+        let session = store.create_session("oversized task")?;
+        let provider = MockProvider::new(Some(100_000), false);
+        let models = RecordingModels::with_outcomes([ScriptOutcome::Ok("Task Span")]);
+        let config = config_with(threshold, Some(100_000), EpisodeSummaryInput::Episode);
+        let ctx = LcmContext::new(
+            store.clone(),
+            provider.clone(),
+            models.clone(),
+            config.clone(),
+            None,
+        )?;
+        let task = user_msg(&session.id, "u1", &"word ".repeat(9_000));
+        store.append_batch(std::slice::from_ref(&task))?;
+        let prepared = prepare_main(
+            &ctx,
+            provider,
+            &session.id,
+            main_request(&session.id, vec![task]),
+        )
+        .await;
+        if fits {
+            let request = prepared?.1.request;
+            assert!(request.messages[0].text().contains("lcm_memory"));
+            assert!(ctx.estimated_tokens(&request) <= config.threshold());
+        } else {
+            let error = format!("{:#}", prepared.err().expect("budget error"));
+            assert!(error.contains("context budget"), "{error}");
+        }
+        assert_eq!(models.span_calls(), 1);
+    }
     Ok(())
 }

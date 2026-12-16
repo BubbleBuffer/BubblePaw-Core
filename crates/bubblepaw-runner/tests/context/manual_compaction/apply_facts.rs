@@ -75,9 +75,8 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
     for (explicit, byte_only) in [(false, false), (true, false), (false, true)] {
         for projected in [false, true] {
             let f = Fixture::new()?;
-            // A byte-capped request summarizes the whole history; a token-capped
-            // one keeps the two-message tail that reaches the tail budget.
-            let cut = if byte_only { 4 } else { 2 };
+            // Every mode keeps the two-message tail that fits the tail budget.
+            let cut = 2;
             let mut history = vec![
                 f.message(Role::User, "Private initial task"),
                 f.message(Role::Assistant, " datum".repeat(34_000)),
