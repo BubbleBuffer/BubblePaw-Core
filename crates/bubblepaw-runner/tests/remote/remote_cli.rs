@@ -4,7 +4,7 @@
 //! server, the device connects over the endpoint without a restart, and
 //! `remote devices revoke` from a third process shuts it out.
 #[allow(unused_imports)]
-use crate::fake;
+use super::fake;
 
 use bubblepaw_runner::remote::{
     self, PairingPayload, RemoteAddress, RemoteConnect, RemoteError, RemotePair,

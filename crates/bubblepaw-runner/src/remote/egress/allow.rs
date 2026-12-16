@@ -203,17 +203,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_names_pass_and_are_lowercased() {
-        assert_eq!(check_host("API.Example.com").unwrap(), "api.example.com");
-        assert_eq!(
-            check_host("xn--e1afmkfd.example").unwrap(),
-            "xn--e1afmkfd.example"
-        );
-        assert_eq!(check_host("a-b.c9.io").unwrap(), "a-b.c9.io");
-    }
-
-    #[test]
-    fn ip_literals_localhost_and_private_names_are_refused() {
+    fn host_and_allowlist_rules() {
+        for (input, expected) in [
+            ("API.Example.com", "api.example.com"),
+            ("xn--e1afmkfd.example", "xn--e1afmkfd.example"),
+            ("a-b.c9.io", "a-b.c9.io"),
+        ] {
+            assert_eq!(check_host(input).unwrap(), expected);
+        }
         for name in [
             "127.0.0.1",
             "10.1.2.3",
@@ -245,10 +242,7 @@ mod tests {
         }
         assert!(check_host(&format!("{}.com", "a".repeat(64))).is_err());
         assert!(check_host(&format!("{}example.com", "a.".repeat(130))).is_err());
-    }
 
-    #[test]
-    fn only_declared_names_are_allowed() {
         let declared = vec!["api.example.com".to_owned()];
         assert_eq!(
             check_request("API.example.com", &declared).unwrap(),
@@ -264,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn non_public_addresses_are_refused() {
+    fn public_ip_and_dns_resolution_rules() {
         for ip in [
             "0.0.0.0",
             "127.0.0.1",
@@ -297,8 +291,10 @@ mod tests {
             "64:ff9b::7f00:1",
             "2002:7f00:1::1",
         ] {
-            let ip: IpAddr = ip.parse().unwrap();
-            assert!(!is_public_ip(ip), "{ip} must not be public");
+            assert!(
+                !is_public_ip(ip.parse().unwrap()),
+                "{ip} must not be public"
+            );
         }
         for ip in [
             "8.8.8.8",
@@ -311,13 +307,8 @@ mod tests {
             "2a00:1450:4001::200e",
             "::ffff:8.8.8.8",
         ] {
-            let ip: IpAddr = ip.parse().unwrap();
-            assert!(is_public_ip(ip), "{ip} must be public");
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip} must be public");
         }
-    }
-
-    #[test]
-    fn a_name_that_points_inside_is_refused_whole() {
         let public: SocketAddr = "93.184.216.34:443".parse().unwrap();
         let private: SocketAddr = "10.0.0.5:443".parse().unwrap();
         assert!(check_resolved("a.example.com", &[public]).is_ok());

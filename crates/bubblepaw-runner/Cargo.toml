@@ -7,6 +7,8 @@ rust-version.workspace = true
 description.workspace = true
 repository.workspace = true
 publish.workspace = true
+# Explicit test binaries keep link time down; add new modules under an existing binary.
+autotests = false
 
 [features]
 default = ["host", "net", "delegate"]
@@ -74,6 +76,36 @@ required-features = ["test-fixtures"]
 name = "bubblepaw-argv-probe"
 path = "tests/support/argv_probe.rs"
 required-features = ["test-fixtures"]
+
+[[test]]
+name = "host"
+path = "tests/host/main.rs"
+required-features = ["host"]
+
+[[test]]
+name = "providers_host"
+path = "tests/providers_host/main.rs"
+required-features = ["host"]
+
+[[test]]
+name = "config_trust"
+path = "tests/config_trust.rs"
+required-features = ["host"]
+
+[[test]]
+name = "extension_stderr_log"
+path = "tests/extension_stderr_log.rs"
+required-features = ["host"]
+
+[[test]]
+name = "provider_keys"
+path = "tests/provider_keys.rs"
+required-features = ["host"]
+
+[[test]]
+name = "workspace_trust"
+path = "tests/workspace_trust.rs"
+required-features = ["host"]
 
 [dependencies]
 bubblepaw-ai = { path = "../bubblepaw-ai" }

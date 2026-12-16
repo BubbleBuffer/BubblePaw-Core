@@ -12,51 +12,9 @@ use bubblepaw_runner::{
 use serde_json::Value;
 use std::{
     path::Path,
-    process::Command,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-pub struct Rpc(
-    pub tokio::process::ChildStdin,
-    pub BufReader<tokio::process::ChildStdout>,
-);
-impl Rpc {
-    pub async fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
-        let req = serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        self.0
-            .write_all(format!("{req}\n").as_bytes())
-            .await
-            .unwrap();
-        self.0.flush().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let mut line = String::new();
-                assert!(self.1.read_line(&mut line).await.unwrap() > 0, "eof");
-                let reply: Value = serde_json::from_str(&line).unwrap();
-                if reply["id"] == id {
-                    return reply;
-                }
-            }
-        })
-        .await
-        .unwrap()
-    }
-}
-
-pub fn cli_js(bin: &str, ws: &Path) -> Command {
-    let mut cmd = Command::new(bin);
-    let flags = [
-        "--set",
-        "agent.execution_mode='js'",
-        "--provider",
-        "demo",
-        "--no-auto-summarize",
-    ];
-    cmd.args(flags).arg("--workspace").arg(ws);
-    cmd
-}
 
 pub async fn wait_until(mut ready: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(60), async {

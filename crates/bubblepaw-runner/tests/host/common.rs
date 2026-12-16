@@ -274,25 +274,6 @@ impl StdioHost {
             .unwrap()
             .into()
     }
-    pub(crate) async fn state_until(
-        &mut self,
-        session: &str,
-        pred: impl Fn(&Value) -> bool,
-    ) -> Value {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let st = self
-                    .ok("session.state", json!({"session_id": session}))
-                    .await;
-                if pred(&st) {
-                    return st;
-                }
-                tokio::time::sleep(Duration::from_millis(12)).await;
-            }
-        })
-        .await
-        .unwrap()
-    }
     pub(crate) async fn wait_notification(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {

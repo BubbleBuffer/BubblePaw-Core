@@ -44,10 +44,14 @@ fn raw_http_dumps_local_transports() {
             std::fs::write(&dump, "a file, not a directory").unwrap();
         }
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "raw_http_dumps_local_transports", "--nocapture"])
-            .env_clear()
-            .env(CHILD, mode)
-            .env(DIR_ENV, &dump);
+        cmd.args([
+            "--exact",
+            "provider_http_dump::raw_http_dumps_local_transports",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(CHILD, mode)
+        .env(DIR_ENV, &dump);
         if mode != "disabled" {
             cmd.env(DUMP_ENV, &dump);
         }
@@ -62,6 +66,11 @@ fn raw_http_dumps_local_transports() {
             out.status.success(),
             "{mode}: {}",
             String::from_utf8_lossy(&out.stderr)
+        );
+        // A wrong `--exact` name would run nothing and still exit 0.
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("running 1 test"),
+            "{mode}: the child test did not run"
         );
     }
 }

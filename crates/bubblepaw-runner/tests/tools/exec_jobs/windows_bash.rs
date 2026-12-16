@@ -40,8 +40,12 @@ async fn forced_bash_runs_bash_and_refuses_hardline() {
     let store = Store::in_memory().unwrap();
     store.bind_workspace(victim.as_path()).unwrap();
     let session = store.create_session("hardline").unwrap().id;
-    // The MSYS spelling and the quoted drive-letter spelling.
-    for command in [format!("rm -rf '{msys}'"), format!("rm -rf \"{plain}\"")] {
+    // The MSYS spelling, quoted drive-letter spelling, and PowerShell Remove-Item.
+    for command in [
+        format!("rm -rf '{msys}'"),
+        format!("rm -rf \"{plain}\""),
+        "powershell -Command \"Remove-Item -Recurse -Force .\"".into(),
+    ] {
         let mut tools = ToolRegistry::new();
         f.processes.register_without_store(&mut tools).unwrap();
         let res = crate::test_support::dispatch_one(

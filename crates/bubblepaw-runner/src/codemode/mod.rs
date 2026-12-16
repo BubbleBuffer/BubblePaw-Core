@@ -46,8 +46,6 @@ mod worker;
 #[cfg(test)]
 #[path = "../codemode_exec_tests/mod.rs"]
 mod exec_tests;
-#[cfg(test)]
-mod tests;
 
 use output::{MAX_RETURN_BYTES, OutputBudget, output_tokens};
 use registration::JsTool;

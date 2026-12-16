@@ -94,7 +94,9 @@ async fn literal_edit_nearest_region_ambiguity_size_and_endings() {
 
     let repeated = "a".repeat(4096);
     f.wf("grow.txt", &repeated);
-    let big = json!({"path":"grow.txt","old_string":"a","new_string":"b".repeat(8193),"replace_all":true});
+    let big = json!({
+        "path":"grow.txt","old_string":"a","new_string":"b".repeat(8193),"replace_all":true
+    });
     assert!(f.err("edit", big).await.contains("32 MiB") && f.rf("grow.txt") == repeated.as_bytes());
 
     let two = |old: &str, new: &str| json!({"old_string":old,"new_string":new});
@@ -142,7 +144,11 @@ async fn invalid_edits_write_parents_unicode_escape_rewind_and_corrupt_metadata(
     );
     f.ok(
         "edit",
-        json!({"path":"nested/deep/a.txt","old_string":"🐱 `$value`","new_string":"🐶 `${other}`"}),
+        json!({
+            "path":"nested/deep/a.txt",
+            "old_string":"🐱 `$value`",
+            "new_string":"🐶 `${other}`"
+        }),
     )
     .await;
     assert_eq!(f.rf("nested/deep/a.txt"), "  hé 🐶 `${other}`\n".as_bytes());

@@ -1,5 +1,5 @@
 //! `bubblepaw delegate` with scripted models: checks, rework, failed resolutions, WAL bounds.
-use crate::common::{SyncProvider, eventually, js_call, js_config, js_host_tools};
+use super::common::{SyncProvider, eventually, js_call, js_config, js_host_tools};
 use bubblepaw_core::{CancellationToken, Harness, HarnessConfig, Provider, Role, Store};
 use bubblepaw_runner::{
     delegate::{
@@ -34,7 +34,12 @@ fn js(code: &str) -> ScriptedStep {
     }
 }
 fn report(status: &str, claims: Value, questions: Value) -> ScriptedStep {
-    let args = json!({"status": status, "summary": format!("worker says {status}"), "checks_claimed": claims, "open_questions": questions});
+    let args = json!({
+        "status": status,
+        "summary": format!("worker says {status}"),
+        "checks_claimed": claims,
+        "open_questions": questions
+    });
     js(&format!("await tools.submit_result({args});"))
 }
 
@@ -91,7 +96,12 @@ fn assignment(rework: u32, extra: &str, checks: &[&str]) -> Assignment {
         .iter()
         .map(|c| toml::Value::String((*c).into()).to_string())
         .collect();
-    Assignment::parse(&format!("+++\ncategory = \"implement\"\ntags = [\"test\"]\nchecks = [{}]\nrework = {rework}\n{extra}route = {{ class = \"small\" }}\n+++\nCreate done.txt.\n", list.join(", "))).unwrap()
+    Assignment::parse(&format!(
+        "+++\ncategory = \"implement\"\ntags = [\"test\"]\nchecks = [{}]\nrework = {rework}\n{extra}\
+         route = {{ class = \"small\" }}\n+++\nCreate done.txt.\n",
+        list.join(", ")
+    ))
+    .unwrap()
 }
 fn run_req(ws: &Path, assignment: Assignment, collector: Option<&Arc<Collector>>) -> DelegateRun {
     DelegateRun {
@@ -121,7 +131,9 @@ fn wal_commits(db: &Path) -> usize {
 }
 fn attempt_rows(db: &Path) -> Vec<(String, String, i64)> {
     let conn = rusqlite::Connection::open(db).unwrap();
-    let mut s = conn.prepare("SELECT run_status, final_status, rework_index FROM delegation_attempts ORDER BY rework_index").unwrap();
+    let mut s = conn
+        .prepare("SELECT run_status, final_status, rework_index FROM delegation_attempts ORDER BY rework_index")
+        .unwrap();
     s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()
         .collect::<Result<_, _>>()
@@ -129,7 +141,7 @@ fn attempt_rows(db: &Path) -> Vec<(String, String, i64)> {
 }
 
 #[tokio::test]
-async fn failed_check_reworks_in_same_session_with_read_first_and_wal_bounds() {
+async fn failed_check_reworks_rejects_outside_read_first_and_bounds_wal() {
     let (root, ws, db, mut ledger, _keep) = setup_ws();
     std::fs::create_dir_all(ws.join("notes")).unwrap();
     std::fs::write(
@@ -171,9 +183,10 @@ async fn failed_check_reworks_in_same_session_with_read_first_and_wal_bounds() {
             && res.false_greens == 0
             && wal_commits(&db) - before == 2
     );
-
-    let msgs = f.store.messages(&res.session_id).unwrap();
-    let first_user = msgs
+    let first_user = f
+        .store
+        .messages(&res.session_id)
+        .unwrap()
         .into_iter()
         .find(|m| m.role == Role::User)
         .unwrap()
@@ -214,7 +227,7 @@ async fn failed_check_reworks_in_same_session_with_read_first_and_wal_bounds() {
 }
 
 #[tokio::test]
-async fn exhausted_rework_and_cancelling_running_check_contracts() {
+async fn cancelling_running_check_kills_process_tree_and_skips_later_checks() {
     let (_root, ws, _db, mut ledger, _keep) = setup_ws();
     let steps = vec![
         report("done", json!([]), json!([])),
@@ -239,7 +252,11 @@ async fn exhausted_rework_and_cancelling_running_check_contracts() {
             && res.failing[0].tail.contains("done.txt missing")
     );
 
-    let bogus = Assignment::parse("+++\ncategory = \"implement\"\nroute = { class = \"small\" }\nparent = \"nope\"\nreason = \"reframe\"\n+++\nRetry.\n").unwrap();
+    let bogus = Assignment::parse(
+        "+++\ncategory = \"implement\"\nroute = { class = \"small\" }\nparent = \"nope\"\n\
+         reason = \"reframe\"\n+++\nRetry.\n",
+    )
+    .unwrap();
     assert!(
         delegate::run(
             fixture(&ws, vec![]).harness,
@@ -281,9 +298,7 @@ async fn exhausted_rework_and_cancelling_running_check_contracts() {
     assert!(
         res2.status == "failed"
             && res2.error.as_deref() == Some("cancelled during the acceptance checks")
-    );
-    assert!(
-        res2.checks.is_empty()
+            && res2.checks.is_empty()
             && !ws2.join("later.txt").exists()
             && wal_commits(&db2) - before2 == 1
     );
@@ -313,37 +328,36 @@ async fn exhausted_rework_and_cancelling_running_check_contracts() {
             "check child {pid} still running"
         );
     }
-}
 
-#[tokio::test]
-async fn a_run_cancelled_before_its_model_call_records_one_attempt_and_calls_no_model() {
-    let (_root, ws, db, mut ledger, _keep) = setup_ws();
+    let (_r3, ws3, db3, mut l3, _k3) = setup_ws();
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let f = fixture_with_provider(
-        &ws,
+    let f3 = fixture_with_provider(
+        &ws3,
         Arc::new(SyncProvider(move |_| {
             seen.fetch_add(1, Ordering::SeqCst);
             anyhow::bail!("should not run")
         })),
     );
-    let token = CancellationToken::new();
-    token.cancel();
-    let req = run_req(&ws, assignment(1, "", &[CHECK]), Some(&f.collector));
-    let result =
-        delegate::run_with_control(f.harness.clone(), &f.store, &mut ledger, req, token, None)
-            .await
-            .unwrap();
+    let pre = CancellationToken::new();
+    pre.cancel();
+    let res3 = delegate::run_with_control(
+        f3.harness.clone(),
+        &f3.store,
+        &mut l3,
+        run_req(&ws3, assignment(1, "", &[CHECK]), Some(&f3.collector)),
+        pre,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(
-        result.status == "failed"
-            && result.error.as_deref() == Some("cancelled before the model run")
+        res3.status == "failed"
+            && res3.error.as_deref() == Some("cancelled before the model run")
             && calls.load(Ordering::SeqCst) == 0
     );
     assert_eq!(
-        attempt_rows(&db),
+        attempt_rows(&db3),
         vec![("cancelled".to_owned(), "failed".to_owned(), 0)]
     );
 }
-
-#[path = "delegate/cli.rs"]
-mod cli;

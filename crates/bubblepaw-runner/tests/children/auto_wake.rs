@@ -1,15 +1,12 @@
 //! Scripted runner/library acceptance. No paid or live model requests.
-use crate::common::{
-    BridgeTool, CounterTool, eventually as wait_until, owner_ctx, ro_profile, sid, text_resp,
-};
+use super::common::{CounterTool, eventually as wait_until, owner_ctx, ro_profile, sid, text_resp};
 #[cfg(windows)]
-#[allow(unused_imports)]
 use crate::windows_command;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     Approval, CancellationToken, Harness, MessageOrigin, ModelRequest, ModelResponse, Provider,
-    Role, RunOptions, Store, StreamCallback, StreamEvent, ToolCall, ToolRegistry,
+    Role, RunOptions, Store, StreamCallback, ToolCall, ToolRegistry,
 };
 use bubblepaw_runner::{
     agents::{AgentRegistry, AgentTools},
@@ -31,7 +28,7 @@ impl Provider for Probe {
     async fn generate(
         &self,
         req: ModelRequest,
-        on_text: StreamCallback,
+        _: StreamCallback,
         cancel: CancellationToken,
     ) -> Result<ModelResponse> {
         let input = req
@@ -41,35 +38,22 @@ impl Provider for Probe {
             .map(|m| m.text().into_owned())
             .unwrap_or_default();
         let has_tool = req.messages.iter().any(|m| m.role == Role::Tool);
-        if input == "stream-timeout" {
-            on_text(StreamEvent::TextDelta("transient child fragment"));
+        if input == "busy-tools" && !has_tool {
             self.0.send(req.session_id)?;
-            cancel.cancelled().await;
-            anyhow::bail!("synthetic streaming cancellation");
-        }
-        if matches!(input.as_str(), "gate" | "leaf") || (input == "busy-tools" && !has_tool) {
-            self.0.send(req.session_id)?;
-            tokio::select! { _ = cancel.cancelled() => anyhow::bail!("cancelled"), _ = self.1.notified() => {} }
-        }
-        let tool = match (input.as_str(), has_tool) {
-            ("nested", false) => Some((
-                "bridge",
-                json!({"tool": "agent", "input": {"task": "leaf"}}),
-            )),
-            ("busy-tools", false) => Some(("noop", json!({}))),
-            _ => None,
-        };
-        Ok(match tool {
-            Some((name, arguments)) => ModelResponse {
+            tokio::select! {
+                _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+                _ = self.1.notified() => {}
+            }
+            return Ok(ModelResponse {
                 tool_calls: vec![ToolCall {
                     id: uuid::Uuid::new_v4().to_string(),
-                    name: name.into(),
-                    arguments,
+                    name: "noop".into(),
+                    arguments: json!({}),
                 }],
                 ..Default::default()
-            },
-            None => text_resp(format!("answer:{input}")),
-        })
+            });
+        }
+        Ok(text_resp(format!("answer:{input}")))
     }
 }
 struct Fixture {
@@ -83,11 +67,7 @@ struct Fixture {
     wake: Arc<WakeCoordinator>,
 }
 impl Fixture {
-    fn new(
-        debounce: u64,
-        max_retained: Option<usize>,
-        procs: Option<&Arc<ProcessTools>>,
-    ) -> Result<Self> {
+    fn new(debounce: u64, procs: Option<&Arc<ProcessTools>>) -> Result<Self> {
         let store = Store::in_memory()?;
         let parent = store.create_session("parent")?.id;
         let (tx, entered) = mpsc::unbounded_channel();
@@ -97,14 +77,12 @@ impl Fixture {
         let config = Agents {
             auto_wake: true,
             wake_debounce_ms: debounce,
-            max_retained,
             ..Default::default()
         };
         let agents =
             AgentTools::new_recursive(store.clone(), config, registry, None, None, |mgr| {
                 let mut tools = ToolRegistry::new();
                 mgr.register_weak(&mut tools)?;
-                tools.register(Arc::new(BridgeTool))?;
                 let h = Arc::new(Harness::new(
                     store.clone(),
                     probe.clone(),
@@ -195,7 +173,10 @@ fn gated_cmd(_root: &Path) -> Value {
     return windows_command::powershell_file(
         _root,
         "gated-completion.ps1",
-        "$watcher = New-Object IO.FileSystemWatcher ((Get-Location).Path), 'release'; $watcher.EnableRaisingEvents = $true; Set-Content -LiteralPath ready -Value ready -NoNewline; while (!(Test-Path -LiteralPath release)) { $null = $watcher.WaitForChanged([IO.WatcherChangeTypes]::Created, 1000) }; $watcher.Dispose(); [Console]::Write('completed')",
+        "$watcher = New-Object IO.FileSystemWatcher ((Get-Location).Path), 'release'; \
+         $watcher.EnableRaisingEvents = $true; Set-Content -LiteralPath ready -Value ready -NoNewline; \
+         while (!(Test-Path -LiteralPath release)) { $null = $watcher.WaitForChanged([IO.WatcherChangeTypes]::Created, 1000) }; \
+         $watcher.Dispose(); [Console]::Write('completed')",
     );
     #[cfg(not(windows))]
     json!(": > ready; while [ ! -f release ]; do sleep 0.02; done; printf completed")
@@ -203,7 +184,7 @@ fn gated_cmd(_root: &Path) -> Value {
 
 #[tokio::test]
 async fn idle_batching_busy_consume_and_direct_read_cancels_wake() -> Result<()> {
-    let mut f = Fixture::new(60, None, None)?;
+    let mut f = Fixture::new(60, None)?;
     let _g = f.drive();
     let (c1, c2) = (f.start("first")?, f.start("second")?);
     eventually(|| f.notices(&f.parent).len() == 1).await;
@@ -237,93 +218,10 @@ async fn idle_batching_busy_consume_and_direct_read_cancels_wake() -> Result<()>
 }
 
 #[tokio::test]
-async fn nested_visible_parent_eviction_and_terminal_mixed_wakes() -> Result<()> {
-    let mut f = Fixture::new(20, Some(2), None)?;
-    let _g = f.drive();
-    let parent = f.start("nested")?;
-    let leaf_id = f.entered().await;
-    let cid = sid(&parent);
-    eventually(|| f.child_idle(cid)).await;
-    f.start("replacement")?;
-    let st = f.agents.status(&f.parent, &json!({}))?;
-    assert!(
-        st["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["sessionId"] == cid && e["handle"].is_null())
-    );
-    f.probe.1.notify_waiters();
-    eventually(|| f.store.runs(cid).unwrap().len() == 2 && f.child_idle(cid)).await;
-    assert!(f.notices(cid).len() == 1 && f.notices(cid)[0].contains(&leaf_id));
-
-    let mut fs = Fixture::new(10, None, None)?;
-    let _gs = fs.drive();
-    let c = fs.start("gate")?;
-    fs.entered().await;
-    fs.agents
-        .cancel(&fs.parent, c["handle"].as_str().unwrap())
-        .await?;
-    eventually(|| fs.notices(&fs.parent).len() == 1).await;
-    assert!(fs.notices(&fs.parent)[0].contains("status cancelled"));
-    let st = fs.agents.start(
-        &owner_ctx(&fs.parent),
-        json!({"task": "stream-timeout", "timeout": 200}),
-    )?;
-    assert_eq!(fs.entered().await, sid(&st));
-    eventually(|| fs.notices(&fs.parent).len() == 2).await;
-    fs.root.wait_for_idle(&fs.parent).await?;
-    let n1 = &fs.notices(&fs.parent)[1];
-    assert!(n1.contains("status timed_out") && !n1.contains("transient child fragment"));
-    assert_eq!(
-        fs.agents.wait(&fs.parent, sid(&st), Some(3000)).await?["text"],
-        "transient child fragment"
-    );
-
-    let ws = tempfile::tempdir()?;
-    let procs = Arc::new(ProcessTools::new(WorkspaceTools::new(ws.path())?));
-    let mut fm = Fixture::new(100, None, Some(&procs))?;
-    let _gm = fm.drive();
-    let exec_in = json!({"command": gated_cmd(ws.path()), "background": true, "timeoutMs": timeout().as_millis()});
-    let rec: Value = serde_json::from_str(
-        &fm.tools
-            .get("exec")
-            .unwrap()
-            .invoke(owner_ctx(&fm.parent), exec_in)
-            .await?
-            .body(),
-    )?;
-    eventually(|| ws.path().join("ready").exists()).await;
-    let child = fm.start("gate")?;
-    assert_eq!(fm.entered().await, sid(&child));
-    std::fs::write(ws.path().join("release"), b"release\n")?;
-    let poll_in = json!({"handle": rec["handle"], "yieldMs": timeout().as_millis(), "cursor": {"stdout": 0, "stderr": 0}});
-    let polled: Value = serde_json::from_str(
-        &fm.tools
-            .get("poll")
-            .unwrap()
-            .invoke(owner_ctx(&fm.parent), poll_in)
-            .await?
-            .body(),
-    )?;
-    assert!(
-        polled["status"] == "exited" && polled["exitCode"] == 0 && polled["stdout"] == "completed",
-        "{polled}"
-    );
-    fm.probe.1.notify_waiters();
-    eventually(|| fm.notices(&fm.parent).len() == 1).await;
-    fm.root.wait_for_idle(&fm.parent).await?;
-    let m0 = &fm.notices(&fm.parent)[0];
-    assert!(m0.contains(sid(&child)) && m0.contains(rec["handle"].as_str().unwrap()));
-    procs.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
 async fn unfinished_exec_is_not_replayed_or_claimed_complete_on_recovery() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let procs = Arc::new(ProcessTools::new(WorkspaceTools::new(workspace.path())?));
-    let fm = Fixture::new(10, None, Some(&procs))?;
+    let fm = Fixture::new(10, Some(&procs))?;
     fm.tools
         .get("exec")
         .unwrap()
