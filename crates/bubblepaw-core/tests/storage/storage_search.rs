@@ -53,6 +53,13 @@ fn contentless_search_scopes_roots_and_reindexes_in_bounded_pages() -> Result<()
 
     store.delete_session(&other.id)?;
     assert_eq!(store.search_messages("cobalt", None, 100)?.len(), 2);
+    store.flush_serving()?;
+    let leftover: i64 = Connection::open(dir.path().join("serving.db"))?.query_row(
+        "SELECT COUNT(*) FROM search_rows WHERE session_id=?1",
+        [&other.id],
+        |r| r.get(0),
+    )?;
+    assert_eq!(leftover, 0, "delete leaves no search rows behind");
     Ok(())
 }
 
