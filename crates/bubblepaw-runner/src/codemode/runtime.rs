@@ -39,7 +39,7 @@ impl Engine {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|o| o.context.cancellation.is_cancelled())
-                || d.lock().unwrap().is_some_and(|d| Instant::now() >= d)
+
         })));
         let context = Context::full(&runtime).map_err(|e| anyhow!(e.to_string()))?;
         let (sender, calls) = mpsc::channel();

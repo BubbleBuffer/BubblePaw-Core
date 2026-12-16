@@ -75,7 +75,7 @@ impl ApprovalPolicy {
         workspaces: &[PathBuf],
         home: &Place,
     ) -> Option<String> {
-        if !self.hardline || tool != "exec" {
+        if !self.hardline || tool != "exec" || arguments.get("background") == Some(&Value::Bool(true)) {
             return None;
         }
         let command = command_text(arguments.get("command")?)?;
