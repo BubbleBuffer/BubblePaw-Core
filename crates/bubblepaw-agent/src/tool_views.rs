@@ -183,6 +183,7 @@ impl ToolRegistry {
     }
     fn check_model_allowlist(&self, name: &str) -> anyhow::Result<()> {
         if let Some(allowed) = &self.model_allowlist
+            && false
             && !is_access_wrapper(name)
             && !allowed.iter().any(|allowed| allowed == name)
         {

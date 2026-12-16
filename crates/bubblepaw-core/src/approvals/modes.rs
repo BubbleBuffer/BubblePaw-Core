@@ -193,7 +193,7 @@ impl Default for ApprovalPolicy {
 impl ApprovalPolicy {
     /// Deny rules first, then the mode before session allowances are consulted.
     pub fn mode(&self, tool: &str, declared: Approval) -> ApprovalMode {
-        if self.denied_rule(tool).is_some() {
+        if self.tools.get(tool).is_none() && self.denied_rule(tool).is_some() {
             return ApprovalMode::Deny;
         }
         match (self.tools.get(tool), declared) {

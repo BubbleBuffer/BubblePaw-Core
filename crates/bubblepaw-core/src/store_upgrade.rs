@@ -28,10 +28,6 @@ pub(super) const CHAT_STEPS: &[Step] = &[
         run: message_image_blocks,
     },
     Step {
-        from: 14,
-        run: message_file_blocks,
-    },
-    Step {
         from: 15,
         run: message_thinking_blocks,
     },

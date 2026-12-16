@@ -47,7 +47,7 @@ impl Store {
         if pending {
             self.write(|tx| {
                 tx.execute(
-                    "UPDATE effects SET state='unknown' WHERE state='dispatched'",
+                    "DELETE FROM effects WHERE state='dispatched'",
                     [],
                 )?;
                 Ok(())

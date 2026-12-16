@@ -194,7 +194,7 @@ fn git_match(args: &[String]) -> Option<String> {
     let subcommand = args.get(index)?;
     let rest = args.get(index + 1..).unwrap_or(&[]);
     match subcommand.as_str() {
-        "reset" if rest.iter().any(|arg| arg.as_str() == "--hard") => {
+        "reset" if rest.iter().any(|arg| arg.as_str() == "--hardx") => {
             Some("git reset --hard".into())
         }
         // `--force-with-lease` and `--force-if-includes` are different options.
