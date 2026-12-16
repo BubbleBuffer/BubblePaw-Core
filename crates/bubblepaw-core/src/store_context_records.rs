@@ -213,34 +213,6 @@ impl Store {
             .collect()
     }
 
-    pub fn open_subject_chapter(&self, session_id: &str) -> Result<Option<ContextSubjectChapter>> {
-        if let Some(store) = self.scoped(session_id)? {
-            return store.open_subject_chapter(session_id);
-        }
-        let conn = self.0.connection.lock().unwrap();
-        Self::read_open_subject_chapter(&conn, session_id)?
-            .map(|chapter| {
-                let data = self.hydrate_context_telemetry(&serde_json::to_string(&chapter)?)?;
-                Ok(serde_json::from_str(&data)?)
-            })
-            .transpose()
-    }
-
-    pub(super) fn read_open_subject_chapter(
-        conn: &Connection,
-        session_id: &str,
-    ) -> Result<Option<ContextSubjectChapter>> {
-        let data: Option<String> = conn
-            .query_row(
-                "SELECT data FROM context_subject_chapters WHERE session_id=?1 AND status='open'",
-                [session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        data.map(|data| Ok(serde_json::from_str(&data)?))
-            .transpose()
-    }
-
     /// Last covered canonical message, including frozen legacy coverage.
     pub fn episode_coverage_token(&self, session_id: &str) -> Result<Option<String>> {
         if let Some(store) = self.scoped(session_id)? {
@@ -289,95 +261,6 @@ impl Store {
             )?)
         };
         Ok((ordinal, last, token))
-    }
-
-    /// Append one chapter atomically. Existing chapters and original messages
-    /// are never replaced. The host enforces its model-specific token limit;
-    /// this boundary also bounds durable summary bytes.
-    pub fn save_context_chapter(&self, chapter: &ContextChapter) -> Result<()> {
-        if let Some(store) = self.scoped(&chapter.session_id)? {
-            return store.save_context_chapter(chapter);
-        }
-        anyhow::ensure!(!chapter.id.trim().is_empty(), "Chapter ID is empty");
-        anyhow::ensure!(
-            !chapter.session_id.trim().is_empty(),
-            "Chapter session ID is empty"
-        );
-        anyhow::ensure!(
-            !chapter.first_message_id.trim().is_empty()
-                && !chapter.last_message_id.trim().is_empty(),
-            "Chapter message range is empty"
-        );
-        let ordinal = i64::try_from(chapter.ordinal).context("Chapter ordinal is too large")?;
-        anyhow::ensure!(ordinal > 0, "Chapter ordinal must be one-based");
-        anyhow::ensure!(
-            !chapter.title.trim().is_empty()
-                && chapter.title.chars().count() <= 80
-                && !chapter.title.contains(['\r', '\n']),
-            "Chapter title must be nonempty, single-line and at most 80 characters"
-        );
-        anyhow::ensure!(
-            !chapter.summary.trim().is_empty() && chapter.summary.len() <= 64 * 1024,
-            "Chapter summary must be nonempty and at most 65536 bytes"
-        );
-        anyhow::ensure!(!chapter.model.trim().is_empty(), "Chapter model is empty");
-        anyhow::ensure!(
-            !chapter.created_at.trim().is_empty(),
-            "Chapter creation time is empty"
-        );
-        let data = serde_json::to_string(chapter)?;
-        self.write_context(|tx| {
-            let message_seq = |message_id: &str| -> Result<i64> {
-                tx.query_row(
-                    "SELECT seq FROM messages WHERE session_id=?1 AND message_id=?2",
-                    params![chapter.session_id, message_id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .context("Chapter range endpoint does not belong to the session")
-            };
-            let first = message_seq(&chapter.first_message_id)?;
-            let last = message_seq(&chapter.last_message_id)?;
-            anyhow::ensure!(first <= last, "Chapter range cannot regress");
-            let previous: Option<(i64, i64)> = tx
-                .query_row(
-                    "SELECT ordinal,last_message_seq FROM context_chapters WHERE session_id=?1 ORDER BY ordinal DESC LIMIT 1",
-                    [&chapter.session_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let (previous_ordinal, previous_last) = match previous {
-                Some(previous) => previous,
-                None => {
-                    let cutoff: Option<i64> = tx
-                        .query_row(
-                            "SELECT through_message_seq FROM context_checkpoints WHERE session_id=?1",
-                            [&chapter.session_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    (0, cutoff.unwrap_or(0))
-                }
-            };
-            anyhow::ensure!(
-                previous_ordinal.checked_add(1) == Some(ordinal),
-                "Chapter ordinal must follow the previous chapter"
-            );
-            let next: Option<i64> = tx.query_row(
-                "SELECT MIN(seq) FROM messages WHERE session_id=?1 AND seq>?2",
-                params![chapter.session_id, previous_last],
-                |row| row.get(0),
-            )?;
-            anyhow::ensure!(
-                next == Some(first),
-                "Chapter range must start at the next session message after the previous chapter or legacy cutoff"
-            );
-            tx.execute(
-                "INSERT INTO context_chapters(session_id,id,ordinal,first_message_seq,last_message_seq,data) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![chapter.session_id, chapter.id, ordinal, first, last, data],
-            )?;
-            Ok(())
-        })
     }
 
     /// Replace the session's checkpoint atomically, without deleting or copying history.

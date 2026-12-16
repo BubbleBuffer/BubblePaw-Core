@@ -24,17 +24,21 @@ impl Provider for Projection {
 async fn bound_preparation_shares_pending_meter_calibration_and_token_cache() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("bound estimator")?.id;
-    let message = SummarizingContext::synthetic(&session, Role::User, "task".into());
+    let message = Message::new(&session, Role::User, "task".into());
     store.append_batch(std::slice::from_ref(&message))?;
-    let context = Arc::new(SummarizingContext::new(
+    let context = Arc::new(LcmContext::new(
         store.clone(),
         Arc::new(Projection(1)),
+        Arc::new(HttpEpisodeModels::from_registry(
+            EpisodeModelConfig::default(),
+            Arc::new(ProviderRegistry::new("mock", Arc::new(Projection(1)))),
+            None,
+        )?),
         SummaryConfig::default(),
         None,
     )?);
     let clone = context.as_ref().clone();
     let wrapper = crate::usage::UsageContext::new(store, context.clone());
-    assert!(context.shares_state_with(&clone));
     let (_, prepared) = prepare_main(
         &wrapper,
         Arc::new(Projection(4096)),

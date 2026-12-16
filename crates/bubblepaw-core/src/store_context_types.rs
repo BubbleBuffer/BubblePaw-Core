@@ -95,18 +95,40 @@ pub struct ContextDecision {
     pub created_at: String,
 }
 
-/// One episode and its chapter transition, committed together or not at all.
-#[derive(Debug, Clone)]
-pub struct EpisodeBatch {
-    pub episode: ContextEpisode,
-    pub decisions: Vec<ContextDecision>,
-    /// The open chapter membership after appending this episode, before any close.
-    pub open_chapter: ContextSubjectChapter,
-    /// The previous open chapter's final metadata, when starting a new chapter.
-    pub closed_chapter: Option<ContextSubjectChapter>,
-    /// Final metadata for closing this episode's chapter after inserting it.
-    /// Cannot be combined with `closed_chapter`.
-    pub close_after_episode: Option<ContextSubjectChapter>,
-    /// Last covered message ID observed by the caller; None means no coverage.
-    pub expected_previous_coverage: Option<String>,
+/// A named contiguous range of legacy chapter episode ordinals.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChapterSection {
+    pub name: String,
+    pub first_episode: usize,
+    pub last_episode: usize,
+}
+
+/// Legacy subject chapter metadata preserved for reading existing chats.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextSubjectChapter {
+    pub id: String,
+    pub session_id: String,
+    pub ordinal: usize,
+    pub first_episode_ordinal: usize,
+    pub last_episode_ordinal: usize,
+    pub status: SubjectChapterStatus,
+    pub description: Option<String>,
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Vec<ChapterSection>>,
+    pub related_ids: Vec<String>,
+    pub related_evidence: Vec<RelatedEvidence>,
+    pub model: Option<String>,
+    pub usage: Option<Usage>,
+    #[serde(default)]
+    pub reasoning: Option<String>,
+}
+
+impl ContextSubjectChapter {
+    /// Stable within a session because chapter ordinals never change.
+    pub fn short_id(&self) -> String {
+        format!("ch-{}", self.ordinal)
+    }
 }

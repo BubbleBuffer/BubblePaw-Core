@@ -7,18 +7,18 @@ use rusqlite::Connection;
 #[path = "notifications.rs"]
 mod notifications;
 
-fn event(batch: &EpisodeBatch, id: &str, kind: ContextEventKind) -> ContextEvent {
+fn event(episode: &ContextEpisode, id: &str, kind: ContextEventKind) -> ContextEvent {
     ContextEvent {
         id: id.into(),
-        session_id: batch.episode.session_id.clone(),
+        session_id: episode.session_id.clone(),
         kind,
         created_at: "2026-10-27T00:00:00Z".into(),
         trigger: ContextTrigger::SourceSize,
         trigger_text: "Source target reached".into(),
-        first_message_id: batch.episode.first_message_id.clone(),
-        last_message_id: batch.episode.last_message_id.clone(),
-        episode_ids: vec![batch.episode.id.clone()],
-        summary_id: Some(batch.episode.id.clone()),
+        first_message_id: episode.first_message_id.clone(),
+        last_message_id: episode.last_message_id.clone(),
+        episode_ids: vec![episode.id.clone()],
+        summary_id: Some(episode.id.clone()),
         tokens_before: Some(32_000),
         tokens_after: 2_000,
         input_before: None,
@@ -33,7 +33,7 @@ async fn gather_facts_are_atomic_ordered_and_keep_one_canonical_commit() -> Resu
     let store = Store::open_data_dir(dir.path())?;
     let session = store.create_session("gather facts")?;
     let history = canonical_history(&store, &session.id, 2).await?;
-    let first = batch(&session.id, 1, &history[..2], 1, 1, None);
+    let first = episode(&session.id, 1, &history[..2]);
     let written = event(&first, "z-first", ContextEventKind::EpisodeWritten);
     let mut bad = written.clone();
     bad.id = "bad".into();
@@ -41,30 +41,29 @@ async fn gather_facts_are_atomic_ordered_and_keep_one_canonical_commit() -> Resu
     let before = store.storage_stats()?.chat_transaction_count;
     assert!(
         store
-            .save_episode_batch_with_events(&first, &[written.clone(), bad])
+            .save_episode_with_events(&first, None, &[written.clone(), bad])
             .is_err()
     );
     assert!(store.context_events(&session.id)?.is_empty());
     assert!(store.context_episodes(&session.id)?.is_empty());
     assert!(store.context_subject_chapters(&session.id)?.is_empty());
     assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-    store.save_episode_batch_with_events(&first, std::slice::from_ref(&written))?;
+    store.save_episode_with_events(&first, None, std::slice::from_ref(&written))?;
     assert_eq!(store.storage_stats()?.chat_transaction_count - before, 1);
 
-    let mut next = batch(&session.id, 2, &history[2..], 1, 1, Some(&history[1].id));
-    next.close_after_episode = Some(close(next.open_chapter.clone()));
+    let next = episode(&session.id, 2, &history[2..]);
     let mut next_written = event(&next, "b-second", ContextEventKind::EpisodeWritten);
     // Clock/ID sorting would reverse this event; insertion order is authoritative.
     next_written.created_at = "2026-10-26T00:00:00Z".into();
-    let mut closed = event(&next, "a-third", ContextEventKind::ChapterClosed);
-    closed.first_message_id = history[0].id.clone();
-    closed.episode_ids.insert(0, first.episode.id.clone());
-    closed.summary_id = Some(next.open_chapter.id.clone());
-    store.save_episode_batch_with_events(&next, &[next_written.clone(), closed.clone()])?;
+    store.save_episode_with_events(
+        &next,
+        Some(&history[1].id),
+        std::slice::from_ref(&next_written),
+    )?;
     assert_eq!(store.storage_stats()?.chat_transaction_count - before, 2);
     assert_eq!(
         store.context_events(&session.id)?,
-        vec![written, next_written, closed]
+        vec![written, next_written]
     );
     let fork = store.fork(&session.id, "fork")?;
     assert!(store.context_events(&fork.id)?.is_empty());
@@ -75,9 +74,9 @@ async fn gather_facts_are_atomic_ordered_and_keep_one_canonical_commit() -> Resu
         message.session_id = child.id.clone();
     }
     store.append_batch(&child_history)?;
-    let child_batch = batch(&child.id, 1, &child_history, 1, 1, None);
-    let child_event = event(&child_batch, "child-fact", ContextEventKind::EpisodeWritten);
-    store.save_episode_batch_with_events(&child_batch, &[child_event])?;
+    let child_ep = episode(&child.id, 1, &child_history);
+    let child_event = event(&child_ep, "child-fact", ContextEventKind::EpisodeWritten);
+    store.save_episode_with_events(&child_ep, None, &[child_event])?;
     store.delete_session(&child.id)?;
     let conn = Connection::open(store.chat_path(&session.id)?.unwrap())?;
     assert_eq!(
@@ -97,8 +96,8 @@ async fn apply_fact_uses_validation_transaction_and_survives_serving_wipe() -> R
     let store = Store::open_data_dir(dir.path())?;
     let session = store.create_session("apply facts")?;
     let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
-    store.save_episode_batch(&first)?;
+    let first = episode(&session.id, 1, &history);
+    store.save_episode(&first, None)?;
     let mut saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),
@@ -164,7 +163,7 @@ async fn context_event_references_and_legacy_view_defaults_are_checked() -> Resu
     let store = Store::open_data_dir(dir.path())?;
     let session = store.create_session("references")?;
     let history = canonical_history(&store, &session.id, 1).await?;
-    let first = batch(&session.id, 1, &history, 1, 1, None);
+    let first = episode(&session.id, 1, &history);
     let valid = event(&first, "fact", ContextEventKind::EpisodeWritten);
     let mut variants = vec![valid.clone(); 7];
     variants[0].id.clear();
@@ -178,7 +177,7 @@ async fn context_event_references_and_legacy_view_defaults_are_checked() -> Resu
     for bad in variants {
         assert!(
             store
-                .save_episode_batch_with_events(&first, &[bad])
+                .save_episode_with_events(&first, None, &[bad])
                 .is_err()
         );
         assert!(store.context_events(&session.id)?.is_empty());

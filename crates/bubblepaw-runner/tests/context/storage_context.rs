@@ -1,5 +1,6 @@
 //! Synthetic local transport proof; private transcripts never enter a provider.
 use anyhow::Result;
+use async_trait::async_trait;
 use axum::{Json, Router, body::Bytes, extract::State, routing::post};
 use bubblepaw_core::{
     CacheTiers, CancellationToken, ContextCheckpoint, ContextStrategy, ContextView, Harness,
@@ -7,8 +8,10 @@ use bubblepaw_core::{
     ToolRegistry,
 };
 use bubblepaw_runner::{
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
+    lcm::SummaryConfig,
+    lcm_context::LcmContext,
     provider::MessagesProvider,
-    summarization::{SummarizingContext, SummaryConfig},
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -16,6 +19,14 @@ use std::sync::{Arc, Mutex};
 #[allow(unused_imports)]
 use crate::hook;
 use hook::prepare_fresh;
+
+struct NoSummary;
+#[async_trait]
+impl EpisodeModels for NoSummary {
+    async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
+        panic!("this test never compacts")
+    }
+}
 
 type Captured = Arc<Mutex<Vec<Vec<u8>>>>;
 async fn server() -> Result<(MessagesProvider, Captured, tokio::task::JoinHandle<()>)> {
@@ -145,9 +156,10 @@ async fn frozen_runtime_request_skips_unreadable_cold_rows_and_keeps_exact_wire_
     store.save_context_view(&view)?;
     let (provider, captured, server) = server().await?;
     let provider = Arc::new(provider);
-    let context = Arc::new(SummarizingContext::new(
+    let context = Arc::new(LcmContext::new(
         store.clone(),
         provider.clone(),
+        Arc::new(NoSummary),
         SummaryConfig::default(),
         None,
     )?);

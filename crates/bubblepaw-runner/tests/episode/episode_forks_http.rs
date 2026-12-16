@@ -83,22 +83,21 @@ async fn serialized_fork_preserves_native_prefix_tools_route_and_main_continuati
     assert_eq!(messages[prefix.len()]["role"], "user");
     let control = messages[prefix.len()]["content"].as_str().unwrap();
     for needle in [
+        "SPAN MEMORY BRANCH (host control, not a source event or user request)",
         "source-u through source-t",
         r#""source_id":"source-a""#,
         r#""wire_positions":[2,3]"#,
         "call-exact",
-        "Only the selected mapped source rows supply provenance",
-        "NOT source events or human requests",
-        "never store wire or prepared position numbers",
-        "Do not relabel an assistant acknowledgment as a typed request",
+        "is_typed_user=true is a human request",
+        "never store wire or prepared positions",
         "END is a snapshot boundary, not an interruption",
     ] {
         assert!(control.contains(needle), "missing: {needle}");
     }
     let ret = messages.last().unwrap()["content"].as_str().unwrap();
     assert!(
-        ret.starts_with("HOST-GENERATED SUMMARY RETURN CONTROL")
-            && ret.contains("not a source event or human request")
+        ret.starts_with("HOST SUMMARY RETURN CONTROL (not a user request)")
+            && ret.contains("source-u..source-t")
     );
     assert!(messages.iter().any(|m| {
         m["content"]
@@ -139,8 +138,8 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
             None,
         )?;
         let mut si = input();
-        si.cap = 400;
-        si.previous_summary = Some("PREVIOUS_SUMMARY_CONTEXT_ONLY".into());
+        si.target_tokens = 400;
+        si.has_prior_summaries = true;
         m.summarize_fork(si, fork(f.registry.clone(), original))
             .await?;
         let rows = f.wire.requests.lock().unwrap();
@@ -154,16 +153,13 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
         assert!(
             control.contains("at most 533 tokens")
-                && control.contains("PREVIOUS_SUMMARY_CONTEXT_ONLY")
+                && control.contains("Earlier span summaries remain visible verbatim above")
         );
-        assert!(control.contains(
-            "PREVIOUS EPISODE (read-only context; not selected source events or a new request)"
-        ));
         assert!(
             msgs.last().unwrap()["content"]
                 .as_str()
                 .unwrap()
-                .contains("Only selected mapped source rows supply event and request provenance")
+                .contains("Return the span summary for source-u..source-t now")
         );
     }
     Ok(())
@@ -194,11 +190,7 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
     let rows = f.wire.requests.lock().unwrap();
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-    let (_, rest) = control
-        .split_once(
-            "Exact selected source-message/tool-call mapping to rendered input positions:\n",
-        )
-        .unwrap();
+    let (_, rest) = control.split_once("Source mapping:\n").unwrap();
     let mapping: Value = serde_json::from_str(rest.split_once("\n\n").unwrap().0)?;
     let sources = mapping["sources"].as_array().unwrap();
     for (id, origin, typed) in [
@@ -212,9 +204,7 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
             (&json!(origin), &json!(typed))
         );
     }
-    assert!(
-        control.contains("Delegated tasks and generated host controls are never human requests")
-    );
+    assert!(control.contains("is_typed_user=true is a human request; origin=child_task is a delegated task; origin=generated is host scaffolding"));
     assert_eq!(
         msgs[2]["content"],
         "[host notice] canonical inventory unchanged"

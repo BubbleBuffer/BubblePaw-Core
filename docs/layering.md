@@ -8,7 +8,7 @@ continues.
 - `bubblepaw-ai` talks to models and knows no sessions or stores.
 - `bubblepaw-agent` runs one run in memory and knows no database, HTTP or feature. Its API is unstable.
 - `bubblepaw-core` makes runs durable and knows no model API, tool or feature word.
-- `bubblepaw-context` owns LCM compaction, episode gathering, background listeners, and history snapshots. It depends only on `bubblepaw-ai` and `bubblepaw-core`.
+- `bubblepaw-context` owns single-stage LCM compaction, span summary assembly, and history snapshots. It depends only on `bubblepaw-ai` and `bubblepaw-core`.
 - `bubblepaw-net` owns read-only web search/fetch backends, SSRF guards, passages/BM25, and the disposable SQLite web cache. It depends only on `bubblepaw-ai` and `bubblepaw-core`, behind runner's optional `net` feature.
 - `bubblepaw-delegate` owns `bubblepaw delegate` assignment parsing, route selection, git diff/check gates, metrics collection, and `delegations.db`. It depends only on `bubblepaw-ai`, `bubblepaw-core`, and `bubblepaw-process`, behind runner's optional `delegate` feature.
 

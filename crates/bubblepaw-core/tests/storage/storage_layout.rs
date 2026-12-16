@@ -4,10 +4,9 @@ use crate::support;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    Approval, CancellationToken, ContextCheckpoint, ContextEpisode, ContextStrategy,
-    ContextSubjectChapter, ContextView, EpisodeBatch, Harness, HarnessConfig, InputKind,
-    ModelRequest, ModelResponse, Provider, Role, RunOptions, Store, StreamCallback,
-    SubjectChapterStatus, Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
+    Approval, CancellationToken, ContextCheckpoint, ContextEpisode, ContextStrategy, ContextView,
+    Harness, HarnessConfig, InputKind, ModelRequest, ModelResponse, Provider, Role, RunOptions,
+    Store, StreamCallback, Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -196,7 +195,7 @@ fn parent_child_grandchild_share_chat_and_delete_reclaims_unique_blobs() -> Resu
 #[test]
 fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let (classical, lcm, original_classical, original_lcm, checkpoint, episode, chapter) = {
+    let (classical, lcm, original_classical, original_lcm, checkpoint, episode) = {
         let store = Store::open_data_dir(directory.path())?;
         let classical =
             store.create_session_with_strategy("classical", ContextStrategy::Classical)?;
@@ -226,24 +225,7 @@ fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history
             usage: None,
         };
         store.save_context_checkpoint(&checkpoint)?;
-        let chapter = ContextSubjectChapter {
-            id: "lcm-chapter".into(),
-            session_id: lcm.id.clone(),
-            ordinal: 1,
-            first_episode_ordinal: 1,
-            last_episode_ordinal: 1,
-            status: SubjectChapterStatus::Open,
-            description: None,
-            summary: None,
-            related_ids: vec![],
-            related_evidence: vec![],
-            decisions: None,
-            sections: None,
-            model: None,
-            usage: None,
-            reasoning: None,
-        };
-        let episode = ContextEpisode {
+        let mut episode = ContextEpisode {
             id: "lcm-episode".into(),
             session_id: lcm.id.clone(),
             ordinal: 1,
@@ -258,16 +240,10 @@ fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history
             usage: None,
             reasoning: Some("saved decision reasoning".into()),
             created_at: DATE.into(),
-            chapter_id: chapter.id.clone(),
+            chapter_id: String::new(),
         };
-        store.save_episode_batch(&EpisodeBatch {
-            episode: episode.clone(),
-            decisions: vec![],
-            open_chapter: chapter.clone(),
-            closed_chapter: None,
-            close_after_episode: None,
-            expected_previous_coverage: None,
-        })?;
+        store.save_episode(&episode, None)?;
+        episode.chapter_id = store.context_episodes(&lcm.id)?[0].chapter_id.clone();
         for (session, summary) in [
             (&classical, checkpoint.summary.as_str()),
             (&lcm, episode.summary.as_str()),
@@ -308,7 +284,6 @@ fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history
             original_lcm,
             checkpoint,
             episode,
-            chapter,
         )
     };
     std::fs::remove_file(directory.path().join("serving.db"))?;
@@ -327,10 +302,6 @@ fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history
     assert_eq!(
         serde_json::to_vec(&store.context_episodes(&lcm.id)?)?,
         serde_json::to_vec(&vec![durable_episode])?
-    );
-    assert_eq!(
-        serde_json::to_vec(&store.context_subject_chapters(&lcm.id)?)?,
-        serde_json::to_vec(&vec![chapter])?
     );
     // Hosts rebuild serving views from the preserved strategy records. The core
     // does not resurrect arbitrary disposable view settings.

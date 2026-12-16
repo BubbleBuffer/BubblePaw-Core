@@ -126,9 +126,9 @@ async fn fork_reads_the_cache(
     report("main call 2", model, second.usage.as_ref());
     let cut = main.messages.len();
     let mut fork = main;
-    let mut control = message("", Role::System, "EPISODE MEMORY BRANCH (host-generated).");
+    let mut control = message("", Role::System, "SPAN MEMORY BRANCH (host control).");
     control.origin = None;
-    let mut ret = message("", Role::User, "HOST-GENERATED SUMMARY RETURN CONTROL.");
+    let mut ret = message("", Role::User, "HOST SUMMARY RETURN CONTROL.");
     ret.origin = Some(MessageOrigin::Generated);
     fork.messages.extend([control, ret]);
     fork.session_id.clear();

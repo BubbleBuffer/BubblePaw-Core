@@ -199,10 +199,9 @@ fn summary(session: &str) -> SummaryInput {
     SummaryInput {
         session_id: session.into(),
         focus: None,
-        previous_summary: None,
-        turn_request: None,
-        episode_text: "Canonical evidence".into(),
-        cap: 2000,
+        span_text: "Canonical evidence".into(),
+        target_tokens: 2000,
+        has_prior_summaries: false,
     }
 }
 fn prefix(request: &ModelRequest, len: usize) -> Result<Vec<u8>> {

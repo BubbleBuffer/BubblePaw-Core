@@ -11,10 +11,29 @@ async fn provider_overflow_compacts_once_and_retries_the_request() -> Result<()>
     assert_eq!(run.status, "completed", "{:?}", run.error);
     let requests = fixture.provider.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 3, "rejected, retried, then the final round");
+    let (rejected, retried) = (
+        fixture.policy.estimated_tokens(&requests[0]),
+        fixture.policy.estimated_tokens(&requests[1]),
+    );
+    let shape = |request: &ModelRequest| {
+        request
+            .messages
+            .iter()
+            .map(|m| format!("{:?}:{}", m.role, m.text().len()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let events: Vec<_> = fixture
+        .store
+        .context_events(&fixture.session)?
+        .iter()
+        .map(|e| format!("{:?} {}", e.kind, e.trigger_text))
+        .collect();
     assert!(
-        fixture.policy.estimated_tokens(&requests[1])
-            < fixture.policy.estimated_tokens(&requests[0]),
-        "the retry carries a smaller context"
+        retried < rejected,
+        "the retry carries a smaller context ({retried} vs {rejected} tokens)\nrejected: {}\nretried: {}\nevents: {events:?}",
+        shape(&requests[0]),
+        shape(&requests[1]),
     );
     assert!(fixture.models.inputs.lock().unwrap().len() > gathers_before);
     let covered = fixture.overhead.history_frontier(&fixture.session)?;

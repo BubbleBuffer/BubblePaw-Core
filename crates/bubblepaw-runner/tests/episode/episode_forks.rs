@@ -9,8 +9,8 @@ use bubblepaw_core::{
 };
 use bubblepaw_runner::{
     episode_models::{EpisodeFork, EpisodeModels, SummaryInput, SummaryResult},
-    episode_worker::EpisodeWorker,
-    summarization::{SummarizingContext, SummaryConfig},
+    lcm::{EpisodeSummaryInput, LcmConfig, SummaryConfig},
+    lcm_context::LcmContext,
     usage::UsageContext,
 };
 use hook::prepare_fresh;
@@ -62,23 +62,29 @@ struct Fixture {
     store: Store,
     session: String,
     provider: Arc<Recorded>,
-    context: Arc<SummarizingContext>,
+    context: Arc<LcmContext>,
 }
 impl Fixture {
     fn new() -> Result<Self> {
+        let mut fixture = Self::with_config(
+            SummaryConfig::default(),
+            Arc::new(worker::ForkModels::default()),
+        )?;
+        fixture.context = Arc::new(fixture.context.as_ref().clone().with_auto_summarize(false));
+        Ok(fixture)
+    }
+    fn with_config(config: SummaryConfig, models: Arc<dyn EpisodeModels>) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path().join("fork.sqlite"))?;
         let session = store.create_session("fork")?.id;
         let provider = Arc::new(Recorded::default());
-        let context = Arc::new(
-            SummarizingContext::new(
-                store.clone(),
-                provider.clone(),
-                SummaryConfig::default(),
-                None,
-            )?
-            .with_auto_summarize(false),
-        );
+        let context = Arc::new(LcmContext::new(
+            store.clone(),
+            provider.clone(),
+            models,
+            config,
+            None,
+        )?);
         Ok(Self {
             _directory: dir,
             store,

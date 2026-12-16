@@ -464,8 +464,8 @@ coherent bounded snapshots, without depending on the serving schema or UI.
   including reads inside opt-in `js`; count and size caps apply. Automatic
   inclusion of presentation artifacts in model context remains deferred.
 - Readable summarization triggers on an estimated O200k token count, with a byte
-  guard. Context episodes replace chapters for new compactions; provider-native
-  opaque compaction is deferred.
+  guard. Single-stage append-only LCM spans replace chapters for new compactions;
+  provider-native opaque compaction is deferred.
 - Processes use pipes with closed stdin; no interactive PTY. Execution uses host
   permissions. Windows exec puts each command in a kill-on-close job object; Unix
   uses a process group.

@@ -19,7 +19,7 @@ impl ForkDelivery {
     pub fn instruction(self) -> String {
         if self.native {
             format!(
-                "No workspace tool execution is admitted in this branch. Return the complete memory text using only call_tool({{name:'{}',arguments:{{summary:'text'}}}}). This return envelope overrides prose-only delivery rules; the summary string carries the existing requested heading, prose and any final Related line. This synthetic return target exists only in this branch; do not discover it or call any other tool. The inherited submit_result tool belongs to the main task: never call it directly, through call_tool or through js, and do not shape memory as the main task's result.",
+                "No workspace tool execution is admitted in this branch. Return the complete memory text using only call_tool({{name:'{}',arguments:{{summary:'text'}}}}). This return envelope overrides prose-only delivery rules; the summary string carries the existing requested heading and prose. This synthetic return target exists only in this branch; do not discover it or call any other tool. The inherited submit_result tool belongs to the main task: never call it directly, through call_tool or through js, and do not shape memory as the main task's result.",
                 self.target
             )
         } else {

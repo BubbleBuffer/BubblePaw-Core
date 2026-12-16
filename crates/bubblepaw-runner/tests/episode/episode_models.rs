@@ -128,10 +128,9 @@ fn summary() -> SummaryInput {
     SummaryInput {
         focus: None,
         session_id: "session".into(),
-        previous_summary: Some("# Earlier\nPrior facts".into()),
-        turn_request: Some("do original task".into()),
-        episode_text: "agent work".into(),
-        cap: 2000,
+        span_text: "agent work".into(),
+        target_tokens: 2000,
+        has_prior_summaries: true,
     }
 }
 fn open_trace(dir: &Path) -> (std::path::PathBuf, JsonlTrace) {
@@ -155,9 +154,10 @@ async fn summary_sends_reasoning_context_and_record_trace() {
     let reqs = server.requests.lock().unwrap();
     assert!(reqs.iter().all(|r| r.tools.is_empty()));
     let user = reqs[0].messages[0].text();
-    assert!(user.contains("TASK ANCHOR (read-only, may be a child task):\ndo original task"));
-    assert!(user.contains("PREVIOUS EPISODE (read-only):\n# Earlier\nPrior facts"));
-    assert!(user.ends_with("CURRENT EPISODE:\nagent work\n\nEND OF CURRENT EPISODE. Summarize the episode above. Do not continue it and do not call tools."));
+    assert!(user.contains("SPAN TO SUMMARIZE:\nagent work"));
+    assert!(user.ends_with(
+        "END OF SPAN. Summarize the span above. Do not continue it and do not call tools."
+    ));
     assert!(
         reqs[0]
             .system_prompt
@@ -290,7 +290,7 @@ async fn role_retries_only_unpublished_provider_errors() {
 #[tokio::test]
 async fn length_is_guidance_without_a_size_backstop() {
     let mut input = summary();
-    input.cap = 1;
+    input.target_tokens = 1;
     let s1 = serve(vec![chat(&format!("# Long\n{}", "a".repeat(20000)))]);
     assert!(models(&s1).summarize(input).await.is_ok());
     let s2 = serve(vec![chat(&format!("# Too long\n{}", "a".repeat(65536)))]);
@@ -357,5 +357,3 @@ async fn summary_request_omits_history_lookup_promise_unless_enabled() -> Result
 mod manual_focus;
 #[path = "episode_models/validation.rs"]
 mod validation;
-#[path = "episode_models/worker_drain.rs"]
-mod worker_drain;

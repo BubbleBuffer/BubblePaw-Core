@@ -328,9 +328,7 @@ fn read_checks_do_not_bind_legacy_chats_restore_archives_or_commit_transactions(
 #[tokio::test]
 async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without_writes()
 -> Result<()> {
-    use bubblepaw_core::{
-        ContextEpisode, ContextSubjectChapter, EpisodeBatch, Message, Role, SubjectChapterStatus,
-    };
+    use bubblepaw_core::{ContextEpisode, Message, Role};
     let root = tempfile::tempdir()?;
     let store = Store::open_data_dir(root.path().join("data"))?;
     let own = store.create_session_with_workspace("own", root.path())?;
@@ -338,8 +336,8 @@ async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without
     let first = Message::new(&own.id, Role::User, "question".into());
     let last = Message::new(&own.id, Role::Assistant, "answer".into());
     store.append_batch(&[first.clone(), last.clone()])?;
-    store.save_episode_batch(&EpisodeBatch {
-        episode: ContextEpisode {
+    store.save_episode(
+        &ContextEpisode {
             id: "episode".into(),
             session_id: own.id.clone(),
             ordinal: 1,
@@ -354,30 +352,10 @@ async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without
             usage: None,
             reasoning: None,
             created_at: chrono::Utc::now().to_rfc3339(),
-            chapter_id: "chapter".into(),
+            chapter_id: String::new(),
         },
-        decisions: Vec::new(),
-        open_chapter: ContextSubjectChapter {
-            id: "chapter".into(),
-            session_id: own.id.clone(),
-            ordinal: 1,
-            first_episode_ordinal: 1,
-            last_episode_ordinal: 1,
-            status: SubjectChapterStatus::Open,
-            description: None,
-            summary: None,
-            related_ids: Vec::new(),
-            related_evidence: Vec::new(),
-            decisions: None,
-            sections: None,
-            model: None,
-            usage: None,
-            reasoning: None,
-        },
-        closed_chapter: None,
-        close_after_episode: None,
-        expected_previous_coverage: None,
-    })?;
+        None,
+    )?;
     let ctx = HostCtx::for_store(store.clone(), root.path());
     let summary = json!({"session_id":own.id,"kind":"episode","id":"episode"});
     assert_eq!(

@@ -104,10 +104,9 @@ async fn fork_keeps_reasoning_of_an_open_tool_loop_in_the_shared_prefix() -> Res
             SummaryInput {
                 focus: None,
                 session_id: "source-session".into(),
-                previous_summary: None,
-                turn_request: Some("Fix the recorded failure".into()),
-                episode_text: "unused".into(),
-                cap: 2000,
+                span_text: "unused".into(),
+                target_tokens: 2000,
+                has_prior_summaries: false,
             },
             EpisodeFork {
                 request,

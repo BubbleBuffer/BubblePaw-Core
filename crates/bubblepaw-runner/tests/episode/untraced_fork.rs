@@ -115,10 +115,9 @@ async fn untraced_summary_fork_appends_to_the_root_turn_in_the_serving_log() -> 
             SummaryInput {
                 session_id: session.clone(),
                 focus: None,
-                previous_summary: None,
-                turn_request: None,
-                episode_text: "Canonical evidence".into(),
-                cap: 2000,
+                span_text: "Canonical evidence".into(),
+                target_tokens: 2000,
+                has_prior_summaries: false,
             },
             fork,
         )

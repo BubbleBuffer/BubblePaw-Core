@@ -9,9 +9,12 @@ use bubblepaw_core::{
 use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
+    episode_models::{EpisodeModelConfig, HttpEpisodeModels},
+    lcm::SummaryConfig,
+    lcm_context::LcmContext,
+    model_roles::ModelRoles,
     provider::ProviderRegistry,
     runtime_note::RuntimeNotes,
-    summarization::{SummarizingContext, SummaryConfig},
     todo::{self, TodoItem},
     tools::register_history_tools,
 };
@@ -19,7 +22,7 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
 type Wrapper = Arc<dyn Fn(Arc<dyn Tool>) -> Arc<dyn Tool> + Send + Sync>;
-type ContextWrapper = Arc<dyn Fn(SummarizingContext) -> Arc<dyn ContextPreparation> + Send + Sync>;
+type ContextWrapper = Arc<dyn Fn(LcmContext) -> Arc<dyn ContextPreparation> + Send + Sync>;
 
 /// A built host: the harness plus the pieces an embedder keeps using.
 pub struct Host {
@@ -175,11 +178,11 @@ impl HostBuilder {
         self
     }
 
-    /// Wrap the summarizing context in the embedder's own preparation hook.
+    /// Wrap the LCM context in the embedder's own preparation hook.
     /// Needs [`HostBuilder::summarize`].
     pub fn context(
         mut self,
-        wrap: impl Fn(SummarizingContext) -> Arc<dyn ContextPreparation> + Send + Sync + 'static,
+        wrap: impl Fn(LcmContext) -> Arc<dyn ContextPreparation> + Send + Sync + 'static,
     ) -> Self {
         self.context_wrap = Some(Arc::new(wrap));
         self
@@ -287,12 +290,28 @@ impl HostBuilder {
                     Arc::new(RuntimeNotes::without_processes(repl))
                         as Arc<dyn bubblepaw_runner::RuntimeInventory>
                 });
-                let summary =
-                    SummarizingContext::new(store.clone(), provider.clone(), summary, notes)
-                        .context("cannot configure summarization")?;
+                let roles = if config.model.contains('/') {
+                    ModelRoles::for_models(config.model.clone())
+                } else {
+                    ModelRoles::default()
+                };
+                let models = Arc::new(
+                    HttpEpisodeModels::from_registry(
+                        EpisodeModelConfig {
+                            roles,
+                            ..Default::default()
+                        },
+                        providers.clone(),
+                        None,
+                    )
+                    .context("cannot configure summary models")?
+                    .with_history_tools(history_tools),
+                );
+                let lcm = LcmContext::new(store.clone(), provider.clone(), models, summary, notes)
+                    .context("cannot configure summarization")?;
                 config.context = match context_wrap {
-                    Some(wrap) => wrap(summary),
-                    None => Arc::new(summary),
+                    Some(wrap) => wrap(lcm),
+                    None => Arc::new(lcm),
                 };
             }
             None => ensure!(

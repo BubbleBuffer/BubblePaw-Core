@@ -50,13 +50,17 @@ pub mod delegate;
 #[cfg(feature = "host")]
 pub mod environments;
 #[cfg(feature = "host")]
-pub use bubblepaw_context::episode_background;
-#[cfg(feature = "host")]
 pub mod episode_models;
 #[cfg(feature = "host")]
-pub use bubblepaw_context::episode_worker;
+pub use bubblepaw_context::history_snapshot;
 #[cfg(feature = "host")]
-pub use bubblepaw_context::episodes;
+pub use bubblepaw_context::lcm;
+#[cfg(feature = "host")]
+pub use bubblepaw_context::lcm_context;
+#[cfg(feature = "host")]
+pub use bubblepaw_context::lcm_render;
+#[cfg(feature = "host")]
+pub use bubblepaw_context::lcm_tokens;
 #[cfg(feature = "host")]
 mod exec_feed;
 #[cfg(feature = "host")]
@@ -150,13 +154,10 @@ pub mod spill;
 #[cfg(feature = "host")]
 mod stdio_transport;
 #[cfg(feature = "host")]
-pub use bubblepaw_context::summarization;
-
-#[cfg(feature = "host")]
 pub fn with_live_config(
-    context: summarization::SummarizingContext,
+    context: lcm_context::LcmContext,
     live: std::sync::Arc<provider::LiveProviderConfig>,
-) -> summarization::SummarizingContext {
+) -> lcm_context::LcmContext {
     let rx = live.hub().context();
     context.with_live_context(
         rx,
@@ -165,8 +166,8 @@ pub fn with_live_config(
 }
 
 #[cfg(all(test, feature = "host"))]
-#[path = "summarization_runner_tests.rs"]
-mod summarization_runner_tests;
+#[path = "lcm_runner_tests.rs"]
+mod lcm_runner_tests;
 #[cfg(feature = "host")]
 pub mod todo;
 #[cfg(feature = "host")]

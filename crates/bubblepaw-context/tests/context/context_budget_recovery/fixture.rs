@@ -6,14 +6,17 @@ impl Fixture {
         let store = Store::open(root.path().join("archive.sqlite"))?;
         let session = store.create_session("budget recovery")?.id;
         let provider = Arc::new(Scripted::default());
+        let models = Arc::new(ScriptedModels::default());
         let policy = Arc::new(
-            SummarizingContext::new(
+            LcmContext::new(
                 store.clone(),
                 provider.clone(),
+                models.clone(),
                 SummaryConfig {
                     threshold_cap: PHYSICAL_CAP,
                     context_window: None,
                     lcm: LcmConfig {
+                        summary_input: EpisodeSummaryInput::Episode,
                         output_reserve_tokens: OUTPUT_RESERVE,
                         ..Default::default()
                     },
@@ -23,17 +26,6 @@ impl Fixture {
             )?
             .with_auto_summarize(true),
         );
-        let models = Arc::new(ScriptedModels::default());
-        let worker = EpisodeWorker::new_with_config(
-            store.clone(),
-            models.clone(),
-            policy.clone(),
-            EpisodeConfig {
-                summary_input: EpisodeSummaryInput::Episode,
-                ..Default::default()
-            },
-        )?;
-        policy.set_episode_worker(&worker);
 
         let overhead = Arc::new(Overhead {
             inner: policy.clone(),
@@ -44,7 +36,6 @@ impl Fixture {
             },
             prepared_tokens: AtomicUsize::new(0),
             rejections: AtomicUsize::new(0),
-            pressure: Notify::new(),
         });
         let bulky = Arc::new(Bulky {
             output: json!({
@@ -93,11 +84,8 @@ impl Fixture {
             .collect();
         store.append_batch(&rounds)?;
         harness.compact_session(&session, None).await?;
-        // Compaction left one permit on `entered`; consume it so the pending
-        // gather's entry signal below refers only to the paused catch-up.
-        timeout(TIMEOUT, models.entered.notified()).await?;
 
-        // Raw, uncovered tail: the complete round the pressure gather must summarize.
+        // Raw, uncovered tail that triggers pressure compaction after tool growth.
         let tail = vec![
             message(
                 &session,
@@ -114,7 +102,6 @@ impl Fixture {
         ];
         store.append_batch(&tail)?;
         let covered_before = overhead.history_frontier(&session)?;
-        let total = store.messages(&session)?.len();
         Ok(Self {
             _root: root,
             store,
@@ -122,12 +109,10 @@ impl Fixture {
             provider,
             policy,
             models,
-            worker,
             overhead,
             bulky,
             session,
             covered_before,
-            total,
         })
     }
 
@@ -140,13 +125,6 @@ impl Fixture {
         .await?
     }
 
-    pub(super) fn oversized_task(&self) -> String {
-        sized(&self.policy, INPUT_BUDGET + 5_000)
-    }
-
-    /// Invariants of a recovered run: the overhead is served on both builds, the
-    /// first build and the dispatched input fit, one tool execution, one
-    /// tool-call request and one final request, and the applied view extended.
     pub(super) fn assert_recovered(&self, run: &Run) -> Result<()> {
         assert_eq!(run.status, "completed", "{:?}", run.error);
         assert!(
@@ -165,7 +143,7 @@ impl Fixture {
         let covered_after = self.overhead.history_frontier(&self.session)?;
         assert!(
             covered_after.unwrap_or(0) > self.covered_before.unwrap_or(0),
-            "the pressure gather extended the applied view"
+            "pressure compaction extended the applied view"
         );
 
         let requests = self.provider.requests.lock().unwrap().clone();
@@ -187,33 +165,19 @@ impl Fixture {
                 "frozen tools"
             );
         }
-        assert!(
-            self.policy.estimated_tokens(first) <= INPUT_BUDGET,
-            "the first build fits with the overhead"
-        );
+        assert!(self.policy.estimated_tokens(first) <= INPUT_BUDGET);
         let last = &requests[1];
-        assert!(
-            self.policy.estimated_tokens(last) <= INPUT_BUDGET,
-            "the dispatched input fits the budget"
-        );
-        assert!(
-            serde_json::to_string(&last.messages)?.contains("recover-here"),
-            "the latest tool result stays raw in the dispatched input"
-        );
+        assert!(self.policy.estimated_tokens(last) <= INPUT_BUDGET);
+        assert!(serde_json::to_string(&last.messages)?.contains("recover-here"));
 
         let archive = self.store.messages(&self.session)?;
         let tools: Vec<_> = archive.iter().filter(|m| m.role == Role::Tool).collect();
-        assert_eq!(tools.len(), 1, "one canonical tool result");
-        assert_eq!(
-            tools[0].text(),
-            self.bulky.output,
-            "canonical evidence kept"
-        );
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].text(), self.bulky.output);
         assert!(
             archive
                 .iter()
-                .any(|m| m.tool_calls.iter().any(|call| call.name == "bulky")),
-            "canonical tool call kept"
+                .any(|m| m.tool_calls.iter().any(|call| call.name == "bulky"))
         );
         Ok(())
     }

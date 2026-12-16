@@ -6,7 +6,6 @@ use bubblepaw_core::{
     CancellationToken, ContextPreparation, ContextState, ContextWriter, Message, ModelRequest,
     PrepareCall, PrepareMode, PreparedContext, Provider,
 };
-use bubblepaw_runner::episode_background::EpisodeTemplate;
 use std::sync::Arc;
 
 /// One ordinary request preparation on a fresh writer; what the hook wrote is dropped.
@@ -50,12 +49,6 @@ pub async fn prepare_call(
             cancellation,
         })
         .await
-}
-
-/// The request the scripted tests prepare: fixed instructions over `messages`.
-/// A template that always returns the same request, as a host with a fixed prompt would.
-pub fn fixed_template(request: ModelRequest) -> EpisodeTemplate {
-    Arc::new(move |_: &str| -> anyhow::Result<ModelRequest> { Ok(request.clone()) })
 }
 
 pub fn scripted_request(messages: Vec<Message>) -> ModelRequest {

@@ -1,49 +1,39 @@
-//! Disposable, immutable main-input snapshots for branch-local episode memory.
-use super::SummarizingContext;
+//! Main-request prefix capture and fork construction for `LcmContext`.
+use super::*;
 use crate::{episode_models::EpisodeFork, history_snapshot::HistorySnapshot};
-use anyhow::Result;
-use bubblepaw_core::{Message, ModelRequest, ModelResponse, Provider};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CapturePhase {
+pub(crate) enum CapturePhase {
     Candidate,
     Pending,
     Completed,
 }
 
 #[derive(Clone)]
-pub(super) struct CapturedRequest {
-    request: ModelRequest,
-    cold_messages: Vec<Message>,
-    provider: Arc<dyn Provider>,
-    phase: CapturePhase,
-    frontier: Option<i64>,
-    /// While a main call is pending its fallback route is not yet confirmed.
-    /// Keep the last completed prefix usable until the new response promotes it.
-    previous: Option<Arc<CapturedRequest>>,
+pub(crate) struct CapturedRequest {
+    pub(super) request: ModelRequest,
+    pub(super) cold_messages: Vec<Message>,
+    pub(super) provider: Arc<dyn Provider>,
+    pub(super) phase: CapturePhase,
+    pub(super) frontier: Option<i64>,
+    pub(super) previous: Option<Arc<CapturedRequest>>,
 }
 
-impl SummarizingContext {
-    /// Confirmed main route only; an in-flight request cannot replace it with
-    /// an alias whose successful fallback route is not known yet.
-    pub fn episode_fork_route(&self, session: &str) -> Option<String> {
-        let captures = self.captures.lock().unwrap();
-        let saved = captures.get(session)?;
-        match saved.phase {
-            CapturePhase::Completed => Some(saved.request.model.clone()),
-            CapturePhase::Pending => saved
+impl CapturedRequest {
+    pub(super) fn confirmed_route(&self) -> Option<String> {
+        match self.phase {
+            CapturePhase::Completed => Some(self.request.model.clone()),
+            CapturePhase::Pending => self
                 .previous
                 .as_ref()
                 .map(|previous| previous.request.model.clone()),
             CapturePhase::Candidate => None,
         }
     }
+}
 
-    pub(super) fn capture_episode_request(
+impl LcmContext {
+    pub(super) fn capture_request(
         &self,
         session: &str,
         request: &ModelRequest,
@@ -57,7 +47,6 @@ impl SummarizingContext {
             .flatten()
             .and_then(|view| view.frontier);
         let mut captures = self.captures.lock().unwrap();
-        // A preparation candidate must never overwrite a naturally warmed input.
         if !dispatched
             && captures
                 .get(session)
@@ -96,12 +85,10 @@ impl SummarizingContext {
         );
     }
 
-    pub(super) fn observe_episode_route(&self, session: &str, response: &ModelResponse) {
+    pub(super) fn observe_capture_route(&self, session: &str, response: &ModelResponse) {
         let selected = response.selected_route();
         let mut captures = self.captures.lock().unwrap();
         if let Some(saved) = captures.get_mut(session) {
-            // Existing snapshots remain immutable. In the common case no reader
-            // owns this pending Arc, so promotion does not copy its prompt.
             let saved = Arc::make_mut(saved);
             if let Some(selected) = selected {
                 saved.request.model = selected.into();
@@ -113,51 +100,13 @@ impl SummarizingContext {
         }
     }
 
-    pub(crate) fn forget_episode_capture(&self, session: &str) {
-        self.captures.lock().unwrap().remove(session);
-        self.meters.lock().unwrap().remove(session);
-    }
-
-    pub(super) fn release_episode_capture(&self, session: &str) {
-        self.forget_episode_capture(session);
-    }
-
-    pub(crate) fn reconcile_episode_captures(&self, live: &[String]) {
-        self.captures
-            .lock()
-            .unwrap()
-            .retain(|id, _| live.contains(id));
-        self.meters
-            .lock()
-            .unwrap()
-            .retain(|id, _| live.contains(id));
-    }
-
-    pub(crate) fn clear_episode_captures(&self) {
-        self.captures.lock().unwrap().clear();
-        self.meters.lock().unwrap().clear();
-    }
-
-    /// Freeze an exact canonical source range over the latest main prefix.
-    /// None defers strict fork gathering: no snapshot, missing or projected raw
-    /// source, or a tool group crossing the requested frontier. It never selects
-    /// a different summary-input policy.
-    pub fn episode_fork(
+    pub(super) fn build_fork(
         &self,
         session: &str,
+        snapshot: &HistorySnapshot,
         first: &str,
         last: &str,
-    ) -> Result<Option<EpisodeFork>> {
-        Ok(self
-            .episode_fork_with_context(session, first, last)?
-            .map(|(fork, _)| fork))
-    }
-
-    pub(crate) fn episode_fork_with_context(
-        &self,
-        session: &str,
-        first: &str,
-        last: &str,
+        config: &SummaryConfig,
     ) -> Result<Option<(EpisodeFork, Vec<usize>)>> {
         let Some(saved) = self.captures.lock().unwrap().get(session).cloned() else {
             return Ok(None);
@@ -170,7 +119,6 @@ impl SummarizingContext {
         } else {
             saved
         };
-        let snapshot = HistorySnapshot::index(&self.store, session)?;
         let first_index = snapshot.position(first)?;
         let last_index = snapshot.position(last)?;
         if first_index > last_index
@@ -187,8 +135,6 @@ impl SummarizingContext {
             .map(|(index, message)| (message.id.as_str(), index))
             .collect();
         let mut request = saved.request.clone();
-        // Stop at the first future canonical message. In particular, task
-        // anchors brought forward by serving preparation cannot leak the future.
         let future = request
             .messages
             .iter()
@@ -203,8 +149,7 @@ impl SummarizingContext {
             .iter()
             .position(|message| message.id == last)
             .map_or(request.messages.len(), |index| index + 1);
-        let stop = future.min(end);
-        request.messages.truncate(stop);
+        request.messages.truncate(future.min(end));
         let Some(captured_end) = request
             .messages
             .iter()
@@ -213,7 +158,6 @@ impl SummarizingContext {
         else {
             return Ok(None);
         };
-        // A synthetic compacted prefix cannot substitute for missing source.
         let mut source = HashMap::new();
         let mut previous = None;
         for message in &request.messages {
@@ -241,8 +185,6 @@ impl SummarizingContext {
         if !exact {
             return Ok(None);
         }
-        // Append every completed canonical row after the observed prefix,
-        // including source preceding FIRST when the snapshot is older.
         snapshot.walk(captured_end + 1, last_index + 1, |_, message| {
             request.messages.push(message);
             Ok(())
@@ -250,7 +192,6 @@ impl SummarizingContext {
         if !complete_tool_groups(&request.messages) {
             return Ok(None);
         }
-        let config = self.config_for(session, &request.model);
         let cold = request
             .messages
             .iter()
@@ -287,7 +228,6 @@ fn complete_tool_groups(messages: &[Message]) -> bool {
                 return false;
             }
         }
-        // A new conversation turn while a prior group is unfinished is unsafe.
         if message.tool_call_id.is_none() && message.tool_calls.is_empty() && !pending.is_empty() {
             return false;
         }

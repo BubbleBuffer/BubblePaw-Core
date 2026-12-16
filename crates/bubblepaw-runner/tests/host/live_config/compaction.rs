@@ -3,12 +3,9 @@ use super::*;
 use bubblepaw_core::Usage;
 use bubblepaw_runner::{
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    episode_worker::EpisodeWorker,
-    summarization::{SummarizingContext, SummaryConfig},
+    lcm::SummaryConfig,
+    lcm_context::LcmContext,
 };
-
-#[allow(unused_imports)]
-use crate::episode_fixture;
 
 struct SummaryModels;
 #[async_trait]
@@ -24,11 +21,12 @@ impl EpisodeModels for SummaryModels {
     }
 }
 
-fn install_compaction(f: &mut Fixture) -> Arc<EpisodeWorker> {
+fn install_compaction(f: &mut Fixture) {
     let ctx = Arc::new(
-        SummarizingContext::new(
+        LcmContext::new(
             f.store.clone(),
             f.script.clone(),
+            Arc::new(SummaryModels),
             SummaryConfig::default(),
             None,
         )
@@ -36,9 +34,6 @@ fn install_compaction(f: &mut Fixture) -> Arc<EpisodeWorker> {
         .with_auto_summarize(false)
         .with_surface_refresh(f.live.surface_refresh()),
     );
-    let worker =
-        episode_fixture::new_episode_worker(f.store.clone(), Arc::new(SummaryModels), ctx.clone());
-    ctx.set_episode_worker(&worker);
     let (p, s) = (f.providers.clone(), f.script.clone());
     let mut hc = HarnessConfig {
         execution_mode: ExecutionMode::Js,
@@ -55,13 +50,12 @@ fn install_compaction(f: &mut Fixture) -> Arc<EpisodeWorker> {
         f.live.registry(),
         hc,
     ));
-    worker
 }
 
 #[tokio::test]
 async fn lcm_apply_rebinds_prefix_preserves_custom_base_and_reopen_snapshot() {
     let mut f = Fixture::new(&config("")).await;
-    let mut worker = install_compaction(&mut f);
+    install_compaction(&mut f);
     let (memory, sk) = (
         f._root.path().join("AGENTS.md"),
         f._root.path().join(".agents/skills/kept/SKILL.md"),
@@ -116,11 +110,10 @@ async fn lcm_apply_rebinds_prefix_preserves_custom_base_and_reopen_snapshot() {
             && !sp.contains("BODY-IS-NOT-PREFIX")
     );
 
-    drop(worker);
     f.shutdown().await;
     let Fixture { _root, session, .. } = f;
     f = Fixture::boot(_root, &config(""), Some(session), ExecutionMode::Js, None).await;
-    worker = install_compaction(&mut f);
+    install_compaction(&mut f);
     f.turn("reopened").await;
     assert_eq!(
         f.script
@@ -133,5 +126,4 @@ async fn lcm_apply_rebinds_prefix_preserves_custom_base_and_reopen_snapshot() {
         sp
     );
     f.shutdown().await;
-    drop(worker);
 }

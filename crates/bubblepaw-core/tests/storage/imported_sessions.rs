@@ -2,10 +2,7 @@
 //! the stored summary and its provenance are still read.
 use crate::support::stored_message;
 use anyhow::Result;
-use bubblepaw_core::{
-    ContextEpisode, ContextSubjectChapter, ContextView, EpisodeBatch, Role, Store,
-    SubjectChapterStatus,
-};
+use bubblepaw_core::{ContextEpisode, ContextView, Role, Store};
 use rusqlite::{Connection, params};
 use serde_json::json;
 
@@ -59,25 +56,8 @@ fn imported_session_serves_summary_plus_tail_exports_provenance_and_compacts() -
     assert_eq!(served[1].id, "m4");
 
     // A view embeds the summary by reference, and a native episode compacts the tail.
-    let chapter = ContextSubjectChapter {
-        id: "c1".into(),
-        session_id: session.id.clone(),
-        ordinal: 1,
-        first_episode_ordinal: 1,
-        last_episode_ordinal: 1,
-        status: SubjectChapterStatus::Open,
-        description: None,
-        summary: None,
-        related_ids: vec![],
-        related_evidence: vec![],
-        decisions: None,
-        sections: None,
-        model: None,
-        usage: None,
-        reasoning: None,
-    };
-    store.save_episode_batch(&EpisodeBatch {
-        episode: ContextEpisode {
+    store.save_episode(
+        &ContextEpisode {
             id: "e1".into(),
             session_id: session.id.clone(),
             ordinal: 1,
@@ -92,14 +72,10 @@ fn imported_session_serves_summary_plus_tail_exports_provenance_and_compacts() -
             usage: None,
             reasoning: None,
             created_at: DATE.into(),
-            chapter_id: chapter.id.clone(),
+            chapter_id: String::new(),
         },
-        decisions: vec![],
-        open_chapter: chapter,
-        closed_chapter: None,
-        close_after_episode: None,
-        expected_previous_coverage: store.episode_coverage_token(&session.id)?,
-    })?;
+        store.episode_coverage_token(&session.id)?.as_deref(),
+    )?;
     let captured = ContextView {
         session_id: session.id.clone(),
         frontier: Some(store.message_seq(&session.id, "m5")?),

@@ -1,5 +1,3 @@
-#[allow(unused_imports)]
-use crate::episode_fixture;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -10,10 +8,9 @@ use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    episode_worker::EpisodeWorker,
-    summarization::{SUMMARY_PROMPT, SummarizingContext, SummaryConfig},
+    lcm::{SUMMARY_PROMPT, SummaryConfig},
+    lcm_context::LcmContext,
 };
-use episode_fixture::new_episode_worker;
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
@@ -110,9 +107,8 @@ struct Fixture {
     store: Store,
     harness: Harness,
     provider: Arc<OfflineActions>,
-    policy: Arc<SummarizingContext>,
+    policy: Arc<LcmContext>,
     session: String,
-    _worker: Arc<EpisodeWorker>,
 }
 
 fn estimated_output_tokens(text: &str) -> Result<usize> {
@@ -160,12 +156,13 @@ impl Fixture {
         let mut tools = ToolRegistry::new();
         manager.register(&mut tools, &store)?;
         let provider = Arc::new(OfflineActions::default());
-        let policy = Arc::new(SummarizingContext::new(
+        let policy = Arc::new(LcmContext::new(
             store.clone(),
             provider.clone(),
+            Arc::new(FakeEpisodes),
             SummaryConfig {
                 threshold_cap: cap,
-                lcm: bubblepaw_runner::summarization::LcmConfig {
+                lcm: bubblepaw_runner::lcm::LcmConfig {
                     // This fixture's caps are synthetic input-only budgets.
                     output_reserve_tokens: 0,
                     ..Default::default()
@@ -175,8 +172,6 @@ impl Fixture {
             },
             None,
         )?);
-        let worker = new_episode_worker(store.clone(), Arc::new(FakeEpisodes), policy.clone());
-        policy.set_episode_worker(&worker);
         let harness = Harness::new(
             store.clone(),
             provider.clone(),
@@ -194,7 +189,6 @@ impl Fixture {
             provider,
             policy,
             session,
-            _worker: worker,
         })
     }
     async fn prompt(&self, input: &str) -> Result<bubblepaw_core::Run> {
@@ -304,14 +298,9 @@ impl Fixture {
         );
         let resumed = requests.last().unwrap();
         assert!(self.policy.estimated_tokens(resumed) < threshold);
-        let anchor = archive
-            .iter()
-            .find(|m| bubblepaw_core::is_typed_user(m) && m.text() == latest)
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(resumed.messages.iter().find(|m| m.id == anchor.id).unwrap())?,
-            serde_json::to_value(anchor)?,
-            "The actual latest typed instruction stays byte-exact"
+        assert!(
+            resumed.messages.iter().any(|m| m.text().contains(latest)),
+            "The latest typed instruction stays verbatim, raw or in the memory message"
         );
         let episodes = self.store.context_episodes(&self.session)?;
         assert!(
@@ -354,13 +343,13 @@ impl Fixture {
 async fn small_threshold_summarizes_ready_coverage_without_discarding_completed_effects()
 -> Result<()> {
     let f = Fixture::new(8000, Some(40000))?;
-    let original = f.seed("old evidence ".repeat(1700))?;
+    let original = f.seed("old evidence ".repeat(3400))?;
     f.provider
-        .schedule(&["text('growth-action-0'); return 'piece '.repeat(6000);"]);
+        .schedule(&["text('growth-action-0'); return 'piece '.repeat(4000);"]);
     let latest = "Inspect the large report, preserve my exact instruction, and continue.";
     let run = f.prompt(latest).await?;
     assert_eq!(run.status, "completed", "{:?}", run.error);
-    f.assert_summarized_continuation(&original, latest, &["piece ".repeat(6000)], 8000, false)?;
+    f.assert_summarized_continuation(&original, latest, &["piece ".repeat(4000)], 8000, false)?;
     Ok(())
 }
 #[tokio::test]
@@ -414,7 +403,7 @@ async fn default_272k_window_bounds_one_two_five_or_ten_large_results_then_summa
             resumed
                 .messages
                 .iter()
-                .any(|m| m.role == Role::User && m.text() == latest)
+                .any(|m| m.role == Role::User && m.text().contains(latest))
         );
         let after = f.policy.estimated_tokens(resumed);
         assert!(after < 256000);

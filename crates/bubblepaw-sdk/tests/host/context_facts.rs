@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bubblepaw_sdk::harness::{CancellationToken, Harness, HarnessConfig, RunOptions};
 use bubblepaw_sdk::providers::{ModelRequest, ModelResponse, Provider, StreamCallback, Usage};
 use bubblepaw_sdk::store::{
-    ContextBlock, ContextBlockKind, ContextChapter, ContextEpisode, ContextEvent, ContextEventKind,
+    ContextBlock, ContextBlockKind, ContextEpisode, ContextEvent, ContextEventKind,
     ContextSubjectChapter, ContextTrigger, ContextView, HistoryRange, MessageTokenSource,
     MessageTokens, Store, SummaryKind, context_events, context_structure, context_summary,
     context_view, history_range, message_tokens,
@@ -69,20 +69,28 @@ async fn context_view_and_token_reads_need_no_core_escape_hatch() -> Result<()> 
     );
     assert!(message_tokens(&store, &session.id, (frontier + 1)..=i64::MAX)?.is_empty());
 
-    // Seed an already-summarized range through the existing chapter API. The
-    // runner's scripted tests exercise automatic construction of these facts.
-    store.save_context_chapter(&ContextChapter {
-        id: "sdk-chapter".into(),
-        session_id: session.id.clone(),
-        ordinal: 1,
-        first_message_id: first.id.clone(),
-        last_message_id: last.id.clone(),
-        title: "Remembered answer".into(),
-        summary: "The answer was recorded.".into(),
-        model: "scripted".into(),
-        usage: None,
-        created_at: last.created_at.clone(),
-    })?;
+    // Seed an already-summarized range through the episode API. The runner's
+    // scripted tests exercise automatic construction of these facts.
+    store.save_episode(
+        &ContextEpisode {
+            id: "sdk-episode".into(),
+            session_id: session.id.clone(),
+            ordinal: 1,
+            first_message_id: first.id.clone(),
+            last_message_id: last.id.clone(),
+            source_tokens: 60,
+            cap: 20,
+            origin_request_id: None,
+            title: "Remembered answer".into(),
+            summary: "The answer was recorded.".into(),
+            model: "scripted".into(),
+            usage: None,
+            reasoning: None,
+            created_at: last.created_at.clone(),
+            chapter_id: String::new(),
+        },
+        None,
+    )?;
     let view = ContextView {
         session_id: session.id.clone(),
         frontier: Some(frontier),
@@ -112,8 +120,8 @@ async fn context_view_and_token_reads_need_no_core_escape_hatch() -> Result<()> 
         trigger_text: "user asked to compact".into(),
         first_message_id: first.id.clone(),
         last_message_id: last.id.clone(),
-        episode_ids: Vec::new(),
-        summary_id: Some("sdk-chapter".into()),
+        episode_ids: vec!["sdk-episode".into()],
+        summary_id: Some("sdk-episode".into()),
         tokens_before: Some(60),
         tokens_after: 6,
         input_before: Some(68),
@@ -131,18 +139,16 @@ async fn context_view_and_token_reads_need_no_core_escape_hatch() -> Result<()> 
     assert_eq!(current.blocks[0].tokens, 20);
     let episodes: Vec<ContextEpisode> = store.context_episodes(&session.id)?;
     let chapters: Vec<ContextSubjectChapter> = store.context_subject_chapters(&session.id)?;
-    assert!(episodes.is_empty());
-    assert!(chapters.is_empty());
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(chapters.len(), 1);
     let structure = context_structure(&store, &session.id)?;
-    assert!(structure.episodes.is_empty());
-    assert!(structure.chapters.is_empty());
+    assert_eq!(structure.episodes.len(), 1);
+    assert_eq!(structure.episodes[0].id, "sdk-episode");
+    assert_eq!(structure.episodes[0].source_tokens, 60);
+    assert!(structure.episodes[0].summary_tokens > 0);
     assert!(structure.summary_tokens_estimated);
-    assert_eq!(structure.legacy_chapters.len(), 1);
-    assert_eq!(structure.legacy_chapters[0].id, "sdk-chapter");
-    assert_eq!(structure.legacy_chapters[0].status, "closed");
-    assert_eq!(structure.legacy_chapters[0].source_tokens, None);
-    assert!(structure.legacy_chapters[0].summary_tokens > 0);
-    let summary = context_summary(&store, &session.id, SummaryKind::Chapter, "sdk-chapter")?;
+    assert!(structure.legacy_chapters.is_empty());
+    let summary = context_summary(&store, &session.id, SummaryKind::Episode, "sdk-episode")?;
     assert_eq!(summary.summary.as_deref(), Some("The answer was recorded."));
     let page = history_range(
         &store,

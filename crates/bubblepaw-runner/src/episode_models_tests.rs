@@ -34,64 +34,40 @@ fn summary_prompt_substitutes_targets_and_includes_standing_facts() {
     let input = SummaryInput {
         focus: None,
         session_id: "s".into(),
-        previous_summary: None,
-        turn_request: None,
-        episode_text: String::new(),
-        cap: 1234,
+        span_text: String::new(),
+        target_tokens: 1500,
+        has_prior_summaries: false,
     };
     let rendered = fork_requests::summary_instructions(&input, false);
-    let head = crate::episodes::SUMMARY_PROMPT
+    let head = crate::lcm::SUMMARY_PROMPT
         .replace("\r\n", "\n")
-        .split("{target}")
+        .split("{prior_note}")
         .next()
         .unwrap()
         .to_owned();
     assert!(rendered.replace("\r\n", "\n").starts_with(&head));
-    assert!(rendered.contains("Standing facts:"));
     assert!(
-        rendered.contains("about 1234 tokens")
-            && rendered.contains("at most 1645 tokens")
+        rendered.contains("about 1500 tokens")
+            && rendered.contains("at most 2000 tokens")
             && !rendered.contains("{limit}")
             && !rendered.contains("{retrieval}")
+            && !rendered.contains("{prior_note}")
     );
 }
 
 #[test]
-fn summary_prompt_preserves_standing_facts_without_contradicting_omit_rule() {
+fn summary_prompt_preserves_prior_summary_boundary_and_focus() {
     let input = SummaryInput {
-        focus: None,
+        focus: Some("preserve auth details".into()),
         session_id: "s".into(),
-        previous_summary: None,
-        turn_request: None,
-        episode_text: String::new(),
-        cap: 3000,
+        span_text: String::new(),
+        target_tokens: 3000,
+        has_prior_summaries: true,
     };
     let rendered = fork_requests::summary_instructions(&input, false);
-    assert!(rendered.contains("definitions, glossaries and alias or abbreviation tables"));
-    assert!(rendered.contains("Keep every standing fact until later evidence replaces"));
-    assert!(rendered.contains("exempt from the rule to omit unchanged items"));
-    assert!(
-        rendered.contains("Remove resolved work items and obsolete tasks (not standing facts).")
-    );
-    assert!(rendered.contains("standing facts remain an explicit exception"));
-    assert!(!rendered.contains("unchanged facts already covered"));
-}
-
-#[test]
-fn summary_prompt_preserves_mid_unit_unwritten_work() {
-    let input = SummaryInput {
-        focus: None,
-        session_id: "s".into(),
-        previous_summary: None,
-        turn_request: None,
-        episode_text: String::new(),
-        cap: 3000,
-    };
-    let rendered = fork_requests::summary_instructions(&input, false);
-    assert!(rendered.contains("If the episode ends mid-unit"));
-    assert!(rendered.contains("extracted-but-unwritten values or tallies"));
-    assert!(rendered.contains("exact position reached"));
-    assert!(rendered.contains("what is already saved on disk"));
+    assert!(rendered.contains("Earlier span summaries remain visible verbatim above"));
+    assert!(rendered.contains("do not re-copy unchanged standing facts"));
+    assert!(rendered.contains("preserve auth details"));
 }
 
 #[test]
@@ -99,24 +75,23 @@ fn summary_prompt_gates_history_lookup_promise_on_tool_presence() {
     let input = SummaryInput {
         focus: None,
         session_id: "s".into(),
-        previous_summary: None,
-        turn_request: None,
-        episode_text: String::new(),
-        cap: 3000,
+        span_text: String::new(),
+        target_tokens: 3000,
+        has_prior_summaries: false,
     };
     let with_tools = fork_requests::summary_instructions(&input, true);
-    assert!(with_tools.contains(crate::episodes::HISTORY_RETRIEVAL_WITH_TOOLS));
+    assert!(with_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITH_TOOLS));
     assert!(with_tools.contains("history_read and history_search are available"));
-    assert!(!with_tools.contains(crate::episodes::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
+    assert!(!with_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
 
     let without_tools = fork_requests::summary_instructions(&input, false);
     for rendered in [&with_tools, &without_tools] {
-        for placeholder in ["{retrieval}", "{target}", "{limit}"] {
+        for placeholder in ["{retrieval}", "{target}", "{limit}", "{prior_note}"] {
             assert!(!rendered.contains(placeholder), "left {placeholder}");
         }
     }
-    assert!(without_tools.contains(crate::episodes::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
+    assert!(without_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
     assert!(without_tools.contains("history retrieval tools are not available"));
     assert!(!without_tools.contains("can retrieve the originals"));
-    assert!(!without_tools.contains(crate::episodes::HISTORY_RETRIEVAL_WITH_TOOLS));
+    assert!(!without_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITH_TOOLS));
 }

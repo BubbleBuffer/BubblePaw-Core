@@ -39,7 +39,7 @@ pub(super) fn open_trace(
     trace.runtime_info(json!({
         "package_version":env!("CARGO_PKG_VERSION"),
         "source_fingerprint":crate::source_fingerprint::source_fingerprint(),
-        "source_fingerprint_scope":"main,source_fingerprint,root_prompt,host_attach,host_attach_io,host_lifetime,session_host,cli_output,session_scope,host_transport,config,codemode,input_files,agents,agent_handles,episodes,episode_models,episode_fork,history_snapshot,model_roles,registry,live_provider,images,retry,endpoints,decisions,chat,episode_worker,episode_background,summary_prompt_txt,summarization,summary_prompt,runtime_note,command_template,trace,todo,question,process,core_lib,runtime,dispatch,decision,approvals,observation,host_state",
+        "source_fingerprint_scope":"main,source_fingerprint,root_prompt,host_attach,host_attach_io,host_lifetime,session_host,cli_output,session_scope,host_transport,config,codemode,input_files,agents,agent_handles,lcm,lcm_context,lcm_context_compact,lcm_context_fork,lcm_context_meter,lcm_context_summarize,lcm_context_view,lcm_render,lcm_tokens,summary_prompt_txt,episode_models,episode_models_fork,history_snapshot,model_roles,registry,live_provider,images,retry,endpoints,decisions,chat,runtime_note,command_template,trace,todo,question,process,core_lib,runtime,dispatch,decision,approvals,observation,host_state",
         "model":settings.main_model,
         "provider":selected_main_provider(settings),
         "platform":std::env::consts::OS,
@@ -94,7 +94,7 @@ pub(super) fn build_auto_approval(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn init_episode_services(
+pub(super) fn init_lcm_context(
     store: &Store,
     model_provider: &Arc<LiveProviderConfig>,
     live_config: &Arc<LiveConfig>,
@@ -104,7 +104,7 @@ pub(super) fn init_episode_services(
     episode_config: EpisodeModelConfig,
     trace: Option<JsonlTrace>,
     output: &Output,
-) -> Result<(Arc<SummarizingContext>, Arc<EpisodeWorker>)> {
+) -> Result<Arc<dyn bubblepaw_core::ContextPreparation>> {
     let generation = model_provider.snapshot();
     let window = generation.context_window(&generation.settings.main_model);
     let summary_config = SummaryConfig {
@@ -114,6 +114,13 @@ pub(super) fn init_episode_services(
         lcm: settings.lcm.clone(),
         ..SummaryConfig::default()
     };
+    let history_tools_live = live_config.clone();
+    let models = Arc::new(
+        HttpEpisodeModels::from_live(episode_config, model_provider.clone(), trace)?
+            .with_history_tools_resolver(Arc::new(move |_| {
+                crate::toolsets::has_history_tools(&history_tools_live.main_registry())
+            })),
+    );
     output.stderr(format!(
         "Context compaction: automatic={}, threshold={} tokens, model window={}; estimates calibrated by per-request usage\n",
         settings.auto_summarize,
@@ -122,28 +129,14 @@ pub(super) fn init_episode_services(
             .map(|n| n.to_string())
             .unwrap_or_else(|| "unknown; set --context-window-tokens".into())
     ))?;
-    let summary = SummarizingContext::new(
+    let lcm = LcmContext::new(
         store.clone(),
         model_provider.clone(),
+        models,
         summary_config,
         Some(notes.clone() as _),
     )?;
-    let summary = crate::with_live_config(summary, model_provider.clone());
-    let summary = Arc::new(summary.with_surface_refresh(live_config.surface_refresh()));
-    let history_tools_live = live_config.clone();
-    let models = Arc::new(
-        HttpEpisodeModels::from_live(episode_config, model_provider.clone(), trace)?
-            .with_episode_config(settings.lcm.episodes.clone())?
-            .with_history_tools_resolver(Arc::new(move |_| {
-                crate::toolsets::has_history_tools(&history_tools_live.main_registry())
-            })),
-    );
-    let worker = EpisodeWorker::new_with_config(
-        store.clone(),
-        models,
-        summary.clone(),
-        settings.lcm.episodes.clone(),
-    )?;
-    summary.set_episode_worker(&worker);
-    Ok((summary, worker))
+    let lcm = crate::with_live_config(lcm, model_provider.clone())
+        .with_surface_refresh(live_config.surface_refresh());
+    Ok(Arc::new(lcm))
 }

@@ -124,10 +124,9 @@ pub(super) fn input() -> SummaryInput {
     SummaryInput {
         focus: None,
         session_id: "source-session".into(),
-        previous_summary: None,
-        turn_request: Some("Fix the recorded failure".into()),
-        episode_text: "BOUNDED_INPUT_SENTINEL".into(),
-        cap: 2000,
+        span_text: "BOUNDED_INPUT_SENTINEL".into(),
+        target_tokens: 2000,
+        has_prior_summaries: false,
     }
 }
 pub(super) fn fork(registry: Arc<ProviderRegistry>, request: ModelRequest) -> EpisodeFork {

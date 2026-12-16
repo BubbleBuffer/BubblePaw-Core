@@ -104,10 +104,9 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
             SummaryInput {
                 focus: None,
                 session_id: session,
-                previous_summary: None,
-                turn_request: None,
-                episode_text: "unused".into(),
-                cap: 2000,
+                span_text: "unused".into(),
+                target_tokens: 2000,
+                has_prior_summaries: false,
             },
             EpisodeFork {
                 request,
@@ -153,10 +152,8 @@ async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_fork
     let last = branch["messages"].as_array().unwrap().last().unwrap();
     let control = last["content"].as_str().unwrap();
     let (first, second) = (
-        control.find("EPISODE MEMORY BRANCH").unwrap(),
-        control
-            .find("HOST-GENERATED SUMMARY RETURN CONTROL")
-            .unwrap(),
+        control.find("SPAN MEMORY BRANCH").unwrap(),
+        control.find("HOST SUMMARY RETURN CONTROL").unwrap(),
     );
     assert!(
         last["role"] == "user"

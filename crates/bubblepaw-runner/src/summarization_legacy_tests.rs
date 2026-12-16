@@ -14,9 +14,18 @@ async fn legacy_view_serves_its_frozen_system_prompt_and_prefix_unchanged() -> R
         )?),
     )?);
     let notes = Arc::new(RuntimeNotes::without_processes(repl));
-    let context = SummarizingContext::new(
+    let models = Arc::new(HttpEpisodeModels::from_registry(
+        EpisodeModelConfig::default(),
+        Arc::new(ProviderRegistry::new(
+            "mock",
+            Arc::new(crate::provider::ScriptedProvider::new("unused")),
+        )),
+        None,
+    )?);
+    let context = LcmContext::new(
         store.clone(),
         Arc::new(crate::provider::ScriptedProvider::new("unused")),
+        models,
         SummaryConfig::default(),
         Some(notes as _),
     )?
@@ -30,32 +39,31 @@ async fn legacy_view_serves_its_frozen_system_prompt_and_prefix_unchanged() -> R
         )
         .await?,
     ));
-    let mut old = SummarizingContext::synthetic(
+    let mut old = Message::new(
         &session,
         Role::User,
         "[host notice]\nCurrent volatile runtime facts: stale heap".into(),
     );
     old.origin = Some(bubblepaw_core::MessageOrigin::Generated);
     old.created_at = "2099-01-01T00:00:00Z".into();
-    let mut assistant = SummarizingContext::synthetic(&session, Role::Assistant, String::new());
+    let mut assistant = Message::new(&session, Role::Assistant, String::new());
     assistant.tool_calls.push(ToolCall {
         id: "call".into(),
         name: "read".into(),
         arguments: json!({"path":"a"}),
     });
-    let mut result = SummarizingContext::synthetic(&session, Role::Tool, "complete result".into());
+    let mut result = Message::new(&session, Role::Tool, "complete result".into());
     result.tool_call_id = Some("call".into());
     let history = vec![old.clone(), assistant.clone(), result.clone()];
     store.append_batch(&history)?;
-    // A view saved before P4: frozen system prompt, inventory and lookup in its prefix.
-    let mut inventory = SummarizingContext::synthetic(
+    // A legacy view with frozen system prompt, inventory and lookup in its prefix.
+    let mut inventory = Message::new(
         &session,
         Role::User,
         "[host notice]\nCurrent volatile runtime facts: frozen".into(),
     );
     inventory.origin = Some(bubblepaw_core::MessageOrigin::Generated);
-    let lookup =
-        SummarizingContext::synthetic(&session, Role::System, HISTORY_RETRIEVAL_INSTRUCTION.into());
+    let lookup = Message::new(&session, Role::System, HISTORY_RETRIEVAL_INSTRUCTION.into());
     let view = ContextView {
         session_id: session.clone(),
         system_prompt: "stable system".into(),
@@ -79,25 +87,22 @@ async fn legacy_view_serves_its_frozen_system_prompt_and_prefix_unchanged() -> R
     );
     let mut extended = history.clone();
     extended.push(later.clone());
-    let prepared = context.render_saved(&session, &extended, &view)?;
     let mut expected = view.prefix.clone();
     expected.extend([old, assistant, result, later]);
-    assert_eq!(prepared, expected);
     let request = ModelRequest {
         system_prompt: "current system".into(),
-        messages: history.clone(),
+        messages: extended,
         ..Default::default()
     };
-    let frozen = context.frozen_request(&session, request)?;
-    assert_eq!(frozen.system_prompt, "stable system");
-    assert_eq!(frozen.messages, prepared[..5]);
-    assert_eq!(context.render_saved(&session, &extended, &view)?, prepared);
-    let mut snapshot = HistorySnapshot::index(&store, &session)?;
-    snapshot.scan(0, &context)?;
-    assert_eq!(
-        context.render_cold_saved(&session, &snapshot, &view)?,
-        prepared[..5]
-    );
+    let (_, frozen) = prepare_main(
+        &context,
+        Arc::new(crate::provider::ScriptedProvider::new("unused")),
+        &session,
+        request,
+    )
+    .await?;
+    assert_eq!(frozen.request.system_prompt, "stable system");
+    assert_eq!(frozen.request.messages, expected);
     assert_eq!(
         store.messages(&session)?,
         history,

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "LCM context compaction, episode worker, background gather, and history snapshot for BubblePaw"
+description = "Single-stage LCM context compaction and history snapshot for BubblePaw"
 repository.workspace = true
 publish.workspace = true
 

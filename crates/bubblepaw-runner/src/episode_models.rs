@@ -45,7 +45,6 @@ type HistoryToolsResolver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct HttpEpisodeModels {
     config: EpisodeModelConfig,
-    episode_config: crate::episodes::EpisodeConfig,
     registry: Arc<ProviderRegistry>,
     roles: ModelRoles,
     live: Option<Arc<LiveProviderConfig>>,
@@ -82,7 +81,6 @@ impl HttpEpisodeModels {
         let context_route = registry.context_route();
         Ok(Self {
             config,
-            episode_config: crate::episodes::EpisodeConfig::default(),
             registry,
             roles,
             live: None,
@@ -102,11 +100,6 @@ impl HttpEpisodeModels {
         let mut models = Self::from_registry(config, snapshot.registry.clone(), trace)?;
         models.live = Some(live);
         Ok(models)
-    }
-    pub fn with_episode_config(mut self, config: crate::episodes::EpisodeConfig) -> Result<Self> {
-        config.validate()?;
-        self.episode_config = config;
-        Ok(self)
     }
     pub fn with_history_tools(mut self, enabled: bool) -> Self {
         self.history_tools = enabled;
@@ -160,6 +153,70 @@ impl HttpEpisodeModels {
         );
         source.fork_impossible = matches!(reason, "request_byte_limit" | "context_window_limit");
         anyhow!(message).context(source)
+    }
+    async fn run_fork_routes(
+        &self,
+        session_id: &str,
+        prompt: &SummaryInput,
+        fork: EpisodeFork,
+    ) -> Result<SummaryResult> {
+        let roles = self.current_models().0;
+        let mut total = Usage::default();
+        let mut last_error = None;
+        let mut attempt = 0;
+        let routes = fork.provider.branch(&fork.request.model).map_or_else(
+            || vec![fork.request.model.clone()],
+            |branch| branch.routes(&fork.request.model),
+        );
+        for (route_index, route) in routes.iter().enumerate() {
+            let mut output_attempt = 1;
+            loop {
+                attempt += 1;
+                match summarize_fork_attempt(self, prompt, &fork, route, attempt).await {
+                    Ok(mut result) => {
+                        total.add(&result.usage);
+                        result.usage = total;
+                        return Ok(result);
+                    }
+                    Err(error) => {
+                        if let Some(usage) = bubblepaw_core::ProviderError::of(&error)
+                            .and_then(|error| error.usage.as_ref())
+                        {
+                            total.add(usage);
+                        }
+                        if bubblepaw_core::ProviderError::of(&error)
+                            .is_some_and(|error| error.message == "cancelled")
+                        {
+                            return Err(with_episode_usage(error, total));
+                        }
+                        let invalid = error.downcast_ref::<InvalidMemoryOutput>().is_some();
+                        let retry_output =
+                            invalid && output_attempt < roles.summary.repeats.unwrap_or(1);
+                        if let Some(trace) = &self.trace {
+                            trace.runtime_info(json!({"event":"episode_fork_attempt_failed",
+                                "mode":"fork","session_id":session_id,"model":route,"attempt":attempt,
+                                "reason":if invalid { "invalid_memory_output" } else { "request_failed" },
+                                "error":format!("{error:#}").chars().take(600).collect::<String>(),
+                                "outcome":if retry_output { "retry_output" }
+                                    else if routes.get(route_index+1).is_some() { "next_full_fork_route" } else { "exhausted" },
+                                "next_route":routes.get(route_index+1),"input_policy_unchanged":true}));
+                        }
+                        last_error = Some(error);
+                        if retry_output {
+                            output_attempt += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        Err(with_episode_usage(
+            last_error.unwrap_or_else(|| {
+                anyhow!("No compatible full-prefix episode route is configured")
+            }),
+            total,
+        ))
     }
 }
 /// Preserve decision-error consumers and the complete LLM billing record. The
@@ -221,15 +278,6 @@ fn summary_parts(text: &str, fallback: Option<&str>) -> (String, String) {
 
 #[async_trait]
 impl EpisodeModels for HttpEpisodeModels {
-    fn gather_revision(&self) -> u64 {
-        self.live.as_ref().map_or(0, |live| live.snapshot().id())
-    }
-    fn record_pressure_gather(&self, session: &str, force: bool) {
-        if let Some(trace) = &self.trace {
-            trace.runtime_info(json!({"event":"episode_pressure_gather", "session_id":session,
-                "force":force,"source_policy":if force { "short_complete_range" } else { "ordinary" }}));
-        }
-    }
     fn record_fork_fallback(&self, session: &str, reason: &str) {
         if let Some(trace) = &self.trace {
             trace.runtime_info(json!({
@@ -238,106 +286,15 @@ impl EpisodeModels for HttpEpisodeModels {
             }));
         }
     }
+    fn has_history_tools(&self, session: &str) -> bool {
+        self.history_tools_for(session)
+    }
     async fn summarize_fork(
         &self,
         input: SummaryInput,
         fork: EpisodeFork,
     ) -> Result<SummaryResult> {
-        let roles = self.current_models().0;
-        let mut total = Usage::default();
-        let mut last_error = None;
-        let mut attempt = 0;
-        let routes = fork.provider.branch(&fork.request.model).map_or_else(
-            || vec![fork.request.model.clone()],
-            |branch| branch.routes(&fork.request.model),
-        );
-        for (route_index, route) in routes.iter().enumerate() {
-            let mut output_attempt = 1;
-            loop {
-                attempt += 1;
-                match summarize_fork_attempt(self, &input, &fork, route, attempt).await {
-                    Ok(mut result) => {
-                        total.add(&result.usage);
-                        result.usage = total;
-                        return Ok(result);
-                    }
-                    Err(error) => {
-                        if let Some(usage) = bubblepaw_core::ProviderError::of(&error)
-                            .and_then(|error| error.usage.as_ref())
-                        {
-                            total.add(usage);
-                        }
-                        if bubblepaw_core::ProviderError::of(&error)
-                            .is_some_and(|error| error.message == "cancelled")
-                        {
-                            return Err(with_episode_usage(error, total));
-                        }
-                        let invalid = error.downcast_ref::<InvalidMemoryOutput>().is_some();
-                        let retry_output =
-                            invalid && output_attempt < roles.summary.repeats.unwrap_or(1);
-                        if let Some(trace) = &self.trace {
-                            trace.runtime_info(json!({"event":"episode_fork_attempt_failed",
-                                "mode":"fork","session_id":input.session_id,"model":route,"attempt":attempt,
-                                "reason":if invalid { "invalid_memory_output" } else { "request_failed" },
-                                "error":format!("{error:#}").chars().take(600).collect::<String>(),
-                                "outcome":if retry_output { "retry_output" }
-                                    else if routes.get(route_index+1).is_some() { "next_full_fork_route" } else { "exhausted" },
-                                "next_route":routes.get(route_index+1),"input_policy_unchanged":true}));
-                        }
-                        last_error = Some(error);
-                        if retry_output {
-                            output_attempt += 1;
-                            continue;
-                        }
-                        // Transport retries belong to the registry's policy.
-                        break;
-                    }
-                }
-            }
-        }
-        Err(with_episode_usage(
-            last_error.unwrap_or_else(|| {
-                anyhow!("No compatible full-prefix episode route is configured")
-            }),
-            total,
-        ))
-    }
-    fn record_shutdown_abort(
-        &self,
-        aborted_calls: usize,
-        completed_results_uncommitted: usize,
-        drain_timeout: std::time::Duration,
-    ) {
-        if let Some(trace) = &self.trace {
-            trace.runtime_info(json!({
-                "event":"episode_drain_timeout", "aborted_calls":aborted_calls,
-                "completed_results_uncommitted":completed_results_uncommitted,
-                "drain_timeout_seconds":drain_timeout.as_secs_f64(),
-                "usage_note":"Unfinished physical calls have unknown usage. Completed attempt usage is retained in the chat ledger even when the derived result is not committed.",
-                "outcome":"error",
-            }));
-        }
-    }
-    fn record_drain_failure(&self, session: &str, error: &anyhow::Error) {
-        let Some(trace) = &self.trace else { return };
-        let provider = bubblepaw_core::ProviderError::of(error);
-        let kind = match provider.map(|error| &error.kind) {
-            Some(bubblepaw_core::ProviderErrorKind::Auth) => "auth",
-            Some(bubblepaw_core::ProviderErrorKind::RateLimit { .. }) => "rate_limit",
-            Some(bubblepaw_core::ProviderErrorKind::Context) => "context",
-            Some(bubblepaw_core::ProviderErrorKind::Transient) => "transient",
-            Some(bubblepaw_core::ProviderErrorKind::Fatal) => "fatal",
-            None => "internal",
-        };
-        let usage = provider
-            .and_then(|error| error.usage.clone())
-            .or_else(|| decision_error_usage(error).map(Usage::from));
-        // Error strings can contain provider payloads. Keep only categorical
-        // metadata; trace queue/write failures remain visible via TraceStatus.
-        trace.runtime_info(json!({
-            "event":"episode_drain_failed", "session_id":session,
-            "error_kind":kind, "usage":usage, "usage_scope":"failed_operation",
-        }));
+        self.run_fork_routes(&input.session_id, &input, fork).await
     }
     fn record_fork_context(&self, session: &str, request: &ModelRequest, cold: &[usize]) {
         self.context_route.record_fork(session, request, cold);
@@ -345,20 +302,11 @@ impl EpisodeModels for HttpEpisodeModels {
     async fn summarize(&self, input: SummaryInput) -> Result<SummaryResult> {
         if let Some(trace) = &self.trace {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
-                "policy":"explicit", "session_id":input.session_id}));
+                "session_id":input.session_id}));
         }
         let system =
             fork_requests::summary_instructions(&input, self.history_tools_for(&input.session_id));
-        let turn = input
-            .turn_request
-            .as_ref()
-            .map(|request| format!("TASK ANCHOR (read-only, may be a child task):\n{request}\n\n"))
-            .unwrap_or_default();
-        let user = format!(
-            "{turn}PREVIOUS EPISODE (read-only):\n{}\n\nCURRENT EPISODE:\n{}\n\n{EPISODE_SUMMARY_CLOSE}",
-            input.previous_summary.as_deref().unwrap_or("none"),
-            input.episode_text
-        );
+        let user = format!("SPAN TO SUMMARIZE:\n{}\n\n{SUMMARY_CLOSE}", input.span_text);
         let response = self
             .chat(
                 "summary",
@@ -369,7 +317,7 @@ impl EpisodeModels for HttpEpisodeModels {
             )
             .await?;
         self.validate_summary_output("summary", &input.session_id, &response, &response.text)?;
-        let (title, _) = summary_parts(&response.text, input.turn_request.as_deref());
+        let (title, _) = summary_parts(&response.text, None);
         Ok(SummaryResult {
             title,
             summary: response.text,

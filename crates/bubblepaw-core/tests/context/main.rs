@@ -1,11 +1,10 @@
-//! Integration tests of one area (context, chapters, episodes and usage), one binary: each former test file is a module here.
+//! Integration tests of context storage, events, and usage.
 
 #[path = "../support/mod.rs"]
 mod support;
 
 mod cache_accounting;
 mod cold_notes;
-mod context_chapters;
 mod context_checkpoint;
 mod context_episodes;
 mod context_fork;

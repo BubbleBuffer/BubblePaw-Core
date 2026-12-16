@@ -1,12 +1,12 @@
 use super::*;
-use bubblepaw_runner::episodes::{EpisodeConfig, EpisodeSummaryInput};
 
 #[derive(Default)]
-struct ForkModels {
-    forks: Mutex<Vec<EpisodeFork>>,
-    bounded: Mutex<usize>,
-    impossible: bool,
+pub(super) struct ForkModels {
+    pub(super) forks: Mutex<Vec<EpisodeFork>>,
+    pub(super) bounded: Mutex<usize>,
+    pub(super) impossible: bool,
 }
+
 #[async_trait]
 impl EpisodeModels for ForkModels {
     async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
@@ -19,6 +19,7 @@ impl EpisodeModels for ForkModels {
             reasoning: None,
         })
     }
+
     async fn summarize_fork(&self, _: SummaryInput, fork: EpisodeFork) -> Result<SummaryResult> {
         if self.impossible {
             let mut e = bubblepaw_core::ProviderError::new(
@@ -53,50 +54,98 @@ impl Provider for NoFork {
     }
 }
 
-async fn gather_models(
+async fn compact_with_policy(
     provider: Arc<dyn Provider>,
     summary_input: EpisodeSummaryInput,
     models: Arc<ForkModels>,
 ) -> Result<(Arc<ForkModels>, Result<()>)> {
-    let f = Fixture::new()?;
-    let source = vec![
-        f.message(Role::User, "task"),
-        f.message(Role::Assistant, "complete exact source"),
-    ];
-    f.store.append_batch(&source)?;
-    f.context
-        .observe_request(&f.session, &f.request(source.clone()), provider);
-    f.context
-        .observe_response(&f.session, &ModelResponse::default());
-    let worker = EpisodeWorker::new_with_config(
-        f.store.clone(),
-        models.clone(),
-        f.context.clone(),
-        EpisodeConfig {
+    let config = SummaryConfig {
+        threshold_cap: 300,
+        lcm: LcmConfig {
             summary_input,
+            raw_tail_tokens: 10,
+            output_reserve_tokens: 0,
             ..Default::default()
         },
-    )?;
-    let result = worker.compact_until(&f.session, source.len(), None).await;
-    Ok((models, result))
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path().join("fork.sqlite"))?;
+    let session = store.create_session("fork")?.id;
+    let context = Arc::new(LcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models.clone(),
+        config,
+        None,
+    )?);
+    let source = vec![
+        Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.clone(),
+            role: Role::User,
+            origin: Some(MessageOrigin::Typed),
+            content: bubblepaw_core::text_blocks("task"),
+            created_at: "2026-10-18T00:00:00Z".into(),
+            ..Default::default()
+        },
+        Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: session.clone(),
+            role: Role::Assistant,
+            origin: Some(MessageOrigin::Generated),
+            content: bubblepaw_core::text_blocks(
+                "complete exact source with enough tokens to compact cleanly ".repeat(40),
+            ),
+            created_at: "2026-10-18T00:00:00Z".into(),
+            ..Default::default()
+        },
+    ];
+    store.append_batch(&source)?;
+    let req = ModelRequest {
+        model: "route/exact-model".into(),
+        session_id: session.clone(),
+        messages: source,
+        ..Default::default()
+    };
+    context.observe_request(&session, &req, provider.clone());
+    context.observe_response(&session, &ModelResponse::default());
+    let res = prepare_fresh(&*context, provider, &session, req)
+        .await
+        .map(|_| ());
+    Ok((models, res))
 }
 
 #[tokio::test]
 async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
     assert_eq!(
-        EpisodeConfig::default().summary_input,
+        LcmConfig::default().summary_input,
         EpisodeSummaryInput::Auto
     );
-    let f = Fixture::new()?;
+    let models = Arc::new(ForkModels::default());
+    let config = SummaryConfig {
+        threshold_cap: 300,
+        lcm: LcmConfig {
+            raw_tail_tokens: 10,
+            output_reserve_tokens: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let f = Fixture::with_config(config, models.clone())?;
     let source = vec![
         f.message(Role::User, "task"),
-        f.message(Role::Assistant, "complete exact source"),
+        f.message(
+            Role::Assistant,
+            "complete exact source with enough tokens to compact cleanly ".repeat(40),
+        ),
     ];
     f.store.append_batch(&source)?;
-    f.capture(&f.request(source.clone()));
-    let models = Arc::new(ForkModels::default());
-    let worker = EpisodeWorker::new(f.store.clone(), models.clone(), f.context.clone());
-    worker.compact_until(&f.session, source.len(), None).await?;
+    // The tiny test threshold leaves no room for the request's output reserve.
+    let mut req = f.request(source.clone());
+    req.max_output_tokens = None;
+    f.capture(&req);
+    prepare_fresh(&*f.context, f.provider.clone(), &f.session, req).await?;
     {
         let forks = models.forks.lock().unwrap();
         assert!(
@@ -112,7 +161,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
             "route/exact-model"
         );
     }
-    worker.cancel_session(&f.session);
+    f.context.release_session(&f.session);
     assert!(
         f.context
             .episode_fork(&f.session, &source[0].id, &source[1].id)?
@@ -139,7 +188,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
             0,
         ),
     ] {
-        let (m, res) = gather_models(prov, input, Arc::new(ForkModels::default())).await?;
+        let (m, res) = compact_with_policy(prov, input, Arc::new(ForkModels::default())).await?;
         res?;
         assert_eq!(
             (m.forks.lock().unwrap().len(), *m.bounded.lock().unwrap()),
@@ -153,7 +202,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
             ..Default::default()
         })
     };
-    let (m_auto, r_auto) = gather_models(
+    let (m_auto, r_auto) = compact_with_policy(
         Arc::new(Recorded::default()),
         EpisodeSummaryInput::Auto,
         impossible(),
@@ -161,7 +210,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
     .await?;
     r_auto?;
     assert_eq!(*m_auto.bounded.lock().unwrap(), 1);
-    let (m_fork, r_fork) = gather_models(
+    let (m_fork, r_fork) = compact_with_policy(
         Arc::new(Recorded::default()),
         EpisodeSummaryInput::Fork,
         impossible(),
@@ -173,21 +222,17 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
 
 #[tokio::test]
 async fn pressure_catch_up_preserves_captures_and_release_discards_them() -> Result<()> {
-    let mut f = Fixture::new()?;
-    let mut config = SummaryConfig {
+    let models = Arc::new(ForkModels::default());
+    let config = SummaryConfig {
         threshold_cap: 16_000,
+        lcm: LcmConfig {
+            raw_tail_tokens: 32,
+            output_reserve_tokens: 0,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    config.lcm.raw_tail_tokens = 32;
-    config.lcm.output_reserve_tokens = 0;
-    config.lcm.episodes.source_target_tokens = 64;
-    config.lcm.episodes.source_max_tokens = 512;
-    f.context = Arc::new(SummarizingContext::new(
-        f.store.clone(),
-        f.provider.clone(),
-        config.clone(),
-        None,
-    )?);
+    let f = Fixture::with_config(config.clone(), models.clone())?;
     let source: Vec<_> = (0..10)
         .flat_map(|i| {
             [
@@ -197,14 +242,6 @@ async fn pressure_catch_up_preserves_captures_and_release_discards_them() -> Res
         })
         .collect();
     f.store.append_batch(&source)?;
-    let models = Arc::new(ForkModels::default());
-    let worker = EpisodeWorker::new_with_config(
-        f.store.clone(),
-        models.clone(),
-        f.context.clone(),
-        config.lcm.episodes,
-    )?;
-    f.context.set_episode_worker(&worker);
     let request = f.request(source);
     assert!(f.context.estimated_tokens(&request) > config.threshold_cap);
     let prepared = prepare_fresh(&*f.context, f.provider.clone(), &f.session, request).await?;
@@ -223,16 +260,7 @@ async fn pressure_catch_up_preserves_captures_and_release_discards_them() -> Res
         assert!(*models.bounded.lock().unwrap() == 0 && f.provider.0.lock().unwrap().is_empty());
     }
 
-    let mut f2 = Fixture::new()?;
-    let mut cfg2 = SummaryConfig::default();
-    cfg2.lcm.episodes.source_target_tokens = 1;
-    cfg2.lcm.episodes.source_max_tokens = 32_000;
-    f2.context = Arc::new(SummarizingContext::new(
-        f2.store.clone(),
-        f2.provider.clone(),
-        cfg2.clone(),
-        None,
-    )?);
+    let f2 = Fixture::new()?;
     let s2 = vec![
         f2.message(Role::User, "task"),
         f2.message(Role::Assistant, "final exact source"),
@@ -240,23 +268,11 @@ async fn pressure_catch_up_preserves_captures_and_release_discards_them() -> Res
     f2.store.append_batch(&s2)?;
     let req2 = f2.request(s2.clone());
     f2.capture(&req2);
-    let m2 = Arc::new(ForkModels::default());
-    let w2 = EpisodeWorker::new_with_config(
-        f2.store.clone(),
-        m2.clone(),
-        f2.context.clone(),
-        cfg2.lcm.episodes,
-    )?;
-    f2.context.set_episode_worker(&w2);
-    // Releasing a session discards its capture; nothing summarizes in the background.
     f2.context.release_session(&f2.session);
-    w2.wait_idle(&f2.session).await;
-    assert!(m2.forks.lock().unwrap().is_empty());
     assert!(
         f2.context
             .episode_fork(&f2.session, &s2[0].id, &s2[1].id)?
             .is_none()
     );
-    w2.shutdown_wait().await;
     Ok(())
 }

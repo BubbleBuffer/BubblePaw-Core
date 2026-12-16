@@ -7,45 +7,22 @@ fn rejected_single_file_notification_rolls_back_the_fact_and_its_gather() -> Res
     let first = Store::message(&session.id, Role::User, "question".into());
     let last = Store::message(&session.id, Role::Assistant, "answer".into());
     store.append_batch(&[first.clone(), last.clone()])?;
-    let batch = EpisodeBatch {
-        episode: ContextEpisode {
-            id: "episode".into(),
-            session_id: session.id.clone(),
-            ordinal: 1,
-            first_message_id: first.id.clone(),
-            last_message_id: last.id.clone(),
-            source_tokens: 100,
-            cap: 20,
-            origin_request_id: None,
-            title: "Episode".into(),
-            summary: "Retained facts".into(),
-            model: "scripted".into(),
-            usage: None,
-            reasoning: None,
-            created_at: now(),
-            chapter_id: "chapter".into(),
-        },
-        open_chapter: ContextSubjectChapter {
-            id: "chapter".into(),
-            session_id: session.id.clone(),
-            ordinal: 1,
-            first_episode_ordinal: 1,
-            last_episode_ordinal: 1,
-            status: SubjectChapterStatus::Open,
-            description: None,
-            summary: None,
-            related_ids: Vec::new(),
-            related_evidence: Vec::new(),
-            decisions: None,
-            sections: None,
-            model: None,
-            usage: None,
-            reasoning: None,
-        },
-        decisions: Vec::new(),
-        closed_chapter: None,
-        close_after_episode: None,
-        expected_previous_coverage: None,
+    let episode = ContextEpisode {
+        id: "episode".into(),
+        session_id: session.id.clone(),
+        ordinal: 1,
+        first_message_id: first.id.clone(),
+        last_message_id: last.id.clone(),
+        source_tokens: 100,
+        cap: 20,
+        origin_request_id: None,
+        title: "Episode".into(),
+        summary: "Retained facts".into(),
+        model: "scripted".into(),
+        usage: None,
+        reasoning: None,
+        created_at: now(),
+        chapter_id: String::new(),
     };
     let fact = ContextEvent {
         id: "fact".into(),
@@ -74,7 +51,7 @@ fn rejected_single_file_notification_rolls_back_the_fact_and_its_gather() -> Res
     let before = store.storage_stats()?.chat_transaction_count;
     assert!(
         store
-            .save_episode_batch_with_events(&batch, std::slice::from_ref(&fact))
+            .save_episode_with_events(&episode, None, std::slice::from_ref(&fact))
             .is_err()
     );
     assert_eq!(store.storage_stats()?.chat_transaction_count, before);
@@ -90,7 +67,7 @@ fn rejected_single_file_notification_rolls_back_the_fact_and_its_gather() -> Res
         conn.execute_batch("DROP TRIGGER reject_compaction_notification;")?;
         Ok(())
     })?;
-    store.save_episode_batch_with_events(&batch, &[fact])?;
+    store.save_episode_with_events(&episode, None, &[fact])?;
     assert_eq!(store.storage_stats()?.chat_transaction_count - before, 1);
     let notification = receiver.try_recv()?;
     assert_eq!(notification.sequence, cursor + 1);

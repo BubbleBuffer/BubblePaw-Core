@@ -49,7 +49,7 @@ impl LiveConfig {
 
     /// The callback prepares metadata and bytes; publishing belongs to the
     /// summarizer's existing validated view transaction.
-    pub fn surface_refresh(self: &Arc<Self>) -> crate::summarization::SurfaceRefresh {
+    pub fn surface_refresh(self: &Arc<Self>) -> crate::lcm_context::SurfaceRefresh {
         let weak = Arc::downgrade(self);
         Arc::new(move |session, prompt| match weak.upgrade() {
             Some(live) => live.context_surface_rebind(session, prompt),

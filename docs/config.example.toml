@@ -66,7 +66,7 @@ retry_base_ms = 500
 
 [context.lcm]
 summary_input = "auto" # auto | fork | episode: auto forks the main prefix where the provider supports it, else uses episode input.
-chapter_budget_percent = 10 # Share of the context threshold for retained episode summaries; 0 removes the cap.
+summary_target_tokens = 0 # 0 scales span summary targets as clamp(span_tokens / 40, 1500, 5000).
 
 [approvals]
 confirm = "ask" # ask | allow | deny | auto

@@ -6,7 +6,9 @@ use bubblepaw_core::{
     Provider, Reminder, Store, StreamCallback, Usage,
 };
 use bubblepaw_runner::{
-    summarization::{LcmConfig, SummarizingContext, SummaryConfig},
+    episode_models::{EpisodeModels, SummaryInput, SummaryResult},
+    lcm::{LcmConfig, SummaryConfig},
+    lcm_context::LcmContext,
     usage::UsageContext,
 };
 use serde_json::Value;
@@ -51,10 +53,18 @@ impl Provider for Estimate {
         panic!("pure final validation must never dispatch")
     }
 }
-fn context(store: &Store, provider: Arc<dyn Provider>) -> Result<SummarizingContext> {
-    SummarizingContext::new(
+struct NoSummary;
+#[async_trait]
+impl EpisodeModels for NoSummary {
+    async fn summarize(&self, _: SummaryInput) -> Result<SummaryResult> {
+        panic!("this test never compacts")
+    }
+}
+fn context(store: &Store, provider: Arc<dyn Provider>) -> Result<LcmContext> {
+    LcmContext::new(
         store.clone(),
         provider,
+        Arc::new(NoSummary),
         SummaryConfig {
             context_window: Some(500),
             threshold_cap: 500,

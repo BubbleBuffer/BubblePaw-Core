@@ -5,11 +5,10 @@ use async_trait::async_trait;
 use bubblepaw_core::*;
 use bubblepaw_runner::{
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    episode_worker::EpisodeWorker,
-    episodes::{EpisodeConfig, EpisodeSummaryInput},
+    lcm::{HISTORY_RETRIEVAL_INSTRUCTION, SummaryConfig},
+    lcm_context::LcmContext,
     provider::MessagesProvider,
     runtime_note::RuntimeNotes,
-    summarization::{HISTORY_RETRIEVAL_INSTRUCTION, SummarizingContext, SummaryConfig},
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -60,19 +59,15 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
     );
     let notes = Some(Arc::new(RuntimeNotes::without_processes(repl.clone())) as _);
     let ctx = Arc::new(
-        SummarizingContext::new(store.clone(), main.clone(), SummaryConfig::default(), notes)?
-            .with_auto_summarize(false),
+        LcmContext::new(
+            store.clone(),
+            main.clone(),
+            Arc::new(Models),
+            SummaryConfig::default(),
+            notes,
+        )?
+        .with_auto_summarize(false),
     );
-    let worker = EpisodeWorker::new_with_config(
-        store.clone(),
-        Arc::new(Models),
-        ctx.clone(),
-        EpisodeConfig {
-            summary_input: EpisodeSummaryInput::Episode,
-            ..Default::default()
-        },
-    )?;
-    ctx.set_episode_worker(&worker);
     let mut tools = ToolRegistry::new();
     repl.register(&mut tools, &store)?;
     let hc = HarnessConfig {
@@ -127,20 +122,20 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
         .map(|m| m.text().into_owned())
         .collect::<Vec<_>>()
         .join("\n");
-    let lookup = after
+    let memory_pos = after
         .messages
         .iter()
-        .position(|m| m.text().contains("<harness kind=\"history_lookup\">"))
+        .position(|m| m.text().contains("<harness kind=\"lcm_memory\">"))
         .unwrap();
     assert!(
         !body.contains("[host notice]")
             && body.contains(RUNTIME_INVENTORY_HEADER)
-            && after.messages[lookup]
+            && after.messages[memory_pos]
                 .text()
                 .contains(HISTORY_RETRIEVAL_INSTRUCTION)
     );
     assert!(
-        after.messages[lookup + 1..]
+        after.messages[memory_pos + 1..]
             .iter()
             .all(|m| !m.text().starts_with("<harness>\nClosed chapter")
                 && !m.text().starts_with("<harness>\nOpen chapter"))

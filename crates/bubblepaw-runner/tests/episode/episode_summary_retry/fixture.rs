@@ -97,10 +97,9 @@ pub(super) fn summary() -> SummaryInput {
     SummaryInput {
         focus: None,
         session_id: "session".into(),
-        previous_summary: None,
-        turn_request: Some("Fix the parser".into()),
-        episode_text: "USER: Fix the parser\nASSISTANT: Done; the parser check passed.".into(),
-        cap: 2000,
+        span_text: "USER: Fix the parser\nASSISTANT: Done; the parser check passed.".into(),
+        target_tokens: 2000,
+        has_prior_summaries: false,
     }
 }
 pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {
