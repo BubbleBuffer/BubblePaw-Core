@@ -107,10 +107,21 @@ fn reply(model: &str) -> (StatusCode, &'static str, &'static str) {
 }
 
 async fn handle(State(cap): State<Captured>, headers: HeaderMap, bytes: Bytes) -> Response {
-    let model = serde_json::from_slice::<Value>(&bytes).unwrap()["model"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    // The mode is the model name; find it in the raw body instead of parsing it.
+    let text = String::from_utf8_lossy(&bytes);
+    let model = [
+        "chat_sse",
+        "chat_json",
+        "chat_error",
+        "chat_partial",
+        "messages_json",
+        "responses_sse",
+        "chat_cancel",
+    ]
+    .into_iter()
+    .find(|name| text.contains(&format!("\"{name}\"")))
+    .expect("known mode name in the request")
+    .to_owned();
     cap.lock()
         .unwrap()
         .push((model.clone(), headers, bytes.to_vec()));
