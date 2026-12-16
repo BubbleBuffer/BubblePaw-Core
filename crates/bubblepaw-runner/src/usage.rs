@@ -1,7 +1,7 @@
 //! Host usage projections over retained telemetry; never reads or rewrites history.
 use crate::{
     config::{EffectiveConfig, Settings},
-    lcm::{LcmConfig, cached_context_window},
+    lcm::{LcmConfig, SummaryConfig, cached_context_window},
     pricing::{PriceTable, instant},
 };
 use anyhow::Result;

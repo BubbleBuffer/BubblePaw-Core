@@ -6,6 +6,7 @@ pub(crate) use crate::{
     agent_handles::register_agent_handles,
     agents::AgentRegistry,
     artifacts::ArtifactStore,
+    cli::{Cli, Command, TraceMode},
     cli_output::Output,
     codemode::CodeMode,
     config::{EffectiveConfig, Settings, selected_main_provider},

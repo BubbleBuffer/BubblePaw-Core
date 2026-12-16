@@ -102,7 +102,7 @@ pub use host::{Host, HostBuilder};
 pub mod prelude {
     pub use crate::approvals::{Approval, ApprovalPolicy};
     pub use crate::client::{Client, ClientError};
-    pub use crate::context::SummarizingContext;
+    pub use crate::context::LcmContext;
     pub use crate::harness::{
         CancellationToken, ExecutionMode, Harness, HarnessConfig, RunOptions,
     };

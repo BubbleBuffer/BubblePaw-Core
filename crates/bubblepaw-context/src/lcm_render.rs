@@ -1,7 +1,6 @@
 //! Span source rendering and bounded tool-evidence formatting.
 use crate::{
     history_snapshot::HistorySnapshot,
-    lcm::LcmConfig,
     lcm_tokens::{text_tokens, token_excerpt},
 };
 use anyhow::Result;

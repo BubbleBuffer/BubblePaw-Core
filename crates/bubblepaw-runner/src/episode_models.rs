@@ -14,7 +14,7 @@ pub use bubblepaw_context::episode_models::*;
 
 use crate::{
     model_roles::ModelRoles,
-    provider::{LiveProviderConfig, ProviderRegistry, decision_error_usage},
+    provider::{LiveProviderConfig, ProviderRegistry},
     trace::JsonlTrace,
 };
 
@@ -278,15 +278,6 @@ fn summary_parts(text: &str, fallback: Option<&str>) -> (String, String) {
 
 #[async_trait]
 impl EpisodeModels for HttpEpisodeModels {
-    fn gather_revision(&self) -> u64 {
-        self.live.as_ref().map_or(0, |live| live.snapshot().id())
-    }
-    fn record_pressure_gather(&self, session: &str, force: bool) {
-        if let Some(trace) = &self.trace {
-            trace.runtime_info(json!({"event":"episode_pressure_gather", "session_id":session,
-                "force":force,"source_policy":if force { "short_complete_range" } else { "ordinary" }}));
-        }
-    }
     fn record_fork_fallback(&self, session: &str, reason: &str) {
         if let Some(trace) = &self.trace {
             trace.runtime_info(json!({
@@ -298,66 +289,12 @@ impl EpisodeModels for HttpEpisodeModels {
     fn has_history_tools(&self, session: &str) -> bool {
         self.history_tools_for(session)
     }
-    async fn summarize_basic_fork(
-        &self,
-        input: BasicSummaryInput,
-        fork: EpisodeFork,
-    ) -> Result<SummaryResult> {
-        self.run_fork_routes(
-            &input.session_id,
-            fork_requests::ForkSummary::Basic(&input),
-            fork,
-        )
-        .await
-    }
     async fn summarize_fork(
         &self,
         input: SummaryInput,
         fork: EpisodeFork,
     ) -> Result<SummaryResult> {
-        self.run_fork_routes(
-            &input.session_id,
-            fork_requests::ForkSummary::Episode(&input),
-            fork,
-        )
-        .await
-    }
-    fn record_shutdown_abort(
-        &self,
-        aborted_calls: usize,
-        completed_results_uncommitted: usize,
-        drain_timeout: std::time::Duration,
-    ) {
-        if let Some(trace) = &self.trace {
-            trace.runtime_info(json!({
-                "event":"episode_drain_timeout", "aborted_calls":aborted_calls,
-                "completed_results_uncommitted":completed_results_uncommitted,
-                "drain_timeout_seconds":drain_timeout.as_secs_f64(),
-                "usage_note":"Unfinished physical calls have unknown usage. Completed attempt usage is retained in the chat ledger even when the derived result is not committed.",
-                "outcome":"error",
-            }));
-        }
-    }
-    fn record_drain_failure(&self, session: &str, error: &anyhow::Error) {
-        let Some(trace) = &self.trace else { return };
-        let provider = bubblepaw_core::ProviderError::of(error);
-        let kind = match provider.map(|error| &error.kind) {
-            Some(bubblepaw_core::ProviderErrorKind::Auth) => "auth",
-            Some(bubblepaw_core::ProviderErrorKind::RateLimit { .. }) => "rate_limit",
-            Some(bubblepaw_core::ProviderErrorKind::Context) => "context",
-            Some(bubblepaw_core::ProviderErrorKind::Transient) => "transient",
-            Some(bubblepaw_core::ProviderErrorKind::Fatal) => "fatal",
-            None => "internal",
-        };
-        let usage = provider
-            .and_then(|error| error.usage.clone())
-            .or_else(|| decision_error_usage(error).map(Usage::from));
-        // Error strings can contain provider payloads. Keep only categorical
-        // metadata; trace queue/write failures remain visible via TraceStatus.
-        trace.runtime_info(json!({
-            "event":"episode_drain_failed", "session_id":session,
-            "error_kind":kind, "usage":usage, "usage_scope":"failed_operation",
-        }));
+        self.run_fork_routes(&input.session_id, &input, fork).await
     }
     fn record_fork_context(&self, session: &str, request: &ModelRequest, cold: &[usize]) {
         self.context_route.record_fork(session, request, cold);

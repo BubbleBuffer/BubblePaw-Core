@@ -8,7 +8,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_ai::adapter::{ChatCompletionsProvider, MessagesProvider, ScriptedProvider};
 use bubblepaw_core::{
-    LastRequestUsage, ModelRequest, ModelResponse, ReasoningReplay, Store, ToolCall,
+    ContextPreparation, LastRequestUsage, ModelRequest, ModelResponse, ReasoningReplay, Store,
+    ToolCall,
 };
 use std::sync::Arc;
 

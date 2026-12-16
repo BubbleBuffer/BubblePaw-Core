@@ -1,11 +1,7 @@
 //! Single-pass compaction, failure suppression, and atomic episode/view commit.
 use super::summarize::SpanRequest;
 use super::*;
-use crate::{
-    history_snapshot::HistorySnapshot,
-    lcm::{self, SummaryConfig},
-    lcm_tokens::text_tokens,
-};
+use crate::{history_snapshot::HistorySnapshot, lcm, lcm_tokens::text_tokens};
 use bubblepaw_core::{
     CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
 };
@@ -298,7 +294,7 @@ impl LcmContext {
             first_message_id: snapshot.metadata[0].id.clone(),
             last_message_id,
             episode_ids: rendered.episode_ids,
-            summary_id: (episodes.len() == 1).then(|| episode.id),
+            summary_id: (episodes.len() == 1).then_some(episode.id),
             tokens_before: Some(rendered.total_source_tokens),
             tokens_after: rendered.total_summary_tokens,
             input_before: Some(input_before as u64),

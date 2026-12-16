@@ -398,7 +398,7 @@ workspace and creates the directory when missing. `history_tools`, `todo`, `ques
 of them before it enters the registry, and their shown-always status survives.
 `code_mode` also registers the spill and scratchpad cleanup hooks on the store, so
 deleting a chat removes its spilled outputs. `summarize` builds the runner's
-`SummarizingContext` over the store and the provider registry, with the runtime
+`LcmContext` over the store and the provider registry, with the runtime
 notes when code mode is on. `context` wraps
 that summarizing context in your own `ContextPreparation`; it needs
 `summarize`.

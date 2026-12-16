@@ -22,7 +22,7 @@ impl ProviderGeneration {
             self.effective
                 .codex_models_cache()
                 .as_ref()
-                .and_then(|path| crate::summarization::cached_context_window(path, &model))
+                .and_then(|path| crate::lcm::cached_context_window(path, &model))
         } else {
             None
         }
