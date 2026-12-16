@@ -112,3 +112,44 @@ fn explicit_exec_windows_are_not_clamped_and_zero_yield_still_wins() {
         0
     );
 }
+
+/// Deleting a conversation removes its row before its jobs are cancelled, so the
+/// killed job's completion notice has no owner left to attach to. That is not a
+/// failure worth printing.
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_session_with_a_running_job_prints_no_notice_error() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::in_memory().unwrap();
+    let owner = store.create_session("owner").unwrap().id;
+    let processes = ProcessTools::new(WorkspaceTools::new(root.path()).unwrap());
+    processes.set_store(store.clone());
+    let (sender, mut records) = tokio::sync::mpsc::channel(16);
+    processes.set_diagnostics(crate::cli_output::Output::remote(
+        sender,
+        CancellationToken::new(),
+    ));
+    let context = ToolContext {
+        session_id: owner.clone(),
+        run_id: String::new(),
+        invocation_id: uuid::Uuid::new_v4().to_string(),
+        cancellation: CancellationToken::new(),
+        extensions: Default::default(),
+    };
+    processes
+        .execute(
+            "exec",
+            context,
+            json!({"command": "sleep 30", "background": true}),
+        )
+        .await
+        .unwrap();
+    store.delete_session(&owner).unwrap();
+    processes.cancel_owner(&owner).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    while let Ok(record) = records.try_recv() {
+        if let crate::cli_output::Record::Text { text, .. } = record {
+            assert!(!text.contains("Could not persist"), "{text}");
+        }
+    }
+}

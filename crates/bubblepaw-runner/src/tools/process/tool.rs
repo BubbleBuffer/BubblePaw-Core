@@ -1,7 +1,7 @@
 use super::super::workspace::string;
 use super::foreground::await_session;
 use super::spool::remove_spool;
-use super::{ProcessTools, failed_exit};
+use super::{ProcessTools, REPLY_BYTES, failed_exit};
 use anyhow::{Result, anyhow, ensure};
 use async_trait::async_trait;
 use bubblepaw_core::{Tool, ToolContext, ToolDefinition, ToolDispatcher, ToolResult};
@@ -80,8 +80,13 @@ impl Tool for ProcessTool {
 
     fn definition(&self) -> ToolDefinition {
         let exec_description = format!(
-            "Run a command in the shell and return its output and exit code. command is a plain string, run with stdin closed by {}: write it for that shell; pipes, redirects, && chains and shell builtins work. The result always carries exitCode. A non-zero exit, a timeout or a launch failure is an error result stating the exit code; read stderr and fix the command instead of repeating it. cwd/workdir defaults to workspace and accepts the chat and project scratchpads named in the prompt. Sync by default, up to exec.sync_timeout_secs (default 300); returns status:backgrounded with reason:sync_timeout without killing. User backgrounding returns reason:user; explicit host wait release retains reason:steer. Ordinary steering does not release foreground waits. background:true returns immediately with a running handle. Explicit yieldMs collects foreground output up to the sync timeout. timeoutMs is a hard deadline that kills. Output uses byte cursors and 4 KiB-per-stream head/tail previews. Completed output over 64 KiB returns a fullOutput absolute text path when its spool is complete, or fullOutputError when capture was incomplete. Read saved output with read line ranges. Use the file tools to read, search and edit files. The process may access files outside workspace.",
-            crate::exec_shell::invocation(&self.processes.config.get().shell)
+            "Run a command in the shell and return its output and exit code. command is a plain string, run with stdin closed by {}: write it for that shell; pipes, redirects, && chains and shell builtins work. The result always carries exitCode. A non-zero exit, a timeout or a launch failure is an error result stating the exit code; read stderr and fix the command instead of repeating it. cwd/workdir defaults to workspace and accepts the chat and project scratchpads named in the prompt. Sync by default, up to exec.sync_timeout_secs (default 300); returns status:backgrounded with reason:sync_timeout without killing. User backgrounding returns reason:user; explicit host wait release retains reason:steer. Ordinary steering does not release foreground waits. background:true returns immediately with a running handle. Explicit yieldMs collects foreground output up to the sync timeout. timeoutMs is a hard deadline that kills. Output uses byte cursors and {} KiB-per-stream head/tail previews. Completed output over 64 KiB returns a fullOutput absolute text path when its spool is complete, or fullOutputError when capture was incomplete. Read saved output with read line ranges. Use the file tools to read, search and edit files. The process may access files outside workspace.",
+            crate::exec_shell::invocation(&self.processes.config.get().shell),
+            REPLY_BYTES / 1024
+        );
+        let poll_description = format!(
+            "Poll a conversation-owned process. An omitted cursor reads since the session's previous cursorless poll. The first poll starts at byte zero; exec does not consume it. Pass a cursor for an independent reader. Each stream returns at most {} KiB; retention and reply-budget gaps are reported explicitly. A terminal poll preserves complete output over 64 KiB in fullOutput before reaping the disk spool; later terminal polls reuse the reference. Capture loss produces fullOutputError. Bounded RAM previews remain.",
+            REPLY_BYTES / 1024
         );
         let (description, properties, required): (&str, _, _) = match self.name {
             "exec" => (
@@ -97,7 +102,7 @@ impl Tool for ProcessTool {
                 vec!["command"],
             ),
             "poll" => (
-                "Poll a conversation-owned process. An omitted cursor reads since the session's previous cursorless poll. The first poll starts at byte zero; exec does not consume it. Pass a cursor for an independent reader. Each stream returns at most 4 KiB; retention and reply-budget gaps are reported explicitly. A terminal poll preserves complete output over 64 KiB in fullOutput before reaping the disk spool; later terminal polls reuse the reference. Capture loss produces fullOutputError. Bounded RAM previews remain.",
+                poll_description.as_str(),
                 json!({
                     "handle": {"type": "string"},
                     "cursor": {

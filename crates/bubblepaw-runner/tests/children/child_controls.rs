@@ -22,6 +22,7 @@ use tokio::sync::{Notify, mpsc};
 
 enum Step {
     Js(String, String),
+    Reply(&'static str),
     Hang(Option<String>),
 }
 struct Probe {
@@ -56,6 +57,7 @@ impl Provider for Probe {
                 text: t,
                 ..js_call(&code)
             }),
+            Step::Reply(text) => Ok(text_resp(text)),
             Step::Hang(stream) => {
                 let _i = Inflight(self.dropped.clone());
                 if let Some(t) = &stream {
@@ -146,15 +148,22 @@ async fn timeout_drops_inflight_keeps_stream_incomplete_and_cleans_child_tools()
         "const p=await tools.exec({}); text(p.handle);",
         json!({"command": cmd, "background": true})
     );
+    // The timeout is wall-clock from the start of its turn, so everything slow
+    // and unrelated (first use of the JS runtime) runs in an untimed first turn.
+    // Only the exec and the hang are left inside the timed turn.
     let steps = vec![
+        Step::Js("warm".into(), "text('warm');".into()),
+        Step::Reply("warmed"),
         Step::Js("last partial".into(), code),
         Step::Hang(Some("unfinished streamed".into())),
         Step::Hang(None),
     ];
     let mut f = Fixture::new(steps)?;
-    let c = f.start(json!({"task": "work then stream-hang", "timeout": 3000}))?;
-    f.entered().await?;
+    let c = f.start(json!({"task": "warm up"}))?;
+    assert_eq!(f.wait(&c).await?["status"], "completed");
     let csid = sid(&c);
+    f.send(json!({"sessionId": csid, "text": "work then stream-hang", "timeout": 3000}))?;
+    f.entered().await?;
     let entries = |st: Value| st["entries"].as_array().unwrap().clone();
     assert!(
         entries(f.processes.continuation_status(csid))
@@ -164,7 +173,7 @@ async fn timeout_drops_inflight_keeps_stream_incomplete_and_cleans_child_tools()
     let rs = f.wait(&c).await?;
     assert!(rs["status"] == "timed_out" && rs["text"] == "unfinished streamed");
     assert!(
-        f.probe.dropped.load(Ordering::SeqCst) == 1 && f.store.runs(csid)?[0].status == "cancelled"
+        f.probe.dropped.load(Ordering::SeqCst) == 1 && f.store.runs(csid)?[1].status == "cancelled"
     );
     assert!(
         !f.store

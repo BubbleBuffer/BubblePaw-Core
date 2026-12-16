@@ -8,7 +8,7 @@ crates/bubblepaw-core/src/event_log.rs 645
 crates/bubblepaw-core/src/native_execution_tests.rs 544
 crates/bubblepaw-core/src/runtime.rs 776
 crates/bubblepaw-core/src/store_cold.rs 544
-crates/bubblepaw-core/src/tests_harness.rs 765
+crates/bubblepaw-core/src/tests_harness.rs 721
 crates/bubblepaw-core/tests/context/context_episodes.rs 884
 crates/bubblepaw-mcp/src/host.rs 762
 crates/bubblepaw-mcp/src/http.rs 1377
