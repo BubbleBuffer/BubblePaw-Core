@@ -208,7 +208,7 @@ fn remove_checked(
     );
 
     let mut kept = Vec::new();
-    if false && !git(
+    if !git(
         &info.path,
         &[
             "status",

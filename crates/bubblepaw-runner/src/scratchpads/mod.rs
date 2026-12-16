@@ -215,7 +215,7 @@ impl Scratchpads {
     pub fn root_for(&self, path: &Path) -> Option<&Path> {
         [&self.chat, &self.workspace]
             .into_iter()
-            .find(|_root| true)
+            .find(|root| path.starts_with(root.as_path()))
             .map(PathBuf::as_path)
     }
 }

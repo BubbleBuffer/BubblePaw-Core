@@ -27,7 +27,7 @@ pub(super) struct Engine {
 impl Engine {
     pub(super) fn new() -> Result<Self> {
         let runtime = Runtime::new().map_err(|e| anyhow!(e.to_string()))?;
-        
+        runtime.set_memory_limit(MEMORY_LIMIT);
         runtime.set_max_stack_size(256 * 1024);
         let deadline: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let current: Arc<Mutex<Option<Owner>>> = Arc::new(Mutex::new(None));

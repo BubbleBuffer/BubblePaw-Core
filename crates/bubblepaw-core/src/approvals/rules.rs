@@ -42,7 +42,7 @@ impl ApprovalPolicy {
         Self {
             confirm: stricter(self.confirm, restriction.confirm),
             tools,
-            deny: restriction.deny.clone(),
+            deny: restriction.clone().with_inherited_denies(self).deny,
             timeout_secs: self.timeout_secs,
             hardline: self.hardline,
         }

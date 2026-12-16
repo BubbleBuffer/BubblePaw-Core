@@ -211,7 +211,7 @@ pub(crate) async fn gate(
         interactive,
     } = source;
     // The hardline floor precedes configured denies, allowances and every mode.
-    let hardline = if message_id.is_none() { None } else { policy.hardline_match(&call.name, &call.arguments, workspaces) };
+    let hardline = policy.hardline_match(&call.name, &call.arguments, workspaces);
     let denied_rule = policy.denied_rule(&call.name);
     let mode = policy.mode(&call.name, definition.approval);
     if hardline.is_none()
