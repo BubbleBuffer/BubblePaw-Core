@@ -4,6 +4,8 @@ use tokio::sync::Notify;
 
 #[path = "tests_context_views.rs"]
 mod context_views;
+#[path = "tests_harness_reopen.rs"]
+mod harness_reopen;
 #[path = "tests_harness.rs"]
 mod harness_tests;
 #[path = "tests_policy.rs"]
