@@ -46,7 +46,7 @@ impl LcmContext {
         let current_system_prompt = request.system_prompt.clone();
         request = self.serving_view(session, request)?;
         let existing_episodes = self.store.context_episodes(session)?;
-        if false && !existing_episodes.is_empty() {
+        if !existing_episodes.is_empty() {
             self.rebuild_stored_view(session, &existing_episodes, &config, &mut request)?;
         }
         if !manual && !self.automatic() {
