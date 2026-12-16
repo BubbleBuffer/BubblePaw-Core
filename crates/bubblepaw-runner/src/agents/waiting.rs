@@ -291,6 +291,20 @@ pub(super) fn bounded_reply(mut value: Value) -> Value {
         value["errorBytes"] = json!(bytes);
     }
     while value.to_string().len() > MAX_REPLY_BYTES {
+        if value["text"].as_str().unwrap_or("").is_empty()
+            && value["error"].as_str().unwrap_or("").is_empty()
+        {
+            // Other fields alone exceed the limit; halving text and error
+            // cannot help. Keep the small scalar fields and drop the rest.
+            let object = value.as_object_mut().expect("child reply object");
+            object.retain(|_, field| match field {
+                Value::String(text) => text.len() <= 256,
+                Value::Array(_) | Value::Object(_) => false,
+                _ => true,
+            });
+            object.insert("fieldsOmitted".into(), json!(true));
+            break;
+        }
         let key = if value["text"].as_str().unwrap_or("").len()
             >= value["error"].as_str().unwrap_or("").len()
         {
@@ -306,4 +320,20 @@ pub(super) fn bounded_reply(mut value: Value) -> Value {
         value[key] = json!(&text[..end]);
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_fields_other_than_text_and_error_still_end_in_a_bounded_reply() {
+        let reply = bounded_reply(json!({
+            "status": "completed",
+            "text": "",
+            "files": vec!["x".repeat(1024); 100],
+        }));
+        assert!(reply.to_string().len() <= MAX_REPLY_BYTES, "{reply}");
+        assert_eq!(reply["status"], "completed");
+    }
 }

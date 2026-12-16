@@ -34,15 +34,19 @@ async fn admit(
 }
 
 #[test]
-fn invalid_device_list_replacements_preserve_the_previous_complete_policy() {
+fn device_list_authorizer_validates_clones_and_swaps_atomically() {
     let alice = DeviceKey::from_seed(&[31; 32]);
     let bob = DeviceKey::from_seed(&[32; 32]);
     let policy = DeviceListAuthorizer::new([entry(&alice, Profile::Read)]).unwrap();
-    let replacement = [
-        entry(&alice, Profile::Edit),
-        (bob.id(), alice.public_key(), Profile::Full),
-    ];
-    assert!(policy.replace(replacement).is_err());
+    let shared = policy.clone();
+    assert!(
+        policy
+            .replace([
+                entry(&alice, Profile::Edit),
+                (bob.id(), alice.public_key(), Profile::Full),
+            ])
+            .is_err()
+    );
     assert_eq!(
         policy.authorize(&alice.id(), &alice.public_key()),
         Some(Profile::Read)
@@ -72,14 +76,7 @@ fn invalid_device_list_replacements_preserve_the_previous_complete_policy() {
         DeviceListAuthorizer::new([entry(&bob, Profile::Read), entry(&bob, Profile::Edit)])
             .is_err()
     );
-}
 
-#[test]
-fn cloned_device_lists_share_swaps_and_require_both_id_and_exact_key() {
-    let alice = DeviceKey::from_seed(&[33; 32]);
-    let bob = DeviceKey::from_seed(&[34; 32]);
-    let policy = DeviceListAuthorizer::new([entry(&alice, Profile::Read)]).unwrap();
-    let shared = policy.clone();
     assert_eq!(shared.authorize(&alice.id(), &bob.public_key()), None);
     assert_eq!(shared.authorize(&bob.id(), &alice.public_key()), None);
     policy
@@ -95,15 +92,13 @@ fn cloned_device_lists_share_swaps_and_require_both_id_and_exact_key() {
     );
     shared.replace([]).unwrap();
     assert_eq!(policy.authorize(&alice.id(), &alice.public_key()), None);
-}
 
-#[test]
-fn policy_readers_never_observe_an_intermediate_empty_list_during_replacement() {
+    // Concurrent readers never observe an intermediate empty list during replacement.
     let key = DeviceKey::from_seed(&[35; 32]);
     let id = key.id();
     let public = key.public_key();
-    let policy = Arc::new(DeviceListAuthorizer::new([entry(&key, Profile::Read)]).unwrap());
-    let writer = Arc::clone(&policy);
+    let concurrent = Arc::new(DeviceListAuthorizer::new([entry(&key, Profile::Read)]).unwrap());
+    let writer = Arc::clone(&concurrent);
     let task = std::thread::spawn(move || {
         for index in 0..64 {
             let profile = if index % 2 == 0 {
@@ -116,15 +111,15 @@ fn policy_readers_never_observe_an_intermediate_empty_list_during_replacement() 
     });
     for _ in 0..1024 {
         assert!(matches!(
-            policy.authorize(&id, &public),
+            concurrent.authorize(&id, &public),
             Some(Profile::Read | Profile::Edit)
         ));
     }
     task.join().unwrap();
 }
 
-#[test]
-fn json_stores_authorize_exact_id_and_key_using_the_saved_profile() {
+#[tokio::test]
+async fn json_stores_and_tunnels_authorize_exact_id_and_key_grants() {
     let directory = tempfile::tempdir().unwrap();
     let key = DeviceKey::from_seed(&[36; 32]);
     let other = DeviceKey::from_seed(&[37; 32]);
@@ -150,6 +145,7 @@ fn json_stores_authorize_exact_id_and_key_using_the_saved_profile() {
     assert_eq!(loaded.authorize(&other.id(), &key.public_key()), None);
     assert!(loaded.revoke(&key.id()).unwrap());
     assert_eq!(loaded.authorize(&key.id(), &key.public_key()), None);
+
     let mut hosts = PairStore::<PairedHost>::open(directory.path().join("hosts.json")).unwrap();
     hosts
         .insert(PairedHost {
@@ -168,40 +164,9 @@ fn json_stores_authorize_exact_id_and_key_using_the_saved_profile() {
         Some(Profile::Full)
     );
     assert_eq!(hosts.authorize(&key.id(), &other.public_key()), None);
-}
 
-#[tokio::test]
-async fn supplied_device_lists_admit_without_pairing_and_swaps_reject_new_connections() {
-    let alice = DeviceKey::from_seed(&[38; 32]);
-    let bob = DeviceKey::from_seed(&[39; 32]);
-    let alice_policy = DeviceListAuthorizer::new([entry(&bob, Profile::Edit)]).unwrap();
-    let bob_policy = DeviceListAuthorizer::new([entry(&alice, Profile::Read)]).unwrap();
-    let shared_bob_policy = bob_policy.clone();
-    let (left, right) = admit(&alice, &bob, &alice_policy, &shared_bob_policy).await;
-    let mut left = left.unwrap();
-    let mut right = right.unwrap();
-    let grant = right.authorization().unwrap();
-    assert_eq!(grant.id, alice.id());
-    assert_eq!(grant.public_key, alice.public_key());
-    assert_eq!(grant.profile, Profile::Read);
-    assert_eq!(left.authorization().unwrap().profile, Profile::Edit);
-    bob_policy.replace([]).unwrap();
-    let (new_left, new_right) = admit(&alice, &bob, &alice_policy, &shared_bob_policy).await;
-    assert!(matches!(new_left, Err(Error::UnpairedPeer)));
-    assert!(matches!(new_right, Err(Error::UnpairedPeer)));
-    assert_eq!(right.authorization().unwrap().profile, Profile::Read);
-    let (sent, received) = tokio::join!(left.send(b"existing grant is a snapshot"), right.recv());
-    sent.unwrap();
-    assert_eq!(received.unwrap(), b"existing grant is a snapshot");
-}
-
-#[tokio::test]
-async fn json_policy_is_used_by_the_tunnel_and_exposes_its_grant() {
     let alice = DeviceKey::from_seed(&[40; 32]);
     let bob = DeviceKey::from_seed(&[41; 32]);
-    let directory = tempfile::tempdir().unwrap();
-    let mut clients =
-        PairStore::<PairedClient>::open(directory.path().join("clients.json")).unwrap();
     clients
         .insert(PairedClient {
             public_key: alice.public_key(),
@@ -226,7 +191,30 @@ async fn json_policy_is_used_by_the_tunnel_and_exposes_its_grant() {
 }
 
 #[tokio::test]
-async fn forged_ed_identity_is_rejected_before_the_authorizer_is_called() {
+async fn tunnel_admission_uses_snapshot_grants_and_rejects_forged_identity() {
+    let alice = DeviceKey::from_seed(&[38; 32]);
+    let bob = DeviceKey::from_seed(&[39; 32]);
+    let alice_policy = DeviceListAuthorizer::new([entry(&bob, Profile::Edit)]).unwrap();
+    let bob_policy = DeviceListAuthorizer::new([entry(&alice, Profile::Read)]).unwrap();
+    let shared_bob_policy = bob_policy.clone();
+    let (left, right) = admit(&alice, &bob, &alice_policy, &shared_bob_policy).await;
+    let mut left = left.unwrap();
+    let mut right = right.unwrap();
+    let grant = right.authorization().unwrap();
+    assert_eq!(grant.id, alice.id());
+    assert_eq!(grant.public_key, alice.public_key());
+    assert_eq!(grant.profile, Profile::Read);
+    assert_eq!(left.authorization().unwrap().profile, Profile::Edit);
+    bob_policy.replace([]).unwrap();
+    let (new_left, new_right) = admit(&alice, &bob, &alice_policy, &shared_bob_policy).await;
+    assert!(matches!(new_left, Err(Error::UnpairedPeer)));
+    assert!(matches!(new_right, Err(Error::UnpairedPeer)));
+    assert_eq!(right.authorization().unwrap().profile, Profile::Read);
+    let (sent, received) = tokio::join!(left.send(b"existing grant is a snapshot"), right.recv());
+    sent.unwrap();
+    assert_eq!(received.unwrap(), b"existing grant is a snapshot");
+
+    // Forged identity payload during handshake is rejected before the authorizer runs.
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct CountingPolicy(AtomicUsize);
     impl PeerAuthorizer for CountingPolicy {
@@ -235,13 +223,11 @@ async fn forged_ed_identity_is_rejected_before_the_authorizer_is_called() {
             Some(Profile::Full)
         }
     }
-    let alice = DeviceKey::from_seed(&[42; 32]);
-    let bob = DeviceKey::from_seed(&[43; 32]);
     let forged = DeviceKey::from_seed(&[44; 32]);
     let policy = CountingPolicy(AtomicUsize::new(0));
-    let (left, right) = duplex(1024);
+    let (left_io, right_io) = duplex(1024);
     let malicious = async {
-        let mut io = ByteFrames::new(left);
+        let mut io = ByteFrames::new(left_io);
         let mut result = tunnel::exchange(&mut io, &alice, Side::Initiator, None)
             .await
             .unwrap();
@@ -260,7 +246,7 @@ async fn forged_ed_identity_is_rejected_before_the_authorizer_is_called() {
     };
     let (_, admitted) = tokio::join!(
         malicious,
-        tunnel::accept(ByteFrames::new(right), &bob, &policy)
+        tunnel::accept(ByteFrames::new(right_io), &bob, &policy)
     );
     assert!(matches!(admitted, Err(Error::UnpairedPeer)));
     assert_eq!(policy.0.load(Ordering::SeqCst), 0);

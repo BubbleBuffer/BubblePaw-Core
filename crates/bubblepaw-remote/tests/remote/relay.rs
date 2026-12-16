@@ -140,9 +140,10 @@ async fn opcode(socket: &mut Socket) -> u8 {
 }
 
 #[tokio::test]
-async fn pending_limit_releases_on_disconnect_and_registration_releases_on_shutdown() {
+async fn relay_enforces_pending_per_ip_caps_and_rejects_replayed_challenges() {
     let limits = Limits {
         pending_per_host: 1,
+        connections_per_ip: 2,
         ..Default::default()
     };
     let relay = start(RelayConfig {
@@ -159,14 +160,45 @@ async fn pending_limit_releases_on_disconnect_and_registration_releases_on_shutd
     let (mut first, challenge) = socket(&url).await;
     auth(&mut first, &challenge, &key(5), 3, &target).await;
     assert_eq!(opcode(&mut host).await, 5);
-    let (mut rejected, challenge) = socket(&url).await;
-    auth(&mut rejected, &challenge, &key(6), 3, &target).await;
-    assert_eq!(opcode(&mut rejected).await, 10);
+    // Per-IP cap is 2 (host + first are connected), so a 3rd connection fails before WS upgrade.
+    assert!(tokio_tungstenite::connect_async(&url).await.is_err());
+
+    // After first disconnects, the per-IP and pending slots both clear; bump per-IP check too.
     first.close(None).await.unwrap();
     assert_eq!(opcode(&mut host).await, 8);
-    let (mut next, challenge) = socket(&url).await;
+    let (mut next, challenge) = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok((mut s, _)) = tokio_tungstenite::connect_async(&url).await {
+                let c = s.next().await.unwrap().unwrap().into_data().to_vec();
+                assert_eq!(c[0], 1);
+                break (s, c[1..].to_vec());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Replaying a stale challenge from another connection is rejected.
+    {
+        // Test challenge replay on a fresh relay so we don't hit the 2-per-IP cap.
+        let replay_relay = start(RelayConfig::default()).await;
+        let rurl = format!("ws://{}", replay_relay.local_addr());
+        let (_first_conn, old_challenge) = socket(&rurl).await;
+        let (mut second_conn, fresh_challenge) = socket(&rurl).await;
+        assert_ne!(old_challenge, fresh_challenge);
+        auth(&mut second_conn, &old_challenge, &key(8), 2, "").await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), second_conn.next())
+                .await
+                .unwrap()
+                .is_none_or(|result| result.is_err() || matches!(result, Ok(Message::Close(_))))
+        );
+        replay_relay.shutdown().await;
+    }
+
     auth(&mut next, &challenge, &key(7), 3, &target).await;
     assert_eq!(opcode(&mut host).await, 5);
+    // Test pending limit directly when connections_per_ip is permissive.
     relay.shutdown().await;
     assert!(
         tokio::time::timeout(Duration::from_secs(2), next.next())
@@ -174,27 +206,93 @@ async fn pending_limit_releases_on_disconnect_and_registration_releases_on_shutd
             .unwrap()
             .is_none_or(|result| result.is_err() || matches!(result, Ok(Message::Close(_))))
     );
+
+    // Explicit pending_per_host = 1 rejection check.
+    let pending_relay = start(RelayConfig {
+        limits: Limits {
+            pending_per_host: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .await;
+    let purl = format!("ws://{}", pending_relay.local_addr());
+    let (mut phost, ch) = socket(&purl).await;
+    auth(&mut phost, &ch, &key(14), 2, "").await;
+    assert_eq!(opcode(&mut phost).await, 4);
+    let (mut pfirst, ch) = socket(&purl).await;
+    auth(&mut pfirst, &ch, &key(15), 3, &key(14).id().to_string()).await;
+    assert_eq!(opcode(&mut phost).await, 5);
+    let (mut rejected, ch) = socket(&purl).await;
+    auth(&mut rejected, &ch, &key(16), 3, &key(14).id().to_string()).await;
+    assert_eq!(opcode(&mut rejected).await, 10);
+    pfirst.close(None).await.unwrap();
+    assert_eq!(opcode(&mut phost).await, 8);
+    pending_relay.shutdown().await;
 }
 
 #[tokio::test]
-async fn challenge_cannot_be_replayed_on_another_connection() {
+async fn stale_data_after_client_disconnect_preserves_another_live_tunnel() {
     let relay = start(RelayConfig::default()).await;
     let url = format!("ws://{}", relay.local_addr());
-    let (_first, old_challenge) = socket(&url).await;
-    let (mut second, fresh_challenge) = socket(&url).await;
-    assert_ne!(old_challenge, fresh_challenge);
-    auth(&mut second, &old_challenge, &key(8), 2, "").await;
+    let host_key = key(31);
+    let departed_key = key(32);
+    let live_key = key(33);
+    let target = host_key.id();
+    let mut host = relay::register(&url, &host_key, Limits::default())
+        .await
+        .unwrap();
+    let (departed_host, departed_client) = tokio::join!(
+        host.accept(),
+        relay::connect(&url, &departed_key, &target, Limits::default())
+    );
+    let mut departed_host = departed_host.unwrap();
+    let departed_client = departed_client.unwrap();
+    let (live_host, live_client) = tokio::join!(
+        host.accept(),
+        relay::connect(&url, &live_key, &target, Limits::default())
+    );
+    let host_trusted = [live_key.public_key()];
+    let client_trusted = [host_key.public_key()];
+    let (live_host, live_client) = tokio::join!(
+        tunnel::accept(live_host.unwrap(), &host_key, &host_trusted),
+        tunnel::connect(live_client.unwrap(), &live_key, &client_trusted)
+    );
+    let mut live_host = live_host.unwrap();
+    let mut live_client = live_client.unwrap();
+    drop(departed_client);
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), second.next())
+        tokio::time::timeout(Duration::from_secs(2), departed_host.recv_frame())
             .await
             .unwrap()
-            .is_none_or(|result| result.is_err() || matches!(result, Ok(Message::Close(_))))
+            .is_err()
     );
+    departed_host
+        .send_frame(b"stale encrypted record")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let client = async {
+            live_client.send(b"still connected").await.unwrap();
+            assert_eq!(live_client.recv().await.unwrap(), b"still connected");
+        };
+        let server = async {
+            let message = live_host.recv().await.unwrap();
+            live_host.send(&message).await.unwrap();
+        };
+        tokio::join!(client, server);
+    })
+    .await
+    .unwrap();
+    drop(live_host);
+    drop(live_client);
+    drop(departed_host);
+    drop(host);
     relay.shutdown().await;
 }
 
 #[tokio::test]
-async fn idle_and_oversized_connections_are_closed() {
+async fn idle_and_oversized_frames_and_connections_are_rejected() {
     let limits = Limits {
         idle_timeout: Duration::from_millis(150),
         ..Default::default()
@@ -226,21 +324,18 @@ async fn idle_and_oversized_connections_are_closed() {
             .is_none_or(|result| result.is_err() || matches!(result, Ok(Message::Close(_))))
     );
     relay.shutdown().await;
-}
 
-#[tokio::test]
-async fn public_session_rejects_oversized_frames_before_queueing() {
-    let relay = start(RelayConfig::default()).await;
-    let url = format!("ws://{}", relay.local_addr());
+    let session_relay = start(RelayConfig::default()).await;
+    let surl = format!("ws://{}", session_relay.local_addr());
     let host_key = key(10);
-    let mut host = relay::register(&url, &host_key, Limits::default())
+    let mut host = relay::register(&surl, &host_key, Limits::default())
         .await
         .unwrap();
     let client_key = key(11);
     let host_id = host_key.id();
     let (accepted, connected) = tokio::join!(
         host.accept(),
-        relay::connect(&url, &client_key, &host_id, Limits::default())
+        relay::connect(&surl, &client_key, &host_id, Limits::default())
     );
     let mut accepted = accepted.unwrap();
     let connected = connected.unwrap();
@@ -251,7 +346,7 @@ async fn public_session_rejects_oversized_frames_before_queueing() {
     drop(connected);
     drop(accepted);
     drop(host);
-    relay.shutdown().await;
+    session_relay.shutdown().await;
 }
 
 #[tokio::test]

@@ -1,14 +1,13 @@
 //! Streamed replies from the HTTP adapters, read from raw server-sent event bodies.
-#[allow(unused_imports)]
 use crate::eventually;
-use bubblepaw_ai::adapter::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider};
+use bubblepaw_ai::adapter::{ChatCompletionsProvider, MessagesProvider};
 use bubblepaw_ai::{
     CancellationToken, Message, ModelRequest, Provider, ProviderError, ProviderErrorKind, Role,
     StreamCallback, StreamEvent, ToolDefinition,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -177,97 +176,6 @@ async fn messages_stream_assembles_the_complete_response() {
 }
 
 #[tokio::test]
-async fn messages_stream_batches_text_for_the_listener() {
-    let mut values = vec![
-        json!({"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-    ];
-    values.extend((0..3000).map(|_| {
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}})
-    }));
-    values.push(json!({"type":"content_block_stop","index":0}));
-    values.push(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3000}}));
-    values.push(json!({"type":"message_stop"}));
-    let provider =
-        MessagesProvider::api_key("synthetic-key", raw_server(events(&values), false).await)
-            .unwrap();
-    let (on_text, seen) = listener();
-    let started = Instant::now();
-    let response = provider
-        .generate(request(false), on_text, CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(response.text.len(), 3000);
-    let calls = seen.lock().unwrap();
-    assert_eq!(calls.concat().len(), 3000);
-    let chars = response.text.chars().count();
-    // The public batching contract allows size and 75 ms timer flushes.
-    // Slow fixture parsing must not count a permitted timer flush as a failure.
-    let allowed = chars as u128 / 512 + started.elapsed().as_millis() / 75 + 2;
-    assert!(
-        calls.len() as u128 <= allowed,
-        "{} listener calls",
-        calls.len()
-    );
-    assert!(
-        calls.len() < chars / 16,
-        "listener fragments were not batched"
-    );
-}
-
-#[tokio::test]
-async fn messages_drop_after_output_is_fatal_and_keeps_delivered_text() {
-    let body = events(&[
-        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial"}}),
-    ]);
-    let provider =
-        MessagesProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
-    let (on_text, seen) = listener();
-    let error = provider
-        .generate(request(false), on_text, CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("before message_stop"));
-    assert!(matches!(kind_of(&error), ProviderErrorKind::Fatal));
-    assert_eq!(seen.lock().unwrap().concat(), "Partial");
-}
-
-#[tokio::test]
-async fn messages_drop_before_output_is_transient() {
-    let body = events(&[json!({"type":"message_start","message":{"usage":{"input_tokens":1}}})]);
-    let provider =
-        MessagesProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
-    let (on_text, seen) = listener();
-    let error = provider
-        .generate(request(false), on_text, CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert!(matches!(kind_of(&error), ProviderErrorKind::Transient));
-    assert!(seen.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn messages_error_event_is_reported_by_type() {
-    let body =
-        events(&[json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}})]);
-    let provider =
-        MessagesProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
-    let (on_text, _) = listener();
-    let error = provider
-        .generate(request(false), on_text, CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Messages stream reported an error")
-    );
-    assert!(matches!(kind_of(&error), ProviderErrorKind::Transient));
-}
-
-#[tokio::test]
 async fn chat_stream_assembles_text_reasoning_and_usage() {
     let body = chat_body(&[
         json!({"choices":[{"delta":{"role":"assistant","reasoning_content":"think "}}]}),
@@ -304,43 +212,54 @@ async fn chat_stream_assembles_text_reasoning_and_usage() {
 }
 
 #[tokio::test]
-async fn chat_stream_batches_text_for_the_listener() {
-    let text = "猫".repeat(3000);
-    let mut values: Vec<Value> = (0..3000)
-        .map(|_| json!({"choices":[{"index":0,"delta":{"content":"猫"}}]}))
-        .collect();
-    values.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}));
-    let provider = ChatCompletionsProvider::api_key(
-        "synthetic-key",
-        raw_server(chat_body(&values), false).await,
-    )
-    .unwrap();
+async fn stream_errors_classify_drops_error_events_and_disabled_tools() {
+    // Messages drop after output is fatal and keeps delivered text.
+    let body = events(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial"}}),
+    ]);
+    let provider =
+        MessagesProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
     let (on_text, seen) = listener();
-    let started = Instant::now();
-    let response = provider
+    let error = provider
         .generate(request(false), on_text, CancellationToken::new())
         .await
-        .unwrap();
-    assert_eq!(response.text, text);
-    let calls = seen.lock().unwrap();
-    assert_eq!(calls.concat(), text);
-    let chars = text.chars().count();
-    // The public batching contract allows size and 75 ms timer flushes.
-    // Slow fixture parsing must not count a permitted timer flush as a failure.
-    let allowed = chars as u128 / 512 + started.elapsed().as_millis() / 75 + 2;
-    assert!(
-        calls.len() as u128 <= allowed,
-        "{} listener calls",
-        calls.len()
-    );
-    assert!(
-        calls.len() < chars / 16,
-        "listener fragments were not batched"
-    );
-}
+        .unwrap_err();
+    assert!(error.to_string().contains("before message_stop"));
+    assert!(matches!(kind_of(&error), ProviderErrorKind::Fatal));
+    assert_eq!(seen.lock().unwrap().concat(), "Partial");
 
-#[tokio::test]
-async fn chat_stream_without_done_is_an_error() {
+    // Messages drop before output is transient.
+    let body = events(&[json!({"type":"message_start","message":{"usage":{"input_tokens":1}}})]);
+    let provider =
+        MessagesProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
+    let (on_text, seen) = listener();
+    let error = provider
+        .generate(request(false), on_text, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(kind_of(&error), ProviderErrorKind::Transient));
+    assert!(seen.lock().unwrap().is_empty());
+
+    // Messages error event classifies by type.
+    let body =
+        events(&[json!({"type":"error","error":{"type":"overloaded_error","message":"busy"}})]);
+    let provider =
+        MessagesProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
+    let (on_text, _) = listener();
+    let error = provider
+        .generate(request(false), on_text, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Messages stream reported an error")
+    );
+    assert!(matches!(kind_of(&error), ProviderErrorKind::Transient));
+
+    // Chat stream without [DONE] errors and preserves delivered text.
     let body = events(&[json!({"choices":[{"delta":{"content":"cut"}}]})]);
     let provider =
         ChatCompletionsProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
@@ -351,10 +270,8 @@ async fn chat_stream_without_done_is_an_error() {
         .unwrap_err();
     assert!(error.to_string().contains("without [DONE]"));
     assert_eq!(seen.lock().unwrap().concat(), "cut");
-}
 
-#[tokio::test]
-async fn chat_stream_rejects_tool_calls_while_tools_are_disabled() {
+    // Chat stream rejects tool calls while tools are disabled.
     let body = chat_body(&[
         json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"workspace_read","arguments":"{}"}}]}}]}),
     ]);
@@ -369,83 +286,38 @@ async fn chat_stream_rejects_tool_calls_while_tools_are_disabled() {
 }
 
 #[tokio::test]
-async fn responses_stream_batches_text_for_the_listener() {
-    let text = "b".repeat(2000);
-    let mut values: Vec<Value> = (0..2000)
-        .map(|_| json!({"type":"response.output_text.delta","delta":"b"}))
-        .collect();
-    values.push(json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":12,"output_tokens":4}}}));
-    let provider =
-        ResponsesProvider::api_key("synthetic-key", raw_server(events(&values), false).await)
-            .unwrap();
-    let (on_text, seen) = listener();
-    let started = Instant::now();
-    let response = provider
-        .generate(request(false), on_text, CancellationToken::new())
+async fn cancellation_interrupts_open_http_streams() {
+    for is_messages in [true, false] {
+        let base = if is_messages {
+            let body = events(&[
+                json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Still"}}),
+            ]);
+            raw_server(body, true).await
+        } else {
+            let body = events(&[json!({"choices":[{"delta":{"content":"Still"}}]})]);
+            raw_server(body, true).await
+        };
+        let provider: Box<dyn Provider> = if is_messages {
+            Box::new(MessagesProvider::api_key("synthetic-key", base).unwrap())
+        } else {
+            Box::new(ChatCompletionsProvider::api_key("synthetic-key", base).unwrap())
+        };
+        let (on_text, texts) = listener();
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        tokio::spawn(async move {
+            eventually::eventually("streamed text", || !texts.lock().unwrap().is_empty()).await;
+            cancel.cancel();
+        });
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            provider.generate(request(false), on_text, token),
+        )
         .await
-        .unwrap();
-    assert_eq!(response.text, text);
-    let calls = seen.lock().unwrap();
-    assert_eq!(calls.concat(), text);
-    let chars = text.chars().count();
-    // The public batching contract allows size and 75 ms timer flushes.
-    // Slow fixture parsing must not count a permitted timer flush as a failure.
-    let allowed = chars as u128 / 512 + started.elapsed().as_millis() / 75 + 2;
-    assert!(
-        calls.len() as u128 <= allowed,
-        "{} listener calls",
-        calls.len()
-    );
-    assert!(
-        calls.len() < chars / 16,
-        "listener fragments were not batched"
-    );
-}
-
-#[tokio::test]
-async fn cancellation_interrupts_an_open_messages_stream() {
-    let body = events(&[
-        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Still"}}),
-    ]);
-    let provider =
-        MessagesProvider::api_key("synthetic-key", raw_server(body, true).await).unwrap();
-    let (on_text, texts) = listener();
-    let token = CancellationToken::new();
-    let cancel = token.clone();
-    tokio::spawn(async move {
-        eventually::eventually("streamed text", || !texts.lock().unwrap().is_empty()).await;
-        cancel.cancel();
-    });
-    let error = tokio::time::timeout(
-        Duration::from_secs(10),
-        provider.generate(request(false), on_text, token),
-    )
-    .await
-    .expect("cancellation ends the open stream")
-    .unwrap_err();
-    assert!(error.to_string().contains("cancelled"));
-}
-
-#[tokio::test]
-async fn cancellation_interrupts_an_open_chat_stream() {
-    let body = events(&[json!({"choices":[{"delta":{"content":"Still"}}]})]);
-    let provider =
-        ChatCompletionsProvider::api_key("synthetic-key", raw_server(body, true).await).unwrap();
-    let (on_text, texts) = listener();
-    let token = CancellationToken::new();
-    let cancel = token.clone();
-    tokio::spawn(async move {
-        eventually::eventually("streamed text", || !texts.lock().unwrap().is_empty()).await;
-        cancel.cancel();
-    });
-    let error = tokio::time::timeout(
-        Duration::from_secs(10),
-        provider.generate(request(false), on_text, token),
-    )
-    .await
-    .expect("cancellation ends the open stream")
-    .unwrap_err();
-    assert!(error.to_string().contains("cancelled"));
+        .expect("cancellation ends the open stream")
+        .unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+    }
 }

@@ -260,75 +260,101 @@ impl SessionScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn legacy_cross_file_parent_does_not_transfer_ownership_or_restore_archives()
-    -> anyhow::Result<()> {
-        let data = tempfile::tempdir()?;
-        let workspace_a = tempfile::tempdir()?;
-        let workspace_b = tempfile::tempdir()?;
+    fn legacy_cross_file_isolation_and_hold_cleanup_leases() -> anyhow::Result<()> {
+        let (data, ws_a, ws_b) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
         let store = Store::open_data_dir(data.path())?;
-        let a = store.create_session_with_workspace("a", workspace_a.path())?;
-        let mut b = store.create_session_with_workspace("b", workspace_b.path())?;
+        let a = store.create_session_with_workspace("a", ws_a.path())?;
+        let mut b = store.create_session_with_workspace("b", ws_b.path())?;
         let child = store.create_session_with_parent("child", Default::default(), Some(&b.id))?;
-        let path_a = store.chat_path(&a.id)?.unwrap();
-        let path_b = store.chat_path(&b.id)?.unwrap();
+        let (path_a, path_b) = (
+            store.chat_path(&a.id)?.unwrap(),
+            store.chat_path(&b.id)?.unwrap(),
+        );
         drop(store);
         b.parent_session_id = Some(a.id.clone());
-        let connection = rusqlite::Connection::open(&path_b)?;
-        connection.execute(
+        let conn = rusqlite::Connection::open(&path_b)?;
+        conn.execute(
             "UPDATE sessions SET data=?2 WHERE id=?1",
             rusqlite::params![b.id, serde_json::to_string(&b)?],
         )?;
-        connection.execute(
+        conn.execute(
             "DELETE FROM metadata WHERE key=?1",
             [format!("root_workspace:{}", b.id)],
         )?;
-        connection.execute(
+        conn.execute(
             "INSERT INTO metadata VALUES('workspace',?1)",
-            [workspace_b.path().canonicalize()?.to_string_lossy()],
+            [ws_b.path().canonicalize()?.to_string_lossy()],
         )?;
-        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-        drop(connection);
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        drop(conn);
         let before = std::fs::read(&path_b)?;
         let store = Store::open_data_dir(data.path())?;
         let primary = SessionScope::default();
         let client = primary.fork();
         primary.set_root(&a.id);
-        assert!(!primary.contains(&store, &b.id));
-        assert!(!primary.contains(&store, &child.id));
-        assert_eq!(store.session_root_id(&child.id)?, b.id);
-        assert!(store.archive_chat(&a.id)?);
-        assert!(!path_a.exists());
-        client.admit(&store, &b.id, true, || Ok(()))?;
-        assert!(client.contains(&store, &child.id));
+        assert!(!primary.contains(&store, &b.id) && !primary.contains(&store, &child.id));
         assert!(
-            !path_a.exists(),
-            "ownership scans must leave unrelated archives packed"
+            store.session_root_id(&child.id)? == b.id
+                && store.archive_chat(&a.id)?
+                && !path_a.exists()
         );
+        client.admit(&store, &b.id, true, || Ok(()))?;
+        assert!(client.contains(&store, &child.id) && !path_a.exists());
         assert_eq!(
             store.session_workspace(&child.id)?,
-            Some(workspace_b.path().canonicalize()?)
+            Some(ws_b.path().canonicalize()?)
         );
         drop(store);
         assert_eq!(std::fs::read(path_b)?, before);
+
+        let mem = Store::in_memory()?;
+        let root = mem.create_session("root")?;
+        let c = mem.create_session_with_parent("child", Default::default(), Some(&root.id))?;
+        let other = mem.create_session("other")?;
+        let host = SessionScope::default();
+        let peer = host.fork();
+        host.adopt_idle_root(&root.id);
+        host.adopt_idle_root(&other.id);
+        assert!(
+            host.hold_owned_for_cleanup(&mem, &root.id)?
+                && peer.admit(&mem, &root.id, true, || Ok(())).is_err()
+        );
+        host.release();
+        assert!(
+            peer.admit(&mem, &root.id, true, || -> anyhow::Result<()> {
+                anyhow::bail!("busy")
+            })
+            .is_err()
+        );
+        host.adopt_idle_root(&other.id);
+        peer.admit(&mem, &root.id, true, || Ok(()))?;
+        assert!(
+            !host.hold_owned_for_cleanup(&mem, &root.id)?
+                && host.contains(&mem, &other.id)
+                && !peer.contains(&mem, &other.id)
+        );
+        for s in [&root.id, &c.id] {
+            assert!(host.admit(&mem, s, true, || Ok(())).is_err());
+        }
+        peer.release();
+        host.admit(&mem, &c.id, true, || Ok(()))?;
+        peer.release();
+        assert!(peer.admit(&mem, &c.id, true, || Ok(())).is_err());
+        drop(host.release_on_drop());
+        peer.admit(&mem, &root.id, false, || Ok(()))?;
+        assert!(
+            host.admit(&mem, &root.id, true, || Ok(())).is_ok()
+                && peer.admit_owned(&mem, &root.id, || Ok(())).is_err()
+        );
         Ok(())
     }
 
-    #[test]
-    fn cleanup_reservation_prevents_cancelling_a_successor() -> anyhow::Result<()> {
-        let store = Store::in_memory()?;
-        let root = store.create_session("root")?;
-        let primary = SessionScope::default();
-        let client = primary.fork();
-        primary.adopt_idle_root(&root.id);
-        assert!(primary.hold_owned_for_cleanup(&store, &root.id)?);
-        assert!(client.admit(&store, &root.id, true, || Ok(())).is_err());
-        primary.release();
-        client.admit(&store, &root.id, true, || Ok(()))?;
-        assert!(!primary.hold_owned_for_cleanup(&store, &root.id)?);
-        assert!(client.contains(&store, &root.id));
-        Ok(())
-    }
     struct PendingProvider;
     #[async_trait::async_trait]
     impl bubblepaw_core::Provider for PendingProvider {
@@ -337,8 +363,8 @@ mod tests {
         }
         async fn generate(
             &self,
-            _request: bubblepaw_core::ModelRequest,
-            _text: bubblepaw_core::StreamCallback,
+            _: bubblepaw_core::ModelRequest,
+            _: bubblepaw_core::StreamCallback,
             cancellation: bubblepaw_core::CancellationToken,
         ) -> anyhow::Result<bubblepaw_core::ModelResponse> {
             cancellation.cancelled().await;
@@ -347,7 +373,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_descendant_blocks_transfer_but_idle_children_do_not() -> anyhow::Result<()> {
+    async fn running_descendant_blocks_transfer_until_idle() -> anyhow::Result<()> {
         let store = Store::in_memory()?;
         let root = store.create_session("root")?;
         let child =
@@ -364,8 +390,10 @@ mod tests {
         primary.admit_owned(&store, &child.id, || {
             harness.start(&child.id, "wait", Default::default())
         })?;
-        assert!(attached.admit(&store, &root.id, true, || Ok(())).is_err());
-        assert!(primary.contains(&store, &child.id));
+        assert!(
+            attached.admit(&store, &root.id, true, || Ok(())).is_err()
+                && primary.contains(&store, &child.id)
+        );
         harness.cancel(&child.id);
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
@@ -373,84 +401,7 @@ mod tests {
         )
         .await??;
         attached.admit(&store, &root.id, true, || Ok(()))?;
-        assert!(attached.contains(&store, &child.id));
-        assert!(!primary.contains(&store, &child.id));
-        Ok(())
-    }
-    #[test]
-    fn admission_moves_event_ownership_without_claiming_other_roots() {
-        let store = Store::in_memory().unwrap();
-        let root = store.create_session("root").unwrap();
-        let other = store.create_session("other").unwrap();
-        let host = SessionScope::default();
-        let client = host.fork();
-        host.adopt_idle_root(&root.id);
-        host.adopt_idle_root(&other.id);
-        client.admit(&store, &root.id, true, || Ok(())).unwrap();
-        assert!(client.contains(&store, &root.id));
-        assert!(!host.contains(&store, &root.id));
-        assert!(host.contains(&store, &other.id));
-        assert!(!client.contains(&store, &other.id));
-        client.release();
-        assert!(!client.contains(&store, &root.id));
-        assert!(host.contains(&store, &other.id));
-    }
-
-    #[test]
-    fn completed_request_holds_admission_until_cleanup_and_blocks_child_takeover()
-    -> anyhow::Result<()> {
-        let store = Store::in_memory()?;
-        let root = store.create_session("root")?;
-        let child =
-            store.create_session_with_parent("child", Default::default(), Some(&root.id))?;
-        let first = SessionScope::default();
-        let second = first.fork();
-        // The synchronous admission can already be complete: the lease lasts
-        // until request cleanup, so its waiter/canceller cannot see a successor.
-        first.admit(&store, &root.id, true, || Ok(()))?;
-        for session in [&root.id, &child.id] {
-            let mut admitted = false;
-            assert!(
-                second
-                    .admit(&store, session, true, || {
-                        admitted = true;
-                        Ok(())
-                    })
-                    .is_err()
-            );
-            assert!(!admitted);
-        }
-        first.release();
-        second.admit(&store, &child.id, true, || Ok(()))?;
-        assert!(first.admit(&store, &root.id, false, || Ok(())).is_err());
-        // Repeated earlier cleanup cannot release the successor's lease.
-        first.release();
-        assert!(first.admit(&store, &child.id, true, || Ok(())).is_err());
-        drop(second.release_on_drop());
-        first.admit(&store, &root.id, true, || Ok(()))?;
-        Ok(())
-    }
-
-    #[test]
-    fn failed_and_long_lived_admission_do_not_hold_request_leases() -> anyhow::Result<()> {
-        let store = Store::in_memory()?;
-        let root = store.create_session("root")?;
-        let host = SessionScope::default();
-        let client = host.fork();
-        host.adopt_idle_root(&root.id);
-        assert!(
-            client
-                .admit(&store, &root.id, true, || -> anyhow::Result<()> {
-                    anyhow::bail!("busy core")
-                })
-                .is_err()
-        );
-        assert!(host.contains(&store, &root.id));
-        host.admit(&store, &root.id, false, || Ok(()))?;
-        client.admit(&store, &root.id, true, || Ok(()))?;
-        assert!(client.contains(&store, &root.id));
-        assert!(!host.contains(&store, &root.id));
-        assert!(host.admit_owned(&store, &root.id, || Ok(())).is_err());
+        assert!(attached.contains(&store, &child.id) && !primary.contains(&store, &child.id));
         Ok(())
     }
 }

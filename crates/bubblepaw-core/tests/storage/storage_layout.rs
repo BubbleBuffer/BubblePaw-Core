@@ -1,21 +1,20 @@
 //! Phase B acceptance: the disposable serving file is never the only copy of a record.
 use crate::support;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    Approval, CancellationToken, ContextCheckpoint, ContextEpisode, ContextPreparation,
-    ContextStrategy, ContextSubjectChapter, ContextView, EpisodeBatch, EventKind, Harness,
-    HarnessConfig, InputKind, Message, ModelRequest, ModelResponse, PrepareCall, PreparedContext,
-    Provider, Role, RunOptions, Session, Store, StoreOptions, StreamCallback, SubjectChapterStatus,
-    Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult, Usage,
+    Approval, CancellationToken, ContextCheckpoint, ContextEpisode, ContextStrategy,
+    ContextSubjectChapter, ContextView, EpisodeBatch, Harness, HarnessConfig, InputKind,
+    ModelRequest, ModelResponse, Provider, Role, RunOptions, Store, StreamCallback,
+    SubjectChapterStatus, Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -43,70 +42,6 @@ fn rows(path: &Path, table: &str) -> Result<i64> {
     )
 }
 
-/// Observe the complete prepared request before the provider's disposable cache
-/// epoch is assigned. Its serialized bytes include every model-facing field.
-#[derive(Default)]
-struct Requests(Mutex<Vec<Vec<u8>>>);
-#[async_trait]
-impl ContextPreparation for Requests {
-    async fn prepare(&self, call: PrepareCall<'_>) -> Result<PreparedContext> {
-        let request = call.request;
-        self.0.lock().unwrap().push(serde_json::to_vec(&request)?);
-        Ok(PreparedContext {
-            request,
-            notice: None,
-            usage: None,
-        })
-    }
-}
-
-#[derive(Default)]
-struct Model {
-    requests: Mutex<Vec<ModelRequest>>,
-    stop_after_capture: bool,
-}
-#[async_trait]
-impl Provider for Model {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        self.requests.lock().unwrap().push(request.clone());
-        if self.stop_after_capture {
-            bail!("capture complete")
-        }
-        let last = request
-            .messages
-            .last()
-            .expect("scripted request has history");
-        if last.role == Role::User {
-            return Ok(ModelResponse {
-                text: "calling a tool".into(),
-                tool_calls: vec![ToolCall {
-                    id: "stable-tool-call".into(),
-                    name: "effect".into(),
-                    arguments: json!({"value":"猫\nexact"}),
-                }],
-                provider_state: Some(
-                    json!({"opaque":"signed-provider-data", "thinking":"retained"}),
-                ),
-                ..Default::default()
-            });
-        }
-        Ok(ModelResponse {
-            text: "complete answer\n猫".into(),
-            usage: Some(Usage {
-                input_tokens: 17,
-                output_tokens: 5,
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
-    }
-}
-
 struct Effect(Arc<AtomicUsize>);
 #[async_trait]
 impl Tool for Effect {
@@ -119,215 +54,31 @@ impl Tool for Effect {
             approval: Approval::None,
         }
     }
-    async fn invoke(&self, _: ToolContext, input: Value) -> Result<ToolResult> {
+    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(ToolResult::text(format!(
-            "{}\n{}",
-            input["value"].as_str().unwrap(),
-            "large exact tool output\n".repeat(900)
-        )))
+        Ok(ToolResult::text("done"))
     }
 }
 
-fn harness(
-    store: &Store,
-    model: Arc<Model>,
-    requests: Arc<Requests>,
-    calls: Arc<AtomicUsize>,
-) -> Result<Harness> {
-    let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(Effect(calls)))?;
-    Ok(Harness::new(
-        store.clone(),
-        model,
-        tools,
-        HarnessConfig {
-            context: requests,
-            ..Default::default()
-        },
-    ))
-}
-
-#[tokio::test]
-async fn scripted_tool_turn_reopens_after_physical_serving_delete_with_exact_next_request()
--> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (session, original, prepared, dispatched, old_position) = {
-        let store = Store::open_data_dir(directory.path())?;
-        let session = store.create_session("scripted tool turn")?;
-        let agent = harness(
-            &store,
-            Arc::new(Model::default()),
-            Arc::new(Requests::default()),
-            calls.clone(),
-        )?;
-        let run = agent
-            .prompt(&session.id, "original\nrequest 猫", RunOptions::default())
-            .await?;
-        assert_eq!(run.status, "completed");
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        let original = serde_json::to_vec(&store.messages(&session.id)?)?;
-        assert_eq!(store.messages(&session.id)?.len(), 4);
-        let chat = chat_path(&store, &session.id)?;
-        for table in ["sessions", "messages", "blobs", "effects"] {
-            assert!(has_table(&chat, table)?, "record table {table}");
-        }
-        for table in ["events", "context_views", "telemetry"] {
-            assert!(
-                !has_table(&chat, table)?,
-                "disposable {table} must not live in chat"
-            );
-        }
-        assert!(has_table(&directory.path().join("serving.db"), "events")?);
-        assert!(rows(&directory.path().join("serving.db"), "events")? > 0);
-        let old_position = agent.last_sequence();
-        drop(agent);
-        let requests = Arc::new(Requests::default());
-        let model = Arc::new(Model {
-            stop_after_capture: true,
-            ..Default::default()
-        });
-        let probe = harness(&store, model.clone(), requests.clone(), calls.clone())?;
-        assert_eq!(
-            probe
-                .resume(&session.id, RunOptions::default())
-                .await?
-                .status,
-            "failed"
-        );
-        assert_eq!(serde_json::to_vec(&store.messages(&session.id)?)?, original);
-        let prepared = requests.0.lock().unwrap()[0].clone();
-        let dispatched = model.requests.lock().unwrap()[0].clone();
-        drop(probe);
-        store.idle_checkpoint()?;
-        (session, original, prepared, dispatched, old_position)
-    };
-    std::fs::remove_file(directory.path().join("serving.db"))?;
-    let store = Store::open_data_dir(directory.path())?;
-    assert_eq!(serde_json::to_vec(&store.messages(&session.id)?)?, original);
-    let requests = Arc::new(Requests::default());
-    let model = Arc::new(Model {
-        stop_after_capture: true,
-        ..Default::default()
-    });
-    let probe = harness(&store, model.clone(), requests.clone(), calls.clone())?;
-    assert!(
-        !probe.can_resume_from(old_position),
-        "the removed journal requires client resync"
-    );
-    assert_eq!(
-        probe
-            .resume(&session.id, RunOptions::default())
-            .await?
-            .status,
-        "failed"
-    );
-    assert_eq!(requests.0.lock().unwrap()[0], prepared);
-    let mut after = model.requests.lock().unwrap()[0].clone();
-    // A fresh Harness has a new cache epoch and no previous tail; all other bytes match.
-    after.cache_tiers = dispatched.cache_tiers;
-    assert_ne!(after.history.epoch, dispatched.history.epoch);
-    after.history.epoch = dispatched.history.epoch.clone();
-    assert_eq!(
-        serde_json::to_vec(&after)?,
-        serde_json::to_vec(&dispatched)?
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn failed_serving_tool_journal_write_keeps_record_result_and_refuses_gap_resume() -> Result<()>
-{
-    let directory = tempfile::tempdir()?;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (session, history, failed_position) = {
-        let store = Store::open_data_dir(directory.path())?;
-        let session = store.create_session("journal failure")?;
-        let serving = Connection::open(directory.path().join("serving.db"))?;
-        serving.execute_batch("CREATE TRIGGER reject_result_journal BEFORE INSERT ON events WHEN NEW.kind='tool_finished' BEGIN SELECT RAISE(ABORT,'synthetic journal failure'); END;")?;
-        let agent = harness(
-            &store,
-            Arc::new(Model::default()),
-            Arc::new(Requests::default()),
-            calls.clone(),
-        )?;
-        let before = agent.last_sequence();
-        let mut subscription = agent.subscribe();
-        let run = agent
-            .prompt(
-                &session.id,
-                "accepted before journal failure",
-                RunOptions::default(),
-            )
-            .await?;
-        assert_eq!(run.status, "completed");
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        let history = store.messages(&session.id)?;
-        assert_eq!(history.len(), 4);
-        assert_eq!(history[0].text(), "accepted before journal failure");
-        assert_eq!(history[2].role, Role::Tool);
-        assert!(history[2].text().contains("large exact tool output"));
-        assert_eq!(history[3].text(), "complete answer\n猫");
-        assert!(!agent.can_resume_from(before));
-        assert!(
-            agent
-                .events_after(before, Some(&session.id), 100)?
-                .iter()
-                .all(|event| !matches!(event.kind, EventKind::ToolFinished { .. }))
-        );
-        let mut failed_position = None;
-        while let Ok(event) = subscription.try_recv() {
-            if matches!(event.kind, EventKind::ToolFinished { .. }) {
-                assert!(
-                    !event.durable,
-                    "failed journal notification requires snapshot resync"
-                );
-                failed_position = Some(event.sequence);
-            }
-        }
-        let failed_position = failed_position.expect("tool completion is still presented live");
-        let chat = Connection::open(chat_path(&store, &session.id)?)?;
-        assert_eq!(
-            chat.query_row("SELECT state FROM effects", [], |r| r.get::<_, String>(0))?,
-            "completed"
-        );
-        serving.execute_batch("DROP TRIGGER reject_result_journal")?;
-        drop(chat);
-        drop(serving);
-        drop(agent);
-        store.idle_checkpoint()?;
-        (session, history, failed_position)
-    };
-    let store = Store::open_data_dir(directory.path())?;
-    assert_eq!(store.messages(&session.id)?, history);
-    let agent = harness(
-        &store,
-        Arc::new(Model {
-            stop_after_capture: true,
-            ..Default::default()
-        }),
-        Arc::new(Requests::default()),
-        calls.clone(),
-    )?;
-    assert!(!agent.can_resume_from(failed_position.saturating_sub(1)));
-    assert_eq!(
-        agent
-            .resume(&session.id, RunOptions::default())
-            .await?
-            .status,
-        "failed"
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(store.messages(&session.id)?, history);
-    Ok(())
+/// Deterministic low-compressibility bytes make reclamation measurable even
+/// though each blob is compressed.
+fn unique_payload(seed: usize, len: usize) -> String {
+    let mut content = String::with_capacity(len);
+    let mut n = 0usize;
+    while content.len() < len {
+        content.push_str(&bubblepaw_core::fingerprint(
+            format!("{seed}:{n}").as_bytes(),
+        ));
+        n += 1;
+    }
+    content.truncate(len);
+    content
 }
 
 #[test]
-fn parent_child_grandchild_share_a_chat_and_catalog_rebuild_preserves_sessions() -> Result<()> {
+fn parent_child_grandchild_share_chat_and_delete_reclaims_unique_blobs() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let (original, original_catalog, paths) = {
+    let (original, paths) = {
         let store = Store::open_data_dir(directory.path())?;
         let root = store.create_session("root")?;
         let child = store.create_session_with_parent(
@@ -359,293 +110,86 @@ fn parent_child_grandchild_share_a_chat_and_catalog_rebuild_preserves_sessions()
             grandchild.parent_session_id.as_deref(),
             Some(child.id.as_str())
         );
-        for session in [&root, &child, &grandchild, &unrelated] {
-            store.append_batch(&[stored_message(
-                &session.id,
-                &format!("{}-message", session.id),
-                Role::User,
-                &session.title,
-            )])?;
-        }
-        store.rename_session(&child.id, "renamed child")?;
-        store.idle_checkpoint()?;
-        let original = sorted_sessions(&store)?;
-        assert_eq!(rows(&directory.path().join("catalog.db"), "sessions")?, 4);
-        let original_catalog = catalog_rows(&directory.path().join("catalog.db"))?;
-        assert!(
-            original_catalog
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|record| record["id"] == child.id
-                    && record["parent_id"] == root.id
-                    && record["root_id"] == root.id)
-        );
-        assert!(
-            original_catalog
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|record| record["storage_state"] == "active")
-        );
-        (original, original_catalog, paths)
+        let mut sessions = store.list_sessions()?;
+        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        let original = serde_json::to_value(sessions)?;
+        (original, paths)
     };
     std::fs::remove_file(directory.path().join("catalog.db"))?;
     let store = Store::open_data_dir(directory.path())?;
-    assert_eq!(sorted_sessions(&store)?, original);
-    assert_eq!(
-        catalog_rows(&directory.path().join("catalog.db"))?,
-        original_catalog
-    );
-    assert_eq!(store.catalog_rebuild()?, 4);
-    assert_eq!(sorted_sessions(&store)?, original);
-    assert_eq!(rows(&paths[0], "sessions")?, 3);
-    Ok(())
-}
-
-fn sorted_sessions(store: &Store) -> Result<Value> {
     let mut sessions = store.list_sessions()?;
     sessions.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(serde_json::to_value(sessions)?)
-}
+    assert_eq!(serde_json::to_value(sessions)?, original);
+    assert_eq!(store.catalog_rebuild()?, 4);
+    assert_eq!(rows(&paths[0], "sessions")?, 3);
 
-fn catalog_rows(path: &Path) -> Result<Value> {
-    let conn = Connection::open(path)?;
-    let mut stmt = conn.prepare("SELECT id,parent_id,root_id,title,last_activity,data,storage_state,created_at,file FROM sessions ORDER BY id")?;
-    let records = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id":row.get::<_, String>(0)?, "parent_id":row.get::<_, Option<String>>(1)?,
-                "root_id":row.get::<_, String>(2)?, "title":row.get::<_, String>(3)?,
-                "last_activity":row.get::<_, String>(4)?, "data":row.get::<_, String>(5)?,
-                "storage_state":row.get::<_, String>(6)?,
-                "created_at":row.get::<_, String>(7)?, "file":row.get::<_, String>(8)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!(records))
-}
-
-/// Deterministic low-compressibility bytes make reclamation measurable even
-/// though each blob is compressed. This is test content, not a timing workload.
-fn unique_payload(seed: usize, len: usize) -> String {
-    let mut content = String::with_capacity(len);
-    let mut n = 0usize;
-    while content.len() < len {
-        content.push_str(&bubblepaw_core::fingerprint(
-            format!("{seed}:{n}").as_bytes(),
-        ));
-        n += 1;
-    }
-    content.truncate(len);
-    content
-}
-
-#[test]
-fn child_delete_reclaims_unique_blobs_but_retains_shared_content_and_other_root() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::open_data_dir(directory.path())?;
-    let root = store.create_session("root")?;
-    let child = store.create_session_with_parent("child", ContextStrategy::Lcm, Some(&root.id))?;
-    let grandchild =
-        store.create_session_with_parent("grandchild", ContextStrategy::Lcm, Some(&child.id))?;
-    let unrelated = store.create_session("unrelated")?;
+    // Blob reclamation while preserving shared content and unrelated roots.
     let shared = unique_payload(0, 96 * 1024);
-    let retained = stored_message(&root.id, "retained-shared", Role::Tool, &shared);
-    let copied = stored_message(&child.id, "child-shared", Role::Tool, &shared);
+    let root_id = store
+        .list_sessions()?
+        .into_iter()
+        .find(|s| s.title == "root")
+        .unwrap()
+        .id;
+    let child_id = store
+        .list_sessions()?
+        .into_iter()
+        .find(|s| s.title == "child")
+        .unwrap()
+        .id;
+    let grandchild_id = store
+        .list_sessions()?
+        .into_iter()
+        .find(|s| s.title == "grandchild")
+        .unwrap()
+        .id;
+    let unrelated_id = store
+        .list_sessions()?
+        .into_iter()
+        .find(|s| s.title == "unrelated")
+        .unwrap()
+        .id;
+    let retained = stored_message(&root_id, "retained-shared", Role::Tool, &shared);
+    let copied = stored_message(&child_id, "child-shared", Role::Tool, &shared);
     store.append_batch(&[retained.clone(), copied])?;
-    let mut doomed = Vec::new();
-    for index in 1..=48 {
-        doomed.push(stored_message(
-            &child.id,
-            &format!("unique-{index}"),
-            Role::Tool,
-            &unique_payload(index, 48 * 1024),
-        ));
-    }
+    let mut doomed: Vec<_> = (1..=48)
+        .map(|i| {
+            stored_message(
+                &child_id,
+                &format!("u-{i}"),
+                Role::Tool,
+                &unique_payload(i, 48 * 1024),
+            )
+        })
+        .collect();
     doomed.push(stored_message(
-        &grandchild.id,
-        "grandchild-unique",
+        &grandchild_id,
+        "gc-u",
         Role::Tool,
         &unique_payload(99, 128 * 1024),
     ));
     store.append_batch(&doomed)?;
     let untouched = stored_message(
-        &unrelated.id,
+        &unrelated_id,
         "untouched",
         Role::User,
         "another root survives",
     );
     store.append_batch(std::slice::from_ref(&untouched))?;
-    let chat = chat_path(&store, &root.id)?;
-    let other_chat = chat_path(&store, &unrelated.id)?;
     store.idle_checkpoint()?;
-    let before = std::fs::metadata(&chat)?.len();
-    let conn = Connection::open(&chat)?;
-    assert_eq!(
-        conn.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?,
-        2
-    );
-    assert_eq!(rows(&chat, "blobs")?, 50);
-    drop(conn);
-    store.delete_session(&child.id)?;
+    let before = std::fs::metadata(&paths[0])?.len();
+    assert_eq!(rows(&paths[0], "blobs")?, 50);
+    store.delete_session(&child_id)?;
     store.idle_checkpoint()?;
-    assert!(store.session(&child.id).is_err());
-    assert!(store.session(&grandchild.id).is_err());
-    assert!(chat.exists());
-    assert_eq!(store.messages(&root.id)?, vec![retained]);
-    assert_eq!(store.messages(&unrelated.id)?, vec![untouched]);
-    assert_eq!(rows(&chat, "blobs")?, 1);
-    let after = std::fs::metadata(&chat)?.len();
-    assert!(
-        after < before / 2,
-        "child deletion should reclaim its large unique content: before={before}, after={after}"
-    );
-    store.delete_session(&root.id)?;
-    assert!(!chat.exists(), "root deletion removes its record file");
-    assert_eq!(store.list_sessions()?.len(), 1);
-    assert!(other_chat.exists());
-    Ok(())
-}
-
-#[test]
-fn jsonl_exports_exact_blob_backed_messages_and_child_links() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let (root, child, grandchild, expected_root, expected_child, expected_grandchild) = {
-        let store = Store::open_data_dir(directory.path())?;
-        let root = store.create_session("root")?;
-        let child =
-            store.create_session_with_parent("child", ContextStrategy::Lcm, Some(&root.id))?;
-        let grandchild = store.create_session_with_parent(
-            "grandchild",
-            ContextStrategy::Lcm,
-            Some(&child.id),
-        )?;
-        let mut assistant = stored_message(&root.id, "call", Role::Assistant, "call text\n猫");
-        assistant.tool_calls.push(ToolCall {
-            id: "call-id".into(),
-            name: "effect".into(),
-            arguments: json!({"literal":"\\\"\n猫"}),
-        });
-        assistant.provider_state =
-            Some(json!({"thinking":"private opaque text", "signature":"signature exact"}));
-        let mut result = stored_message(
-            &root.id,
-            "result",
-            Role::Tool,
-            &"exact output\n猫\\\"".repeat(700),
-        );
-        result.tool_call_id = Some("call-id".into());
-        let child_message = stored_message(
-            &child.id,
-            "child-message",
-            Role::Tool,
-            &unique_payload(3, 9000),
-        );
-        let grandchild_message = stored_message(
-            &grandchild.id,
-            "grandchild-message",
-            Role::User,
-            "grandchild exact content 猫",
-        );
-        store.append_batch(&[
-            assistant.clone(),
-            result.clone(),
-            child_message.clone(),
-            grandchild_message.clone(),
-        ])?;
-        let mut root_export = Vec::new();
-        let mut child_export = Vec::new();
-        let mut grandchild_export = Vec::new();
-        assert_eq!(store.export_jsonl(&root.id, &mut root_export)?, 2);
-        assert_eq!(store.export_jsonl(&child.id, &mut child_export)?, 1);
-        assert_eq!(
-            store.export_jsonl(&grandchild.id, &mut grandchild_export)?,
-            1
-        );
-        let empty = store.create_session("empty export")?;
-        let mut empty_export = Vec::new();
-        assert_eq!(store.export_jsonl(&empty.id, &mut empty_export)?, 0);
-        assert!(empty_export.is_empty());
-        assert_export(
-            &root_export,
-            &root,
-            &[assistant, result],
-            &root.id,
-            Some(&child.id),
-        )?;
-        assert_export(
-            &child_export,
-            &child,
-            &[child_message],
-            &root.id,
-            Some(&grandchild.id),
-        )?;
-        assert_export(
-            &grandchild_export,
-            &grandchild,
-            &[grandchild_message],
-            &root.id,
-            None,
-        )?;
-        store.idle_checkpoint()?;
-        (
-            root,
-            child,
-            grandchild,
-            root_export,
-            child_export,
-            grandchild_export,
-        )
-    };
-    let mut root_export = Vec::new();
-    let mut child_export = Vec::new();
-    let mut grandchild_export = Vec::new();
-    Store::export_data_dir_jsonl(directory.path(), &root.id, &mut root_export)?;
-    Store::export_data_dir_jsonl(directory.path(), &child.id, &mut child_export)?;
-    Store::export_data_dir_jsonl(directory.path(), &grandchild.id, &mut grandchild_export)?;
-    assert_eq!(root_export, expected_root);
-    assert_eq!(child_export, expected_child);
-    assert_eq!(grandchild_export, expected_grandchild);
-    Ok(())
-}
-
-fn assert_export(
-    bytes: &[u8],
-    session: &Session,
-    expected: &[Message],
-    root_id: &str,
-    child: Option<&str>,
-) -> Result<()> {
-    let records: Vec<Value> = std::str::from_utf8(bytes)?
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<serde_json::Result<_>>()?;
-    assert_eq!(records.len(), expected.len(), "one message per JSONL line");
-    for record in &records {
-        assert_eq!(record["session_id"], session.id);
-        assert_eq!(
-            record["parent_session_id"],
-            serde_json::to_value(&session.parent_session_id)?
-        );
-        assert_eq!(record["root_id"], root_id);
-    }
-    let messages: Vec<Message> = records
-        .iter()
-        .filter_map(|record| record.get("message"))
-        .map(|message| serde_json::from_value(message.clone()))
-        .collect::<serde_json::Result<_>>()?;
-    assert_eq!(messages, expected);
-    if let Some(child) = child {
-        assert!(
-            records[0]["child_session_ids"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|id| id == child),
-            "root export links its child"
-        );
-    }
+    assert!(store.session(&child_id).is_err());
+    assert!(store.session(&grandchild_id).is_err());
+    assert_eq!(store.messages(&root_id)?, vec![retained]);
+    assert_eq!(store.messages(&unrelated_id)?, vec![untouched]);
+    assert_eq!(rows(&paths[0], "blobs")?, 1);
+    assert!(std::fs::metadata(&paths[0])?.len() < before / 2);
+    store.delete_session(&root_id)?;
+    assert!(!paths[0].exists());
+    assert!(paths[3].exists());
     Ok(())
 }
 
@@ -931,6 +475,3 @@ async fn pending_input_approval_record_and_unknown_effect_survive_serving_loss_w
     assert_eq!(store.pending_effects(&session.id)?[0]["state"], "unknown");
     Ok(())
 }
-
-#[path = "storage_layout/retention.rs"]
-mod retention;

@@ -1,6 +1,4 @@
 use super::{CodeMode, View, view::WaitKind};
-#[cfg(feature = "net")]
-use crate::net::{SearchBackend, WebConfig, register_fetch_search_tools};
 use crate::{
     artifacts::ArtifactStore,
     config::ExecConfig,
@@ -16,13 +14,11 @@ use bubblepaw_core::{
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
-#[cfg(feature = "net")]
-mod net_tests;
 mod support;
 use support::{Fixture, IDLE, controlled_poll_command, sleep_command, timed_command};
 
 #[test]
-fn only_blocking_exec_calls_are_sync_waits() {
+fn wait_kind_and_steer_backgrounding_rules() {
     for input in [
         json!({"command":"x"}),
         json!({"command":"x","yieldMs":25}),
@@ -60,10 +56,7 @@ fn only_blocking_exec_calls_are_sync_waits() {
             WaitKind::Operation
         );
     }
-}
 
-#[test]
-fn exec_only_steer_preserves_cell_but_pending_ordinary_callbacks_and_queued_waits_detach() {
     let view = || View {
         execution_id: Some("cell".into()),
         waiting: 1,
@@ -71,8 +64,7 @@ fn exec_only_steer_preserves_cell_but_pending_ordinary_callbacks_and_queued_wait
         ..Default::default()
     };
     let mut exec_only = view();
-    assert!(!exec_only.background_on_steer());
-    assert!(!exec_only.background);
+    assert!(!exec_only.background_on_steer() && !exec_only.background);
     // A host-completed ordinary operation remains pending until its JS callback
     // resolves its promise, preserving the existing wait contract.
     let mut callback_pending = View {
@@ -120,21 +112,30 @@ impl Tool for StalledHost {
 }
 
 #[tokio::test]
-async fn real_sync_exec_outlasts_both_shortened_idle_deadlines() {
-    let command = timed_command(IDLE * 7, "", "long-exec");
-    let fixture = Fixture::new(format!("await tools.exec({})", json!({"command":command})));
-    let result = fixture.result().await;
-    assert!(!result.is_error, "{}", result.text());
-    let result: Value =
-        serde_json::from_str(result.text().split("\n[---]\n").next().unwrap()).unwrap();
-    assert_eq!(result["status"], "exited");
-    assert_eq!(result["exitCode"], 0);
-    assert_eq!(result["stdout"], "long-exec");
-    fixture.shutdown().await;
-}
+async fn sync_exec_and_yielding_poll_outlast_idle_deadline_and_respect_cancel() {
+    let f_sync = Fixture::new(format!(
+        concat!(
+            "const a=await tools.exec({}); ",
+            "const p=await tools.exec({}); ",
+            "const b=await wait({{handle:p.handle}}); ",
+            "return {{a,b}};",
+        ),
+        json!({"command": timed_command(IDLE * 7, "", "long-exec")}),
+        json!({"command": sleep_command(7), "yieldMs": 1}),
+    ));
+    let sync_res = f_sync.result().await;
+    assert!(!sync_res.is_error, "{}", sync_res.text());
+    let sync_val: Value =
+        serde_json::from_str(sync_res.text().split("\n[---]\n").next().unwrap()).unwrap();
+    assert!(
+        sync_val["a"]["status"] == "exited"
+            && sync_val["a"]["exitCode"] == 0
+            && sync_val["a"]["stdout"] == "long-exec"
+            && sync_val["b"]["status"] == "exited"
+            && sync_val["b"]["exitCode"] == 0
+    );
+    f_sync.shutdown().await;
 
-#[tokio::test]
-async fn real_yielding_poll_outlasts_idle_deadlines_and_preserves_cell_state_and_cursors() {
     let fixture = Fixture::new(format!(
         "state.marker='preserved'; const p=await tools.exec({start}); \
          const before=Date.now(); const first=await tools.poll({{handle:p.handle,yieldMs:{yield_ms}}}); \
@@ -145,8 +146,6 @@ async fn real_yielding_poll_outlasts_idle_deadlines_and_preserves_cell_state_and
         yield_ms = (IDLE * 7).as_millis()
     ));
     let mut events = fixture.harness.subscribe();
-    // The command cannot complete before the first poll's requested timeout:
-    // release only when JS has advanced from that poll to its explicit wait.
     let release = async {
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
@@ -165,27 +164,26 @@ async fn real_yielding_poll_outlasts_idle_deadlines_and_preserves_cell_state_and
     assert!(!result.is_error, "{}", result.text());
     let result: Value =
         serde_json::from_str(result.text().split("\n[---]\n").next().unwrap()).unwrap();
-    assert_eq!(result["marker"], "preserved");
-    assert_eq!(result["firstStatus"], "running");
     let elapsed = u128::from(result["elapsed"].as_u64().unwrap());
-    assert!(elapsed >= (IDLE * 3).as_millis(), "{result}");
-    assert_eq!(result["final"]["status"], "exited");
-    assert_eq!(result["final"]["exitCode"], 0);
-    assert_eq!(result["final"]["stdout"], "readypoll-finished");
+    assert!(
+        result["marker"] == "preserved"
+            && result["firstStatus"] == "running"
+            && elapsed >= (IDLE * 3).as_millis()
+            && result["final"]["status"] == "exited"
+            && result["final"]["exitCode"] == 0
+            && result["final"]["stdout"] == "readypoll-finished"
+    );
     let environment = &fixture.mode.status(&fixture.session)["environments"][0];
-    assert_eq!(environment["generation"], 1);
-    assert_eq!(
-        fixture.processes.jobs(&fixture.session).unwrap()["jobs"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+    assert!(
+        environment["generation"] == 1
+            && fixture.processes.jobs(&fixture.session).unwrap()["jobs"]
+                .as_array()
+                .unwrap()
+                .len()
+                == 1
     );
     fixture.shutdown().await;
-}
 
-#[tokio::test]
-async fn yielding_poll_keeps_cancellation_and_explicit_cell_background_controls() {
     for background in [false, true] {
         let fixture = Fixture::new(format!(
             "state.marker='waiting'; const p=await tools.exec({start}); \
@@ -215,8 +213,10 @@ async fn yielding_poll_keeps_cancellation_and_explicit_cell_background_controls(
         })
         .await
         .expect("the cell never reached waiting");
-        let environment = &fixture.mode.status(&fixture.session)["environments"][0];
-        assert_eq!(environment["generation"], 1);
+        assert_eq!(
+            fixture.mode.status(&fixture.session)["environments"][0]["generation"],
+            1
+        );
         if background {
             assert_eq!(fixture.mode.background_waits(&fixture.session), 1);
             let run = tokio::time::timeout(
@@ -226,14 +226,12 @@ async fn yielding_poll_keeps_cancellation_and_explicit_cell_background_controls(
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(run.status, "completed");
-            assert_eq!(
-                fixture.mode.status(&fixture.session)["environments"][0]["status"],
-                "background"
-            );
-            assert_eq!(
-                fixture.processes.jobs(&fixture.session).unwrap()["jobs"][0]["status"],
-                "running"
+            assert!(
+                run.status == "completed"
+                    && fixture.mode.status(&fixture.session)["environments"][0]["status"]
+                        == "background"
+                    && fixture.processes.jobs(&fixture.session).unwrap()["jobs"][0]["status"]
+                        == "running"
             );
         }
         assert!(fixture.harness.cancel(&fixture.session));
@@ -250,9 +248,10 @@ async fn yielding_poll_keeps_cancellation_and_explicit_cell_background_controls(
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let snapshot = fixture.mode.status(&fixture.session);
-                let environment = &snapshot["environments"][0];
                 let jobs = fixture.processes.jobs(&fixture.session).unwrap();
-                if environment["status"] == "idle" && jobs["jobs"][0]["status"] == "cancelled" {
+                if snapshot["environments"][0]["status"] == "idle"
+                    && jobs["jobs"][0]["status"] == "cancelled"
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -262,49 +261,34 @@ async fn yielding_poll_keeps_cancellation_and_explicit_cell_background_controls(
         .expect("waiting cell/process did not cancel");
         fixture.shutdown().await;
     }
-}
 
-#[tokio::test]
-async fn ordinary_host_call_still_hits_the_shortened_deadline() {
-    let fixture = Fixture::new("await tools.stall({})".into());
-    let result = fixture.result().await;
-    assert!(result.is_error, "{}", result.text());
-    assert!(
-        result.text().contains("Non-wait") && result.text().contains("deadline exceeded"),
-        "{}",
-        result.text()
-    );
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-async fn sync_exec_backgrounds_at_configured_timeout_after_outlasting_idle_limits() {
     let command = timed_command(Duration::from_secs(30), "ready", "");
-    let fixture = Fixture::with_config(
+    let bg = Fixture::with_config(
         format!("await tools.exec({})", json!({"command":command})),
         ExecConfig {
             sync_timeout_secs: 1,
             ..Default::default()
         },
     );
-    let result = fixture.result().await;
+    let result = bg.result().await;
     assert!(!result.is_error, "{}", result.text());
     let result: Value =
         serde_json::from_str(result.text().split("\n[---]\n").next().unwrap()).unwrap();
-    assert_eq!(result["status"], "backgrounded");
-    assert_eq!(result["reason"], "sync_timeout");
-    // Shell startup can outlast the foreground window. Output captured at
-    // backgrounding may be empty or partial; readiness must remain observable.
-    assert!("ready".starts_with(result["stdout"].as_str().unwrap()));
-    assert!(result["handle"].as_str().unwrap().starts_with("process:"));
-    let jobs = fixture.processes.jobs(&fixture.session).unwrap();
-    assert_eq!(jobs["jobs"][0]["handle"], result["handle"]);
-    assert_eq!(jobs["jobs"][0]["status"], "running");
-    assert_eq!(jobs["jobs"][0]["backgrounded"], true);
+    assert!(
+        result["status"] == "backgrounded"
+            && result["reason"] == "sync_timeout"
+            && "ready".starts_with(result["stdout"].as_str().unwrap())
+            && result["handle"].as_str().unwrap().starts_with("process:")
+    );
+    let jobs = bg.processes.jobs(&bg.session).unwrap();
+    assert!(
+        jobs["jobs"][0]["handle"] == result["handle"]
+            && jobs["jobs"][0]["status"] == "running"
+            && jobs["jobs"][0]["backgrounded"] == true
+    );
     let mut registry = ToolRegistry::new();
-    fixture
-        .processes
-        .register(&mut registry, fixture.harness.store())
+    bg.processes
+        .register(&mut registry, bg.harness.store())
         .unwrap();
     let poll = registry.get("poll").unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -312,7 +296,7 @@ async fn sync_exec_backgrounds_at_configured_timeout_after_outlasting_idle_limit
             let polled = poll
                 .invoke(
                     ToolContext {
-                        session_id: fixture.session.clone(),
+                        session_id: bg.session.clone(),
                         run_id: "readiness".into(),
                         invocation_id: "readiness-poll".into(),
                         cancellation: bubblepaw_core::CancellationToken::new(),
@@ -335,25 +319,18 @@ async fn sync_exec_backgrounds_at_configured_timeout_after_outlasting_idle_limit
     })
     .await
     .expect("backgrounded exec did not publish readiness output");
-    fixture.shutdown().await;
+    bg.shutdown().await;
 }
 
 #[tokio::test]
-async fn process_handle_wait_suspends_both_shortened_idle_deadlines() {
-    let command = sleep_command(7);
-    // Start the process as a foreground exec that yields after 1 ms: that call
-    // is a wait, so the shortened ordinary-call deadline does not cover the
-    // process spawn. `background:true` would run the spawn under that 30 ms
-    // deadline and fail whenever the spawn is slow on a loaded machine.
-    let fixture = Fixture::new(format!(
-        "const p=await tools.exec({}); return await wait({{handle:p.handle}});",
-        json!({"command":command,"yieldMs":1})
-    ));
+async fn ordinary_host_call_hits_shortened_idle_deadline() {
+    let fixture = Fixture::new("await tools.stall({})".into());
     let result = fixture.result().await;
-    assert!(!result.is_error, "{}", result.text());
-    let result: Value =
-        serde_json::from_str(result.text().split("\n[---]\n").next().unwrap()).unwrap();
-    assert_eq!(result["status"], "exited");
-    assert_eq!(result["exitCode"], 0);
+    assert!(result.is_error, "{}", result.text());
+    assert!(
+        result.text().contains("Non-wait") && result.text().contains("deadline exceeded"),
+        "{}",
+        result.text()
+    );
     fixture.shutdown().await;
 }

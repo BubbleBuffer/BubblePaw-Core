@@ -6,7 +6,7 @@ use bubblepaw_core::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -18,7 +18,7 @@ struct Node {
 }
 struct Decorated {
     inner: Arc<dyn Provider>,
-    calls: Arc<std::sync::atomic::AtomicUsize>,
+    calls: Arc<AtomicUsize>,
 }
 #[async_trait]
 impl Provider for Decorated {
@@ -55,13 +55,12 @@ struct SuspendedPreparation {
 #[async_trait]
 impl ContextPreparation for SuspendedPreparation {
     async fn prepare(&self, call: PrepareCall<'_>) -> anyhow::Result<PreparedContext> {
-        let request = call.request;
         if self.first.swap(false, Ordering::SeqCst) {
             self.entered.notify_one();
             self.release.notified().await;
         }
         Ok(PreparedContext {
-            request,
+            request: call.request,
             notice: None,
             usage: None,
         })
@@ -88,9 +87,7 @@ async fn model_and_client_remain_bound_across_async_context_preparation() -> any
         release: Notify::new(),
     });
     let resolver = {
-        let old = old.clone();
-        let new = new.clone();
-        let changed = changed.clone();
+        let (old, new, changed) = (old.clone(), new.clone(), changed.clone());
         Arc::new(move || {
             if changed.load(Ordering::SeqCst) {
                 ("new-model".into(), new.clone())
@@ -99,6 +96,7 @@ async fn model_and_client_remain_bound_across_async_context_preparation() -> any
             }
         })
     };
+    let decorated_calls = Arc::new(AtomicUsize::new(0));
     let harness = Harness::new(
         store,
         old,
@@ -108,9 +106,8 @@ async fn model_and_client_remain_bound_across_async_context_preparation() -> any
             provider_resolver: Some(resolver),
             ..Default::default()
         },
-    );
-    let decorated_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let harness = harness.map_provider({
+    )
+    .map_provider({
         let calls = decorated_calls.clone();
         move |inner| {
             Arc::new(Decorated {
@@ -129,34 +126,25 @@ async fn model_and_client_remain_bound_across_async_context_preparation() -> any
             .status,
         "completed"
     );
-    assert_eq!(*seen.lock().unwrap(), vec![("old", "old-model".into())]);
-    assert_eq!(
-        harness
-            .prompt(&session.id, "next", RunOptions::default())
-            .await?
-            .status,
-        "completed"
-    );
-    assert_eq!(
-        harness
-            .prompt(
-                &session.id,
-                "pin",
-                RunOptions {
-                    model: Some("pinned-model".into()),
-                    ..Default::default()
-                }
-            )
-            .await?
-            .status,
-        "completed"
-    );
+    harness
+        .prompt(&session.id, "next", RunOptions::default())
+        .await?;
+    harness
+        .prompt(
+            &session.id,
+            "pin",
+            RunOptions {
+                model: Some("pinned-model".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
     assert_eq!(
         *seen.lock().unwrap(),
         vec![
             ("old", "old-model".into()),
             ("new", "new-model".into()),
-            ("new", "pinned-model".into())
+            ("new", "pinned-model".into()),
         ]
     );
     assert_eq!(decorated_calls.load(Ordering::SeqCst), 3);

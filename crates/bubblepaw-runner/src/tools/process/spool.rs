@@ -136,9 +136,15 @@ pub(super) fn publish_notice(
             &metadata,
             b"",
         ) {
-            let _ = session.diagnostics.stderr(format!(
-                "Could not persist known process completion notice: {error}\n"
-            ));
+            // A retired session is being deleted or shut down. Deleting its
+            // conversation first makes the insert fail on the owner key, and
+            // nobody is left to read the notice. Every other failure is real.
+            // The write is still attempted first so a live session never loses it.
+            if !session.retired.load(Ordering::Acquire) {
+                let _ = session.diagnostics.stderr(format!(
+                    "Could not persist known process completion notice: {error}\n"
+                ));
+            }
         }
     }
     notices.publish_reminder_if(

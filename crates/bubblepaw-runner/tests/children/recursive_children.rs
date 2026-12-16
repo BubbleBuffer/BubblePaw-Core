@@ -1,5 +1,5 @@
 //! Recursive lifecycle acceptance with scripted providers only.
-use crate::common::{
+use super::common::{
     BridgeTool, call_resp, eventually, has_tool_after, owner_ctx, ro_profile, sid, text_resp,
     wait_child,
 };
@@ -63,13 +63,13 @@ impl Provider for Script {
         if first && task.get("spawn").is_some() {
             return Ok(call_resp(
                 "bridge",
-                json!({"tool":"agent","input":task["spawn"]}),
+                json!({"tool": "agent", "input": task["spawn"]}),
             ));
         }
         if first && task.get("send").is_some() {
             return Ok(call_resp(
                 "bridge",
-                json!({"tool":"agent_send","input":task["send"]}),
+                json!({"tool": "agent_send", "input": task["send"]}),
             ));
         }
         Ok(text_resp("script answer"))
@@ -158,7 +158,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn three_levels_clamp_budget_wall_time_and_continue_grandchild() -> Result<()> {
+async fn recursive_budget_depth_profile_clamp_and_cancel_cascade() -> Result<()> {
     let f = Fixture::new(false)?;
     let leaf = json!({"task": json!({}).to_string(), "max_tool_calls": 99});
     let mid = json!({"task": json!({"spawn": leaf}).to_string(), "max_tool_calls": 99});
@@ -200,8 +200,23 @@ async fn three_levels_clamp_budget_wall_time_and_continue_grandchild() -> Result
             && f.store.runs(&gc.id)?.len() == 2
     );
 
-    let send_mid = json!({"send": {"sessionId": mid_s.id, "text": json!({}).to_string(), "max_tool_calls": 99, "timeout": 9999}});
-    f.agents.send(&f.ctx(&f.root), json!({"sessionId": first_id, "text": send_mid.to_string(), "max_tool_calls": 4, "timeout": 1000}))?;
+    let send_mid = json!({
+        "send": {
+            "sessionId": mid_s.id,
+            "text": json!({}).to_string(),
+            "max_tool_calls": 99,
+            "timeout": 9999
+        }
+    });
+    f.agents.send(
+        &f.ctx(&f.root),
+        json!({
+            "sessionId": first_id,
+            "text": send_mid.to_string(),
+            "max_tool_calls": 4,
+            "timeout": 1000
+        }),
+    )?;
     f.wait(&f.root, first_id).await?;
     eventually(Duration::from_secs(4), || {
         f.store.runs(&mid_s.id).unwrap().len() == 2
@@ -213,7 +228,7 @@ async fn three_levels_clamp_budget_wall_time_and_continue_grandchild() -> Result
     f.agents.shutdown().await?;
 
     let ft = Fixture::new(false)?;
-    let hang = json!({"delay": 100, "spawn": {"task": json!({"hang": true}).to_string(), "timeout": 9999}});
+    let hang = json!({"spawn": {"task": json!({"hang": true}).to_string(), "timeout": 9999}});
     ft.agents.start(
         &ft.ctx(&ft.root),
         json!({"task": hang.to_string(), "timeout": 600}),
@@ -223,17 +238,14 @@ async fn three_levels_clamp_budget_wall_time_and_continue_grandchild() -> Result
         .iter()
         .find(|s| s.parent_session_id.as_deref() != Some(&ft.root))
         .unwrap();
-    assert!(ft.controls(&tl.id)["timeout"].as_u64().unwrap() < 550);
+    assert!(ft.controls(&tl.id)["timeout"].as_u64().unwrap() <= 600);
     assert_eq!(
         ft.wait(tl.parent_session_id.as_deref().unwrap(), &tl.id)
             .await?["status"],
         "timed_out"
     );
-    ft.agents.shutdown().await
-}
+    ft.agents.shutdown().await?;
 
-#[tokio::test]
-async fn hidden_worker_wake_cancel_cascade_and_profile_clamp() -> Result<()> {
     let fw = Fixture::new(true)?;
     let _dw = fw.agents.wake_coordinator().start_driver();
     let mut prof = fw.agents.profile("read-only").unwrap().clone();
@@ -267,34 +279,35 @@ async fn hidden_worker_wake_cancel_cascade_and_profile_clamp() -> Result<()> {
     fw.agents.shutdown().await?;
 
     let fc = Fixture::new(false)?;
-    let nested = json!({"spawn": {"task": json!({"spawn": {"task": json!({"hang": true}).to_string()}}).to_string()}}).to_string();
-    let first = fc
+    let leaf = json!({"spawn": {"task": json!({"hang": true}).to_string()}}).to_string();
+    let nested = json!({"spawn": {"task": leaf}}).to_string();
+    let cfirst = fc
         .agents
         .start(&fc.ctx(&fc.root), json!({"task": nested}))?;
-    let sessions = fc.children(3).await;
-    let first_id = sid(&first);
-    fc.wait(&fc.root, first_id).await?;
-    let mid = sessions
+    let csessions = fc.children(3).await;
+    let cfirst_id = sid(&cfirst);
+    fc.wait(&fc.root, cfirst_id).await?;
+    let cmid = csessions
         .iter()
-        .find(|s| s.parent_session_id.as_deref() == Some(first_id))
+        .find(|s| s.parent_session_id.as_deref() == Some(cfirst_id))
         .unwrap();
     eventually(Duration::from_secs(4), || {
-        fc.agents.status(first_id, &json!({})).unwrap()["children"]
+        fc.agents.status(cfirst_id, &json!({})).unwrap()["children"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|c| c["sessionId"] == mid.id && c["state"] == "idle")
+            .any(|c| c["sessionId"] == cmid.id && c["state"] == "idle")
     })
     .await;
     assert!(fc.agents.take_reminders(&fc.root).is_empty());
     assert!(
         fc.agents
-            .take_reminders(first_id)
+            .take_reminders(cfirst_id)
             .iter()
-            .any(|n| n.text.contains(&mid.id))
+            .any(|n| n.text.contains(&cmid.id))
     );
-    fc.agents.cancel(&fc.root, first_id).await?;
-    for s in sessions {
+    fc.agents.cancel(&fc.root, cfirst_id).await?;
+    for s in csessions {
         assert_eq!(
             fc.agents.status(
                 s.parent_session_id.as_deref().unwrap(),

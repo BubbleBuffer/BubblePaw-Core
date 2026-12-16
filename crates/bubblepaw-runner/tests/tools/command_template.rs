@@ -133,5 +133,32 @@ async fn native_arguments_roundtrip_and_invalid_template_has_no_effect() {
             .is_err()
     );
     assert!(!dir.path().join("escaped.txt").exists());
+    let sid = store.create_session("hardline").unwrap().id;
+    let allow = bubblepaw_core::HarnessConfig {
+        approval: bubblepaw_core::ApprovalPolicy {
+            confirm: bubblepaw_core::ApprovalMode::Allow,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for command in [
+        json!({"parts": ["rm -rf ", ""], "values": ["/"]}),
+        json!({"parts": ["git reset --hard"], "values": []}),
+    ] {
+        let res = crate::test_support::dispatch_one(
+            &store,
+            reg.clone(),
+            &sid,
+            "exec",
+            json!({"command": command}),
+            allow.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            res.is_error && res.text_has("Blocked by hardline rule"),
+            "{command}"
+        );
+    }
     procs.shutdown().await;
 }

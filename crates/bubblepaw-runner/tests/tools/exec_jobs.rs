@@ -7,12 +7,9 @@ use bubblepaw_runner::{
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 
-#[allow(unused_imports)]
-use crate::notice_provider;
 #[cfg(windows)]
 #[allow(unused_imports)]
 use crate::windows_command;
-use notice_provider::{NoticeProvider, chat_measure};
 
 struct Fixture {
     _ws: tempfile::TempDir,
@@ -92,6 +89,7 @@ fn spool_size(root: &Path) -> u64 {
         .sum()
 }
 
+#[cfg(unix)]
 fn cwd_reset_note(start: &Path) -> String {
     let p = bubblepaw_runner::plain_path::plain_path(start);
     format!("Working directory reset to {p}; each exec starts there. Pass `cwd` to run elsewhere.")
@@ -139,27 +137,7 @@ async fn sync_workdir_bare_handles_and_sync_timeout() {
         f.call("owner", "cancel", json!({"handle":bare})).await["status"],
         "cancelled"
     );
-    f.processes.shutdown().await;
 
-    let f2 = Fixture::new(ExecConfig {
-        sync_timeout_secs: 1,
-        ..ExecConfig::default()
-    });
-    let timed = f2.exec("owner", json!({"command":DELAYED})).await;
-    assert!(timed["status"] == "backgrounded" && timed["reason"] == "sync_timeout");
-    assert_eq!(
-        f2.wait("owner", timed["handle"].as_str().unwrap(), 60000)
-            .await["status"],
-        "exited"
-    );
-    let notice = f2.registry.get("exec").unwrap().take_reminders("owner");
-    assert!(notice.len() == 1 && notice[0].text.contains("stdout 9 bytes"));
-    f2.processes.shutdown().await;
-}
-
-#[tokio::test]
-async fn user_background_releases_only_owned_sync_wait() {
-    let f = Fixture::new(ExecConfig::default());
     let tool = f.registry.get("exec").unwrap();
     let pending = tokio::spawn(async move {
         tool.invoke(crate::test_support::ctx("owner"), json!({"command":SLEEP}))
@@ -202,6 +180,21 @@ async fn user_background_releases_only_owned_sync_wait() {
     );
     f.call("owner", "cancel", json!({"handle":handle})).await;
     f.processes.shutdown().await;
+
+    let f2 = Fixture::new(ExecConfig {
+        sync_timeout_secs: 1,
+        ..ExecConfig::default()
+    });
+    let timed = f2.exec("owner", json!({"command":DELAYED})).await;
+    assert!(timed["status"] == "backgrounded" && timed["reason"] == "sync_timeout");
+    assert_eq!(
+        f2.wait("owner", timed["handle"].as_str().unwrap(), 60000)
+            .await["status"],
+        "exited"
+    );
+    let notice = f2.registry.get("exec").unwrap().take_reminders("owner");
+    assert!(notice.len() == 1 && notice[0].text.contains("stdout 9 bytes"));
+    f2.processes.shutdown().await;
 }
 
 #[cfg(unix)]
@@ -231,8 +224,6 @@ async fn unix_cwd_reset_note_and_missing_marker() {
     f.processes.shutdown().await;
 }
 
-#[path = "exec_jobs/idle_notice.rs"]
-mod idle_notice;
 #[path = "exec_jobs/spool_and_caps.rs"]
 mod spool_and_caps;
 #[cfg(windows)]

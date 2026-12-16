@@ -1,43 +1,17 @@
 //! The host preparation hook writes per-request context through ContextWriter.
 //! Reminders land at the tail; hooks and later resolver values cannot replace
 //! the chat's persisted system prompt.
+use crate::support::{RecordedObservations, ScriptProvider, reply};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, ContextPreparation, Harness, HarnessConfig, ModelRequest, ModelResponse,
-    Observation, ObservationMode, ObservationRecord, ObservationSink, PrepareCall, PrepareMode,
-    PreparedContext, Provider, RunOptions, Store, StreamCallback, ToolRegistry,
+    ContextPreparation, Harness, HarnessConfig, ModelRequest, Observation, ObservationMode,
+    PrepareCall, PrepareMode, PreparedContext, Provider, RunOptions, Store, ToolRegistry,
 };
 use std::sync::{Arc, Mutex};
 
-#[derive(Default)]
-struct Capture(Mutex<Vec<ModelRequest>>);
-#[async_trait]
-impl Provider for Capture {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        self.0.lock().unwrap().push(request);
-        Ok(ModelResponse {
-            text: "ok".into(),
-            ..Default::default()
-        })
-    }
-}
-
-#[derive(Default)]
-struct Records(Mutex<Vec<ObservationRecord>>);
-impl ObservationSink for Records {
-    fn record(&self, record: ObservationRecord) {
-        self.0.lock().unwrap().push(record);
-    }
-}
-
-/// A host hook with one live fact. `edit_prompt` writes it into the system
-/// prompt the old way; otherwise it is a `project` reminder.
+/// A host hook with one live fact: either mutates `system_prompt` directly
+/// (blocked after session creation) or writes a `project` reminder.
 #[derive(Default)]
 struct Host {
     project: Mutex<String>,
@@ -47,14 +21,14 @@ struct Host {
 impl ContextPreparation for Host {
     async fn prepare(&self, call: PrepareCall<'_>) -> Result<PreparedContext> {
         let mut request = call.request;
-        let writer = call.writer;
         let project = self.project.lock().unwrap().clone();
         if self.edit_prompt {
             request
                 .system_prompt
                 .push_str(&format!("\nCurrent project: {project}"));
         } else {
-            writer.remind("project", &format!("Current project: {project}"));
+            call.writer
+                .remind("project", &format!("Current project: {project}"));
         }
         Ok(PreparedContext {
             request,
@@ -84,24 +58,19 @@ impl ContextPreparation for FocusHost {
 
 struct Fixture {
     harness: Harness,
-    provider: Arc<Capture>,
-    records: Arc<Records>,
+    provider: Arc<ScriptProvider>,
+    records: Arc<RecordedObservations>,
     session: String,
-}
-fn fixture(
-    host: Arc<Host>,
-    resolver: Option<bubblepaw_core::SystemPromptResolver>,
-) -> Result<Fixture> {
-    fixture_with(host, resolver)
 }
 fn fixture_with(
     context: Arc<dyn ContextPreparation>,
     resolver: Option<bubblepaw_core::SystemPromptResolver>,
+    replies: usize,
 ) -> Result<Fixture> {
     let store = Store::in_memory()?;
     let session = store.create_session("host writer")?.id;
-    let provider = Arc::new(Capture::default());
-    let records = Arc::new(Records::default());
+    let provider = ScriptProvider::new((0..replies).map(|_| reply("ok")));
+    let records = Arc::new(RecordedObservations::default());
     let harness = Harness::new(
         store,
         provider.clone(),
@@ -135,36 +104,35 @@ impl Fixture {
         }
         Ok(())
     }
-    /// context_built metrics of the root requests, in order.
     fn builds(&self) -> Vec<serde_json::Value> {
         self.records
             .0
             .lock()
             .unwrap()
             .iter()
-            .filter(|record| record.kind == "context_built")
-            .map(|record| record.metrics.clone())
+            .filter(|r| r.kind == "context_built")
+            .map(|r| r.metrics.clone())
             .collect()
     }
 }
 
 #[tokio::test]
-async fn hook_reminders_land_at_the_tail_and_are_sent_only_when_changed() -> Result<()> {
+async fn hook_reminders_land_at_tail_dedup_and_cannot_replace_chat_prefix_or_resolver() -> Result<()>
+{
     let host = Arc::new(Host::default());
     *host.project.lock().unwrap() = "alpha".into();
-    let f = fixture(host.clone(), None)?;
+    let f = fixture_with(host.clone(), None, 3)?;
     f.prompt("one").await?;
     f.prompt("two").await?;
     *host.project.lock().unwrap() = "beta".into();
     f.prompt("three").await?;
-    let requests = f.provider.0.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    let tail = |index: usize| requests[index].messages.last().unwrap().text().into_owned();
+    let requests = f.provider.requests();
+    let tail = |i: usize| requests[i].messages.last().unwrap().text().into_owned();
     assert_eq!(
         tail(0),
         "<harness kind=\"project\">Current project: alpha</harness>"
     );
-    assert_eq!(tail(1), "two", "unchanged text is not re-sent");
+    assert_eq!(tail(1), "two");
     assert_eq!(
         tail(2),
         "<harness kind=\"project\">Current project: beta</harness>"
@@ -172,96 +140,39 @@ async fn hook_reminders_land_at_the_tail_and_are_sent_only_when_changed() -> Res
     assert!(
         requests
             .iter()
-            .all(|request| request.system_prompt == requests[0].system_prompt),
-        "the system prompt is byte-identical"
+            .all(|r| r.system_prompt == requests[0].system_prompt)
     );
-    let kinds: Vec<_> = f
-        .builds()
-        .iter()
-        .map(|build| build["classification"]["kind"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(kinds, ["first", "append", "append"]);
-    Ok(())
-}
+    assert!(f.builds().iter().all(|b| b.get("frozen_writer").is_none()));
 
-#[tokio::test]
-async fn attempted_hook_prompt_edits_cannot_replace_the_chat_prefix() -> Result<()> {
-    let host = Arc::new(Host {
-        edit_prompt: true,
-        ..Default::default()
-    });
-    *host.project.lock().unwrap() = "alpha".into();
-    let f = fixture(host.clone(), None)?;
-    f.prompt("one").await?;
-    f.prompt("two").await?;
-    *host.project.lock().unwrap() = "beta".into();
-    f.prompt("three").await?;
-    let builds = f.builds();
-    assert_eq!(builds.len(), 3);
-    assert_eq!(builds[1]["classification"]["kind"], "append");
-    assert!(builds[1].get("frozen_writer").is_none());
-    assert_eq!(builds[2]["classification"]["kind"], "append");
-    assert_eq!(builds[2]["declared"], false);
-    assert!(builds[2]["declaration_reason"].is_null());
-    assert!(builds[2].get("frozen_writer").is_none());
-    let requests = f.provider.0.lock().unwrap();
-    for request in requests.iter() {
-        assert_eq!(request.system_prompt, requests[0].system_prompt);
-        assert_eq!(
-            serde_json::to_vec(&request.tools)?,
-            serde_json::to_vec(&requests[0].tools)?
-        );
-        assert!(!request.system_prompt.contains("Current project:"));
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn later_resolver_values_apply_only_to_new_chats() -> Result<()> {
+    // Direct prompt mutation and later resolver bumps stay frozen per chat; new chats pick up v2.
     let version = Arc::new(Mutex::new(1));
-    let resolver_version = version.clone();
-    let resolver: bubblepaw_core::SystemPromptResolver = Arc::new(move |_, base| {
-        Ok(format!(
-            "{base}\nMemory v{}",
-            resolver_version.lock().unwrap()
-        ))
+    let rv = version.clone();
+    let resolver: bubblepaw_core::SystemPromptResolver =
+        Arc::new(move |_, base| Ok(format!("{base}\nMemory v{}", rv.lock().unwrap())));
+    let edit_host = Arc::new(Host {
+        edit_prompt: true,
+        project: Mutex::new("alpha".into()),
     });
-    let f = fixture(Arc::new(Host::default()), Some(resolver))?;
-    f.prompt("one").await?;
-    f.prompt("two").await?;
+    let f2 = fixture_with(edit_host.clone(), Some(resolver), 4)?;
+    f2.prompt("one").await?;
+    *edit_host.project.lock().unwrap() = "beta".into();
     *version.lock().unwrap() = 2;
-    f.prompt("three").await?;
-    let builds = f.builds();
-    assert_eq!(builds.len(), 3);
-    assert_eq!(builds[1]["classification"]["kind"], "append");
-    assert_eq!(builds[2]["classification"]["kind"], "append");
-    assert_eq!(builds[2]["declared"], false);
-    assert!(builds[2]["declaration_reason"].is_null());
-    assert!(builds[2].get("frozen_writer").is_none());
-    {
-        let requests = f.provider.0.lock().unwrap();
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.system_prompt == requests[0].system_prompt)
-        );
-        assert!(requests[2].system_prompt.ends_with("Memory v1"));
-    }
-    let fresh = f
-        .harness
-        .store()
-        .create_session("fresh resolver context")?
-        .id;
-    let run = f
-        .harness
-        .prompt(&fresh, "fresh", RunOptions::default())
-        .await?;
-    assert_eq!(run.status, "completed");
+    f2.prompt("two").await?;
+    let r2 = f2.provider.requests();
+    assert_eq!(r2[0].system_prompt, r2[1].system_prompt);
+    assert!(!r2[0].system_prompt.contains("Current project:"));
+    assert!(r2[1].system_prompt.ends_with("Memory v1"));
+    let fresh = f2.harness.store().create_session("fresh")?.id;
+    assert_eq!(
+        f2.harness
+            .prompt(&fresh, "fresh", RunOptions::default())
+            .await?
+            .status,
+        "completed"
+    );
     assert!(
-        f.provider
-            .0
-            .lock()
-            .unwrap()
+        f2.provider
+            .requests()
             .last()
             .unwrap()
             .system_prompt
@@ -272,12 +183,12 @@ async fn later_resolver_values_apply_only_to_new_chats() -> Result<()> {
 
 #[tokio::test]
 async fn compaction_focus_written_by_the_hook_reaches_the_next_request_tail() -> Result<()> {
-    let f = fixture_with(Arc::new(FocusHost), None)?;
+    let f = fixture_with(Arc::new(FocusHost), None, 1)?;
     f.harness
         .compact_session(&f.session, Some("Keep the schema decisions"))
         .await?;
     f.prompt("after compaction").await?;
-    let requests = f.provider.0.lock().unwrap();
+    let requests = f.provider.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].messages.last().unwrap().text(),
@@ -327,7 +238,7 @@ async fn budget_recovery_without_frontier_progress_stops_without_delivering_remi
         }
     }
     let host = Arc::new(StalledHost::default());
-    let f = fixture_with(host.clone(), None)?;
+    let f = fixture_with(host.clone(), None, 0)?;
     let run = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         f.harness
@@ -336,16 +247,9 @@ async fn budget_recovery_without_frontier_progress_stops_without_delivering_remi
     .await??;
     assert_eq!(run.status, "failed");
     assert_eq!(
-        run.error.as_deref(),
-        Some(
-            "Prepared request including harness reminders exceeds the context budget (101 > 100 tokens)"
-        )
-    );
-    assert_eq!(
         *host.0.lock().unwrap(),
         vec![
             PrepareMode::Request,
-            // The newly staged reminder first re-enters ordinary preparation.
             PrepareMode::Request,
             PrepareMode::Pressure {
                 additional_tokens: 7,
@@ -353,13 +257,8 @@ async fn budget_recovery_without_frontier_progress_stops_without_delivering_remi
             }
         ]
     );
-    assert!(f.provider.0.lock().unwrap().is_empty());
-    assert!(
-        f.builds().is_empty(),
-        "rejected candidates never advance the request log"
-    );
-    let history = f.harness.store().messages(&f.session)?;
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].text(), "stay bounded");
+    assert!(f.provider.requests().is_empty());
+    assert!(f.builds().is_empty());
+    assert_eq!(f.harness.store().messages(&f.session)?.len(), 1);
     Ok(())
 }

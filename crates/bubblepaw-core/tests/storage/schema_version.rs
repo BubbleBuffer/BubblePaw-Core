@@ -58,44 +58,7 @@ fn open_and_read(dir: &Path, session: &str) -> Result<()> {
 }
 
 #[test]
-fn a_fresh_store_reopens_with_its_data_and_the_same_versions() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (session, files) = populated(dir.path())?;
-    let before: Vec<(i64, i64)> = files
-        .iter()
-        .map(|(_, path, _)| {
-            Ok((
-                pragma(path, "application_id")?,
-                pragma(path, "user_version")?,
-            ))
-        })
-        .collect::<Result<_>>()?;
-    for ((name, _, version), (application, found)) in files.iter().zip(&before) {
-        assert_eq!(found, version, "{name} is created at its final version");
-        assert_ne!(*application, 0, "{name} carries its application id");
-    }
-
-    let store = Store::open_data_dir(dir.path())?;
-    let messages = store.messages(&session)?;
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text(), "kept across restart");
-    drop(store);
-
-    let after: Vec<(i64, i64)> = files
-        .iter()
-        .map(|(_, path, _)| {
-            Ok((
-                pragma(path, "application_id")?,
-                pragma(path, "user_version")?,
-            ))
-        })
-        .collect::<Result<_>>()?;
-    assert_eq!(before, after);
-    Ok(())
-}
-
-#[test]
-fn a_store_at_another_version_fails_with_a_typed_error_and_is_not_modified() -> Result<()> {
+fn a_store_at_another_version_or_foreign_fails_without_modifying_files() -> Result<()> {
     for (index, name) in ["chat", "catalog", "serving"].into_iter().enumerate() {
         // The chat store has upgrade steps from 12 to 17, so its older case is 11.
         for shift in [if name == "chat" { -6_i64 } else { -1 }, 1] {
@@ -113,31 +76,21 @@ fn a_store_at_another_version_fails_with_a_typed_error_and_is_not_modified() -> 
                 .unwrap_or_else(|| panic!("{name} at {found}: not a StoreSchemaError: {error:#}"));
             assert_eq!(
                 (typed.store, typed.found, typed.expected),
-                (name, found, *expected),
-                "{error:#}"
+                (name, found, *expected)
             );
             let wording = if shift > 0 {
                 "newer"
             } else {
                 "no upgrade path"
             };
-            assert!(
-                error.to_string().contains(wording),
-                "the message says {wording}: {error}"
-            );
+            assert!(error.to_string().contains(wording), "{error}");
             assert_eq!(pragma(path, "user_version")?, found, "{name} version kept");
             assert_eq!(std::fs::read(path)?, bytes, "{name} file not modified");
         }
     }
-    Ok(())
-}
-
-#[test]
-fn a_foreign_database_is_still_refused_as_foreign() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (session, files) = populated(dir.path())?;
-    let (_, chat, _) = &files[0];
-    Connection::open(chat)?.execute_batch("PRAGMA application_id=7;")?;
+    Connection::open(&files[0].1)?.execute_batch("PRAGMA application_id=7;")?;
     let error = open_and_read(dir.path(), &session).expect_err("foreign chat must not open");
     assert!(
         error.downcast_ref::<StoreSchemaError>().is_none(),

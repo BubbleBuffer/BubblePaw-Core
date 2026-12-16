@@ -131,7 +131,12 @@ mod tests {
     use crate::tunnel;
 
     #[tokio::test]
-    async fn a_tunnel_runs_over_a_direct_socket_in_both_directions() {
+    async fn direct_tunnel_round_trips_and_requires_websocket_url() {
+        assert!(matches!(
+            connect("https://example.invalid", Duration::from_secs(1)).await,
+            Err(Error::Protocol(_))
+        ));
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/", listener.local_addr().unwrap());
         let host = DeviceKey::generate().unwrap();
@@ -147,7 +152,6 @@ mod tests {
             let (mut reader, mut writer) = tunnel.split().unwrap();
             let message = reader.recv().await.unwrap();
             writer.send(&message).await.unwrap();
-            // Wait for the device to close.
             let _ = reader.recv().await;
         });
         let socket = connect(&url, Duration::from_secs(5)).await.unwrap();
@@ -160,13 +164,5 @@ mod tests {
         assert_eq!(reader.recv().await.unwrap(), big);
         drop((reader, writer));
         served.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn only_websocket_urls_are_dialed() {
-        assert!(matches!(
-            connect("https://example.invalid", Duration::from_secs(1)).await,
-            Err(Error::Protocol(_))
-        ));
     }
 }

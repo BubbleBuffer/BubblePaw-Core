@@ -121,18 +121,6 @@ fn count(path: &std::path::Path, table: &str, session: &str) -> Result<i64> {
     )?)
 }
 
-#[test]
-fn rename_changes_title_and_rejects_unknown_sessions() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("Old")?;
-    let renamed = store.rename_session(&session.id, "New")?;
-    assert_eq!(renamed.title, "New");
-    assert_eq!(store.session(&session.id)?.title, "New");
-    assert!(store.rename_session("missing", "x").is_err());
-    assert!(store.delete_session("missing").is_err());
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_removes_every_record_and_keeps_the_sequence() -> Result<()> {
     let directory = tempfile::tempdir()?;

@@ -3,8 +3,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, Harness, HarnessConfig, ModelRequest, ModelResponse, Provider, Role,
-    RunOptions, Store, StreamCallback, Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry,
-    ToolResult,
+    RunOptions, Store, StreamCallback, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -17,29 +16,23 @@ struct RequestExec(Value);
 impl Provider for RequestExec {
     async fn generate(
         &self,
-        request: ModelRequest,
+        req: ModelRequest,
         _: StreamCallback,
         _: CancellationToken,
     ) -> Result<ModelResponse> {
+        let tool_calls = if req.messages.last().is_some_and(|m| m.role == Role::User) {
+            vec![crate::support::call("exec-once", "exec", self.0.clone())]
+        } else {
+            vec![]
+        };
         Ok(ModelResponse {
             text: "done".into(),
-            tool_calls: if request
-                .messages
-                .last()
-                .is_some_and(|message| message.role == Role::User)
-            {
-                vec![ToolCall {
-                    id: "exec-once".into(),
-                    name: "exec".into(),
-                    arguments: self.0.clone(),
-                }]
-            } else {
-                vec![]
-            },
+            tool_calls,
             ..Default::default()
         })
     }
 }
+
 #[derive(Default)]
 struct InertExec(AtomicUsize);
 #[async_trait]
@@ -60,83 +53,55 @@ impl Tool for InertExec {
 }
 
 #[tokio::test]
-async fn protected_workspace_is_resolved_against_exec_cwd() -> Result<()> {
-    let workspace = tempfile::tempdir()?;
-    std::fs::create_dir(workspace.path().join("child"))?;
-    let root = workspace.path().canonicalize()?.display().to_string();
-    #[allow(unused_mut)]
-    let mut cases = vec![
-        (format!("rm -rf \"{root}\""), ".", true),
-        (format!("Remove-Item -Recurse -Force \"{root}\""), ".", true),
-        ("rm -rf ..".into(), "child", true),
-        ("rm -rf .".into(), "child", false),
-    ];
-    // Under Git Bash the same directory is `/c/Users/...`, and `cd` takes it too.
-    #[cfg(windows)]
-    {
-        let plain = root.trim_start_matches(r"\\?\").replace('\\', "/");
-        let msys = format!("/{}{}", plain[..1].to_lowercase(), &plain[2..]);
-        cases.push((format!("rm -rf '{msys}'"), ".", true));
-        cases.push((format!("cd '{msys}' && rm -rf ."), "child", true));
-        cases.push((format!("rm -rf '/{}'", &plain[..1]), ".", true));
-    }
-    for (command, cwd, blocked) in cases {
-        let store = Store::in_memory()?;
-        store.bind_workspace(workspace.path())?;
-        let session = store.create_session("workspace checks")?;
-        let tool = Arc::new(InertExec::default());
-        let mut tools = ToolRegistry::new();
-        tools.register(tool.clone())?;
-        let harness = Harness::new(
-            store.clone(),
-            Arc::new(RequestExec(json!({"command": command, "cwd": cwd}))),
-            tools,
-            HarnessConfig::default(),
-        );
-        let run = harness
-            .prompt(&session.id, "inspect command", RunOptions::default())
-            .await?;
-        assert_eq!(run.status, "completed");
-        assert_eq!(
-            tool.0.load(Ordering::SeqCst),
-            usize::from(!blocked),
-            "{command}, cwd={cwd}"
-        );
-        if blocked {
-            assert!(
-                store
-                    .messages(&session.id)?
-                    .iter()
-                    .any(|message| message.is_error && message.text().contains("hardline"))
-            );
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn worktree_resolver_sets_the_exec_directory_and_the_host_workspace_stays_protected()
--> Result<()> {
+async fn protected_workspace_and_worktree_roots_are_resolved_against_exec_cwd() -> Result<()> {
     let host = tempfile::tempdir()?;
     let worktree = host.path().join("worktree");
+    std::fs::create_dir_all(host.path().join("child"))?;
     std::fs::create_dir_all(worktree.join("child"))?;
     let host_root = host.path().canonicalize()?;
     let worktree_root = worktree.canonicalize()?;
-    for (command, cwd, blocked) in [
-        (format!("rm -rf \"{}\"", worktree_root.display()), ".", true),
-        (format!("rm -rf \"{}\"", host_root.display()), ".", true),
-        ("rm -rf ..".to_owned(), "child", true),
-        ("rm -rf .".to_owned(), "child", false),
-    ] {
+    let host_str = host_root.display().to_string();
+
+    #[allow(unused_mut)]
+    let mut cases = vec![
+        (false, format!("rm -rf \"{host_str}\""), ".", true),
+        (
+            false,
+            format!("Remove-Item -Recurse -Force \"{host_str}\""),
+            ".",
+            true,
+        ),
+        (false, "rm -rf ..".into(), "child", true),
+        (false, "rm -rf .".into(), "child", false),
+        (
+            true,
+            format!("rm -rf \"{}\"", worktree_root.display()),
+            ".",
+            true,
+        ),
+        (true, format!("rm -rf \"{host_str}\""), ".", true),
+        (true, "rm -rf ..".into(), "child", true),
+        (true, "rm -rf .".into(), "child", false),
+    ];
+    #[cfg(windows)]
+    {
+        let plain = host_str.trim_start_matches(r"\\?\").replace('\\', "/");
+        let msys = format!("/{}{}", plain[..1].to_lowercase(), &plain[2..]);
+        cases.push((false, format!("rm -rf '{msys}'"), ".", true));
+        cases.push((false, format!("cd '{msys}' && rm -rf ."), "child", true));
+        cases.push((false, format!("rm -rf '/{}'", &plain[..1]), ".", true));
+    }
+    for (use_worktree, command, cwd, blocked) in cases {
         let store = Store::in_memory()?;
         store.bind_workspace(host.path())?;
-        let session = store.create_session("worktree checks")?;
+        let session = store.create_session("workspace checks")?;
         let tool = Arc::new(InertExec::default());
         let mut tools = ToolRegistry::new();
         tools.register(tool.clone())?;
         let resolved = worktree_root.clone();
         let config = HarnessConfig {
-            workspace_resolver: Some(Arc::new(move |_| Some(resolved.clone()))),
+            workspace_resolver: use_worktree
+                .then(|| Arc::new(move |_: &str| Some(resolved.clone())) as _),
             ..Default::default()
         };
         let harness = Harness::new(
@@ -159,7 +124,7 @@ async fn worktree_resolver_sets_the_exec_directory_and_the_host_workspace_stays_
                 store
                     .messages(&session.id)?
                     .iter()
-                    .any(|message| message.is_error && message.text().contains("hardline"))
+                    .any(|m| m.is_error && m.text().contains("hardline"))
             );
         }
     }

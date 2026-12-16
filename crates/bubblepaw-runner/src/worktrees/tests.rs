@@ -67,63 +67,105 @@ fn subchat(store: &Store, title: &str, parent: &str) -> Result<Session> {
 }
 
 #[test]
-fn create_binds_branch_from_parent_head_and_skips_uncommitted_parent_changes() -> Result<()> {
+fn create_inheritance_and_clean_subtree_removal() -> Result<()> {
     let (_data, store) = store()?;
+    let plain_dir = tempfile::tempdir()?;
+    let plain_child = store.create_session("plain")?;
+    let err =
+        create(&store, plain_dir.path(), &plain_child.id).expect_err("a non-git parent must fail");
+    assert!(
+        format!("{err:#}").contains("not a git repository"),
+        "{err:#}"
+    );
+    assert!(get(&store, &plain_child.id)?.is_none());
+    assert!(read_mirror(&data_dir_of(&store)?, &plain_child.id)?.is_none());
+
+    let host = repo_with_commit()?;
     let repo = repo_with_commit()?;
+    store.bind_workspace(host.path())?;
     fs::write(repo.path().join("draft.txt"), "uncommitted")?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
     let parent_head = head(repo.path())?;
+    let root = store.create_session_with_workspace("client", repo.path())?;
+    let child = child_of(&store, &root.id)?;
+    assert_eq!(
+        workspace(&store, &root.id, host.path())?,
+        canonical(repo.path())?
+    );
+    assert_eq!(
+        workspace(&store, &child.id, host.path())?,
+        canonical(repo.path())?
+    );
 
     let info = create(&store, repo.path(), &child.id)?;
-
     let data_dir = data_dir_of(&store)?;
     assert_eq!(info.path, data_dir.join("worktrees").join(&child.id));
     assert_eq!(info.branch, format!("bp/{}", child.id));
     assert_eq!(info.parent_workspace, canonical(repo.path())?);
-    assert!(info.path.join("README.md").is_file());
-    assert!(!info.path.join("draft.txt").exists());
-    assert_eq!(head(&info.path)?, parent_head);
-    assert_eq!(get(&store, &child.id)?, Some(info.clone()));
+    assert!(info.path.join("README.md").is_file() && !info.path.join("draft.txt").exists());
+    assert!(head(&info.path)? == parent_head && get(&store, &child.id)? == Some(info.clone()));
     assert_eq!(mirror_of(&store, &child.id)?.state, MirrorState::Active);
     assert!(create(&store, repo.path(), &child.id).is_err());
-    Ok(())
-}
 
-#[test]
-fn clean_subtree_removes_clean_worktrees_deepest_first() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let child_info = create(&store, repo.path(), &child.id)?;
-    let grand = subchat(&store, "grand", &child.id)?;
-    let grand_info = create(&store, &child_info.path, &grand.id)?;
-
-    let reports = cleanup_subtree(&store, &parent.id)?;
-
-    let order: Vec<&str> = reports
-        .iter()
-        .map(|report| report.session_id.as_str())
-        .collect();
-    assert_eq!(order, [grand.id.as_str(), child.id.as_str()]);
-    assert!(
-        reports
-            .iter()
-            .all(|report| report.status == CleanupStatus::Removed)
+    let sibling = subchat(&store, "sibling", &child.id)?;
+    assert_eq!(workspace(&store, &sibling.id, host.path())?, info.path);
+    assert_eq!(
+        store.session_workspace(&sibling.id)?,
+        Some(repo.path().canonicalize()?)
     );
-    assert!(!grand_info.path.exists());
-    assert!(!child_info.path.exists());
-    assert!(!branch_exists(repo.path(), &grand_info.branch)?);
-    assert!(!branch_exists(repo.path(), &child_info.branch)?);
-    let json = serde_json::to_value(&reports[0])?;
-    assert_eq!(json["status"], "removed");
-    assert!(json.get("sessionId").is_some());
+
+    fs::write(info.path.join("child.txt"), "work")?;
+    commit(&info.path, "child work")?;
+    let child_head = head(&info.path)?;
+    let grand = subchat(&store, "grand", &child.id)?;
+    let grand_info = create(&store, &info.path, &grand.id)?;
+    assert_eq!(grand_info.parent_workspace, info.path);
+    assert_eq!(head(&grand_info.path)?, child_head);
+    assert!(grand_info.path.join("child.txt").exists());
+    assert_eq!(workspace(&store, &grand.id, repo.path())?, grand_info.path);
+    assert_eq!(
+        workspace(&store, &root.id, repo.path())?,
+        canonical(repo.path())?
+    );
+
+    let reports = cleanup_subtree(&store, &child.id)?;
+    assert_eq!(reports.len(), 2);
+    assert_eq!(
+        (reports[0].session_id.as_str(), reports[0].status),
+        (grand.id.as_str(), CleanupStatus::Removed)
+    );
+    assert_eq!(
+        (reports[1].session_id.as_str(), reports[1].status),
+        (child.id.as_str(), CleanupStatus::Retained)
+    );
+
+    let clean_parent = store.create_session("clean-parent")?;
+    let c2 = child_of(&store, &clean_parent.id)?;
+    let c2_info = create(&store, repo.path(), &c2.id)?;
+    let g2 = subchat(&store, "g2", &c2.id)?;
+    let g2_info = create(&store, &c2_info.path, &g2.id)?;
+    let clean_reports = cleanup_subtree(&store, &clean_parent.id)?;
+    let order: Vec<&str> = clean_reports
+        .iter()
+        .map(|r| r.session_id.as_str())
+        .collect();
+    assert_eq!(order, [g2.id.as_str(), c2.id.as_str()]);
+    assert!(
+        clean_reports
+            .iter()
+            .all(|r| r.status == CleanupStatus::Removed)
+    );
+    assert!(!g2_info.path.exists() && !c2_info.path.exists());
+    assert!(
+        !branch_exists(repo.path(), &g2_info.branch)?
+            && !branch_exists(repo.path(), &c2_info.branch)?
+    );
+    let json = serde_json::to_value(&clean_reports[0])?;
+    assert!(json["status"] == "removed" && json.get("sessionId").is_some());
     Ok(())
 }
 
 #[test]
-fn dirty_untracked_and_ignored_files_are_retained() -> Result<()> {
+fn dirty_unmerged_and_missing_worktrees_are_retained() -> Result<()> {
     let (_data, store) = store()?;
     let repo = repo_with_commit()?;
     let parent = store.create_session("parent")?;
@@ -132,267 +174,102 @@ fn dirty_untracked_and_ignored_files_are_retained() -> Result<()> {
 
     fs::write(info.path.join("notes.txt"), "untracked")?;
     let reports = cleanup_subtree(&store, &parent.id)?;
-    assert_eq!(reports[0].status, CleanupStatus::Retained);
-    assert!(info.path.join("notes.txt").exists());
+    assert!(reports[0].status == CleanupStatus::Retained && info.path.join("notes.txt").exists());
+    let (_, arch_reports) = archive_chat(&store, &child.id)?;
+    assert_eq!(arch_reports[0].status, CleanupStatus::Retained);
+    assert_eq!(mirror_of(&store, &child.id)?.state, MirrorState::Active);
+    assert_eq!(cleanup_inactive(&store)?[0].status, CleanupStatus::Retained);
 
     fs::remove_file(info.path.join("notes.txt"))?;
     fs::write(info.path.join("build.log"), "ignored")?;
-    let reports = cleanup_subtree(&store, &parent.id)?;
-    assert_eq!(reports[0].status, CleanupStatus::Retained);
-    assert!(info.path.join("build.log").exists());
-    assert!(branch_exists(repo.path(), &info.branch)?);
+    assert!(
+        cleanup_subtree(&store, &parent.id)?[0].status == CleanupStatus::Retained
+            && info.path.join("build.log").exists()
+            && branch_exists(repo.path(), &info.branch)?
+    );
 
     fs::remove_file(info.path.join("build.log"))?;
-    let reports = cleanup_subtree(&store, &parent.id)?;
-    assert_eq!(reports[0].status, CleanupStatus::Removed);
-    Ok(())
-}
-
-#[test]
-fn unmerged_commits_are_retained_until_the_parent_contains_them() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
     fs::write(info.path.join("child.txt"), "work")?;
     commit(&info.path, "child work")?;
-
-    let reports = cleanup_subtree(&store, &child.id)?;
-    assert_eq!(reports[0].status, CleanupStatus::Retained);
-    assert!(reports[0].note.contains("parent HEAD"));
-    assert!(info.path.join("child.txt").exists());
-    assert!(branch_exists(repo.path(), &info.branch)?);
+    let unmerged = cleanup_subtree(&store, &child.id)?;
+    assert!(
+        unmerged[0].status == CleanupStatus::Retained
+            && unmerged[0].note.contains("parent HEAD")
+            && info.path.join("child.txt").exists()
+            && branch_exists(repo.path(), &info.branch)?
+    );
 
     git(repo.path(), &["merge", "--ff-only", info.branch.as_str()])?;
-    let reports = cleanup_subtree(&store, &child.id)?;
-    assert_eq!(reports[0].status, CleanupStatus::Removed);
+    assert_eq!(
+        cleanup_subtree(&store, &child.id)?[0].status,
+        CleanupStatus::Removed
+    );
     assert!(!branch_exists(repo.path(), &info.branch)?);
+
+    let missing_child = child_of(&store, &parent.id)?;
+    let missing_info = create(&store, repo.path(), &missing_child.id)?;
+    fs::remove_dir_all(&missing_info.path)?;
+    assert_eq!(
+        cleanup_subtree(&store, &parent.id)?[0].status,
+        CleanupStatus::Missing
+    );
+    assert!(branch_exists(repo.path(), &missing_info.branch)?);
+    assert!(workspace(&store, &missing_child.id, repo.path()).is_err());
     Ok(())
 }
 
 #[test]
-fn authoritative_root_workspace_precedes_host_fallback_and_children_use_worktrees() -> Result<()> {
-    let (_data, store) = store()?;
-    let host = repo_with_commit()?;
-    let client = repo_with_commit()?;
-    store.bind_workspace(host.path())?;
-    let root = store.create_session_with_workspace("client", client.path())?;
-    let child = child_of(&store, &root.id)?;
-    assert_eq!(
-        workspace(&store, &root.id, host.path())?,
-        canonical(client.path())?
-    );
-    assert_eq!(
-        workspace(&store, &child.id, host.path())?,
-        canonical(client.path())?
-    );
-    let info = create(&store, client.path(), &child.id)?;
-    let grandchild = subchat(&store, "grandchild", &child.id)?;
-    assert_eq!(workspace(&store, &child.id, host.path())?, info.path);
-    assert_eq!(workspace(&store, &grandchild.id, host.path())?, info.path);
-    assert_eq!(
-        store.session_workspace(&grandchild.id)?,
-        Some(client.path().canonicalize()?)
-    );
-    Ok(())
-}
-
-#[test]
-fn grandchild_starts_from_child_head_and_workspace_walks_ancestors() -> Result<()> {
+fn archive_restore_and_delete_preserve_ancestry_and_errors() -> Result<()> {
     let (_data, store) = store()?;
     let repo = repo_with_commit()?;
     let parent = store.create_session("parent")?;
     let child = child_of(&store, &parent.id)?;
     let child_info = create(&store, repo.path(), &child.id)?;
-    fs::write(child_info.path.join("child.txt"), "work")?;
-    commit(&child_info.path, "child work")?;
-    let child_head = head(&child_info.path)?;
-
     let grand = subchat(&store, "grand", &child.id)?;
     let grand_info = create(&store, &child_info.path, &grand.id)?;
-    assert_eq!(grand_info.parent_workspace, child_info.path);
-    assert_eq!(head(&grand_info.path)?, child_head);
-    assert!(grand_info.path.join("child.txt").exists());
-
-    assert_eq!(workspace(&store, &grand.id, repo.path())?, grand_info.path);
-    let sibling = subchat(&store, "sibling", &child.id)?;
-    assert_eq!(
-        workspace(&store, &sibling.id, repo.path())?,
-        child_info.path
-    );
-    assert_eq!(workspace(&store, &parent.id, repo.path())?, repo.path());
-
-    // The grandchild's branch is already contained in the child's HEAD, so only
-    // the child, whose commit is not in the parent HEAD, is retained.
-    let reports = cleanup_subtree(&store, &child.id)?;
-    assert_eq!(reports.len(), 2);
-    assert_eq!(reports[0].session_id, grand.id);
-    assert_eq!(reports[0].status, CleanupStatus::Removed);
-    assert_eq!(reports[1].session_id, child.id);
-    assert_eq!(reports[1].status, CleanupStatus::Retained);
-    Ok(())
-}
-
-#[test]
-fn missing_worktree_is_reported_and_its_branch_kept() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
-    fs::remove_dir_all(&info.path)?;
-
-    let reports = cleanup_subtree(&store, &parent.id)?;
-
-    assert_eq!(reports[0].status, CleanupStatus::Missing);
-    assert!(branch_exists(repo.path(), &info.branch)?);
-    assert!(workspace(&store, &child.id, repo.path()).is_err());
-    Ok(())
-}
-
-#[test]
-fn non_git_parent_fails_clearly_and_binds_nothing() -> Result<()> {
-    let (_data, store) = store()?;
-    let plain_dir = tempfile::tempdir()?;
-    let child = store.create_session("child")?;
-
-    let error =
-        create(&store, plain_dir.path(), &child.id).expect_err("a non-git parent must fail");
-
-    assert!(
-        format!("{error:#}").contains("not a git repository"),
-        "{error:#}"
-    );
-    assert!(get(&store, &child.id)?.is_none());
-    assert!(read_mirror(&data_dir_of(&store)?, &child.id)?.is_none());
-    Ok(())
-}
-
-#[test]
-fn archive_wrapper_keeps_archive_state_and_restore_recreates_the_worktree() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
     let parent_head = head(repo.path())?;
 
-    // Archiving through a child archives the whole root tree.
-    let (archived, reports) = archive_chat(&store, &child.id)?;
+    assert!(delete_session(&store, "unknown-session").is_err());
+    assert!(child_info.path.join("README.md").is_file() && cleanup_inactive(&store)?.is_empty());
 
-    assert!(archived);
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].status, CleanupStatus::Removed);
-    assert!(!info.path.exists());
-    assert!(store.active_session_metadata(&child.id)?.is_none());
-    assert!(store.active_session_metadata(&parent.id)?.is_none());
+    let (archived, reports) = archive_chat(&store, &grand.id)?;
+    assert!(archived && reports.len() == 2);
+    assert!(reports.iter().all(|r| r.status == CleanupStatus::Removed));
+    assert!(!child_info.path.exists() && !grand_info.path.exists());
     assert!(
-        cleanup_inactive(&store)?.is_empty(),
-        "removed records stay quiet"
+        store.active_session_metadata(&grand.id)?.is_none()
+            && store.active_session_metadata(&child.id)?.is_none()
+            && store.active_session_metadata(&parent.id)?.is_none()
+            && cleanup_inactive(&store)?.is_empty()
     );
-
-    restore(&store, &child.id)?;
-
-    assert!(store.active_session_metadata(&child.id)?.is_some());
-    assert_eq!(get(&store, &child.id)?, Some(info.clone()));
-    assert!(info.path.join("README.md").is_file());
-    assert_eq!(head(&info.path)?, parent_head);
-    assert_eq!(workspace(&store, &child.id, repo.path())?, info.path);
-    assert!(cleanup_inactive(&store)?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn restore_walks_ancestry_and_recreates_the_parent_worktree_first() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let child_info = create(&store, repo.path(), &child.id)?;
-    let grand = subchat(&store, "grand", &child.id)?;
-    let grand_info = create(&store, &child_info.path, &grand.id)?;
-
-    let (_, reports) = archive_chat(&store, &grand.id)?;
-    assert!(
-        reports
-            .iter()
-            .all(|report| report.status == CleanupStatus::Removed)
-    );
-    assert!(!child_info.path.exists());
-    assert!(!grand_info.path.exists());
 
     restore(&store, &grand.id)?;
-
+    assert!(store.active_session_metadata(&grand.id)?.is_some());
+    assert_eq!(get(&store, &child.id)?, Some(child_info.clone()));
     assert!(child_info.path.join("README.md").is_file());
     assert_eq!(workspace(&store, &grand.id, repo.path())?, grand_info.path);
+    assert_eq!(head(&child_info.path)?, parent_head);
     assert_eq!(head(&grand_info.path)?, head(&child_info.path)?);
-    Ok(())
-}
+    assert!(cleanup_inactive(&store)?.is_empty());
 
-#[test]
-fn restore_refuses_an_unexpected_missing_worktree() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
-    fs::remove_dir_all(&info.path)?;
+    let del = delete_session(&store, &grand.id)?;
+    assert!(
+        del.len() == 1
+            && del[0].status == CleanupStatus::Removed
+            && !grand_info.path.exists()
+            && store.active_session_metadata(&grand.id)?.is_none()
+    );
 
+    fs::remove_dir_all(&child_info.path)?;
     assert!(restore(&store, &child.id).is_err());
-
-    assert!(!info.path.exists());
+    assert!(!child_info.path.exists());
     assert_eq!(mirror_of(&store, &child.id)?.state, MirrorState::Active);
     assert!(workspace(&store, &child.id, repo.path()).is_err());
     Ok(())
 }
 
 #[test]
-fn delete_wrapper_leaves_the_worktree_when_deletion_fails() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
-
-    assert!(delete_session(&store, "unknown-session").is_err());
-
-    assert!(info.path.join("README.md").is_file());
-    assert_eq!(get(&store, &child.id)?, Some(info.clone()));
-    assert_eq!(mirror_of(&store, &child.id)?.state, MirrorState::Active);
-    assert!(
-        cleanup_inactive(&store)?.is_empty(),
-        "an active child is never cleaned"
-    );
-    assert!(info.path.exists());
-
-    let reports = delete_session(&store, &child.id)?;
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].status, CleanupStatus::Removed);
-    assert!(!info.path.exists());
-    assert!(store.active_session_metadata(&child.id)?.is_none());
-    Ok(())
-}
-
-#[test]
-fn dirty_archived_worktree_is_retained_and_reported_each_time() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
-    fs::write(info.path.join("notes.txt"), "keep me")?;
-
-    let (_, reports) = archive_chat(&store, &child.id)?;
-    assert_eq!(reports[0].status, CleanupStatus::Retained);
-    assert!(info.path.join("notes.txt").exists());
-    assert_eq!(mirror_of(&store, &child.id)?.state, MirrorState::Active);
-    assert_eq!(cleanup_inactive(&store)?[0].status, CleanupStatus::Retained);
-    Ok(())
-}
-
-#[test]
-fn tampered_mirror_path_is_rejected_and_nothing_is_removed() -> Result<()> {
+fn tampered_mirror_and_unix_symlink_are_rejected_without_touching_repo() -> Result<()> {
     let (_data, store) = store()?;
     let repo = repo_with_commit()?;
     let parent = store.create_session("parent")?;
@@ -404,28 +281,20 @@ fn tampered_mirror_path_is_rejected_and_nothing_is_removed() -> Result<()> {
     fs::write(&file, serde_json::to_vec(&value)?)?;
 
     let (_, reports) = archive_chat(&store, &child.id)?;
-
     assert_eq!(reports[0].status, CleanupStatus::Failed);
-    assert!(repo.path().join("README.md").is_file());
-    assert!(info.path.join("README.md").is_file());
-    Ok(())
-}
+    assert!(repo.path().join("README.md").is_file() && info.path.join("README.md").is_file());
 
-#[cfg(unix)]
-#[test]
-fn symlinked_worktree_path_is_rejected_and_not_followed() -> Result<()> {
-    let (_data, store) = store()?;
-    let repo = repo_with_commit()?;
-    let parent = store.create_session("parent")?;
-    let child = child_of(&store, &parent.id)?;
-    let info = create(&store, repo.path(), &child.id)?;
-    fs::remove_dir_all(&info.path)?;
-    std::os::unix::fs::symlink(repo.path(), &info.path)?;
+    #[cfg(unix)]
+    {
+        let p2 = store.create_session("parent2")?;
+        let c2 = child_of(&store, &p2.id)?;
+        let info2 = create(&store, repo.path(), &c2.id)?;
+        fs::remove_dir_all(&info2.path)?;
+        std::os::unix::fs::symlink(repo.path(), &info2.path)?;
 
-    let (_, reports) = archive_chat(&store, &child.id)?;
-
-    assert_eq!(reports[0].status, CleanupStatus::Failed);
-    assert!(repo.path().join("README.md").is_file());
-    assert!(repo.path().join(".git").exists());
+        let (_, sym_reports) = archive_chat(&store, &c2.id)?;
+        assert_eq!(sym_reports[0].status, CleanupStatus::Failed);
+        assert!(repo.path().join("README.md").is_file() && repo.path().join(".git").exists());
+    }
     Ok(())
 }

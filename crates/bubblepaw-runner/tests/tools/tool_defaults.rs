@@ -144,15 +144,27 @@ async fn read_ranges_multi_paths_size_caps_search_and_hardline() -> Result<()> {
     };
     let ok = run(&store, &reg, "exec", json!({"command":"exit 0"}), &cfg).await?;
     assert_eq!(serde_json::from_str::<Value>(&ok.body())?["exitCode"], 0);
-    let hl = run(
-        &store,
-        &reg,
-        "exec",
-        json!({"command":r#"/bin/sh -c "mkfs.bubblepaw-fixture /fictional/device""#}),
-        &cfg,
-    )
-    .await?;
-    assert!(hl.text_has("Blocked by hardline rule mkfs"));
+    for (args, expected) in [
+        (
+            json!({"command": "git reset --hard"}),
+            "Blocked by hardline rule git reset --hard",
+        ),
+        (
+            json!({"command": "git push --force", "background": true}),
+            "Blocked by hardline rule git push --force",
+        ),
+        (
+            json!({"command": r#"/bin/sh -c "mkfs.bubblepaw-fixture /fictional/device""#}),
+            "Blocked by hardline rule mkfs",
+        ),
+        (
+            json!({"command": r#"powershell -Command "Remove-Item -Recurse -Force .""#}),
+            "Blocked by hardline rule Remove-Item -Recurse -Force",
+        ),
+    ] {
+        let hl = run(&store, &reg, "exec", args, &cfg).await?;
+        assert!(hl.is_error && hl.text_has(expected), "{}", hl.body());
+    }
     procs.shutdown().await;
     Ok(())
 }

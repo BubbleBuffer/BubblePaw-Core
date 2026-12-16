@@ -2,7 +2,7 @@ use super::*;
 use anyhow::Result;
 
 #[tokio::test]
-async fn bounded_view_strips_private_provider_state_and_reuses_disposable_cache() -> Result<()> {
+async fn bounded_views_strip_private_fields_reuse_cache_and_cap_sidebar_and_lru() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::in_memory()?;
     let session = store.create_session_with_workspace("bounded view", root.path())?;
@@ -38,14 +38,15 @@ async fn bounded_view_strips_private_provider_state_and_reuses_disposable_cache(
         })
         .collect::<Vec<_>>();
     store.append_batch(&messages)?;
-    let first = dispatch(
-        &ctx,
-        Profile::Read,
-        "session.view",
-        json!({"session_id":session.id}),
-    )
-    .await?;
-    let first: views::SessionViewResult = serde_json::from_value(first)?;
+    let first: views::SessionViewResult = serde_json::from_value(
+        dispatch(
+            &ctx,
+            Profile::Read,
+            "session.view",
+            json!({"session_id":session.id}),
+        )
+        .await?,
+    )?;
     assert_eq!(first.view.messages.len(), 200);
     assert!(first.view.limits.messages_truncated);
     assert!(
@@ -53,9 +54,9 @@ async fn bounded_view_strips_private_provider_state_and_reuses_disposable_cache(
             .view
             .messages
             .iter()
-            .all(|message| message.provider_state.is_none())
+            .all(|m| m.provider_state.is_none())
     );
-    assert!(first.view.runs.iter().all(|run| run.get("text").is_none()));
+    assert!(first.view.runs.iter().all(|r| r.get("text").is_none()));
     assert_eq!(first.view.session.message_count, 207);
     let writes = ctx
         .views
@@ -83,8 +84,11 @@ async fn bounded_view_strips_private_provider_state_and_reuses_disposable_cache(
             .total_changes(),
         writes
     );
-    let sidebar = dispatch(&ctx, Profile::Read, "session.sidebar", json!({})).await?;
-    assert_eq!(sidebar[0]["id"], session.id);
+    assert_eq!(
+        dispatch(&ctx, Profile::Read, "session.sidebar", json!({})).await?[0]["id"],
+        session.id
+    );
+
     store.update_host_state(&session.id, "question-fixture", "question", |_| {
         Ok(json!({"id":"question","status":"pending","text":"answer?"}))
     })?;
@@ -100,15 +104,7 @@ async fn bounded_view_strips_private_provider_state_and_reuses_disposable_cache(
         dispatch(&ctx, Profile::Read, "session.sidebar", json!({})).await?[0]["status"],
         "waiting_for_answer"
     );
-    Ok(())
-}
 
-#[tokio::test]
-async fn serving_cache_keeps_four_views_and_sidebar_is_bounded() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let store = Store::in_memory()?;
-    let mut ctx = HostCtx::for_store(store.clone(), root.path());
-    ctx.views = Some(Arc::new(std::sync::Mutex::new(views::ServingView::new()?)));
     let mut ids = Vec::new();
     for index in 0..70 {
         ids.push(

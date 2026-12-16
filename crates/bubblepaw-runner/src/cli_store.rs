@@ -128,10 +128,6 @@ fn host_scope(ctx: &HostCtx) -> HostCtx {
     ctx
 }
 
-#[cfg(test)]
-#[path = "cli_store_tests.rs"]
-mod tests;
-
 /// Writes the whole transcript as one JSON array, paging through `session.history`.
 async fn write_history(ctx: &HostCtx, session: &str) -> Result<()> {
     let mut after_seq = 0;

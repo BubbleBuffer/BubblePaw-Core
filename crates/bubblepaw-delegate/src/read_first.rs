@@ -158,20 +158,20 @@ mod tests {
     }
 
     #[test]
-    fn parses_paths_with_and_without_ranges() {
+    fn parses_valid_entries_and_rejects_bad_syntax() {
         let whole = ReadFirst::parse(" docs/x.md ").unwrap();
-        assert_eq!(whole.entry, "docs/x.md");
-        assert_eq!(whole.path, "docs/x.md");
-        assert_eq!(whole.lines, None);
+        assert_eq!(
+            (whole.entry.as_str(), whole.path.as_str(), whole.lines),
+            ("docs/x.md", "docs/x.md", None)
+        );
         let ranged = ReadFirst::parse("crates/a/src/lib.rs:10-80").unwrap();
-        assert_eq!(ranged.path, "crates/a/src/lib.rs");
-        assert_eq!(ranged.lines, Some((10, 80)));
+        assert_eq!(
+            (ranged.path.as_str(), ranged.lines),
+            ("crates/a/src/lib.rs", Some((10, 80)))
+        );
         assert_eq!(ReadFirst::parse("a.md:3-3").unwrap().lines, Some((3, 3)));
-    }
 
-    #[test]
-    fn rejects_bad_entries_by_syntax() {
-        let cases = [
+        for case in [
             "",
             "   ",
             "/etc/passwd",
@@ -185,53 +185,71 @@ mod tests {
             "a.md:1-2-3",
             "a.md:-2",
             "a.md:1-",
-        ];
-        for case in cases {
+        ] {
             let error = ReadFirst::parse(case).unwrap_err().to_string();
             assert!(!error.is_empty(), "{case} should be rejected");
         }
-        let error = ReadFirst::parse("a.md:5-3").unwrap_err().to_string();
-        assert!(error.contains("a.md:5-3"), "{error}");
-    }
-
-    #[test]
-    fn empty_list_gives_no_section() {
-        assert_eq!(section(&[], Path::new(".")).unwrap(), "");
-    }
-
-    #[test]
-    fn reads_whole_files_and_ranges_into_blocks() {
-        let root = tempfile::tempdir().unwrap();
-        let ws = root.path().join("ws");
-        fs::create_dir_all(ws.join("docs")).unwrap();
-        fs::write(ws.join("docs/a.md"), "one\ntwo\nthree\n").unwrap();
-        let text = section(&parse_all(&["docs/a.md", "docs/a.md:2-3"]), &ws).unwrap();
-        assert_eq!(
-            text,
-            "## Read first\n\n### `docs/a.md`\n\n```\none\ntwo\nthree\n```\n\n### `docs/a.md:2-3`\n\n```\ntwo\nthree\n```"
+        assert!(
+            ReadFirst::parse("a.md:5-3")
+                .unwrap_err()
+                .to_string()
+                .contains("a.md:5-3")
         );
     }
 
     #[test]
-    fn fence_outlasts_backticks_in_the_content() {
-        let text = block("n.md", "a ```` b\n");
-        assert!(text.contains("`````\na ```` b\n`````"), "{text}");
+    fn renders_fenced_sections_and_enforces_file_range_and_byte_caps() {
+        assert_eq!(section(&[], Path::new(".")).unwrap(), "");
+        let fence = block("n.md", "a ```` b\n");
+        assert!(fence.contains("`````\na ```` b\n`````"), "{fence}");
         assert!(block("n.md", "plain\n").contains("```\nplain\n```"));
         assert!(block("n.md", "no newline").contains("no newline\n```\n"));
-    }
 
-    #[test]
-    fn rejects_a_missing_file_by_name() {
         let root = tempfile::tempdir().unwrap();
-        let error = section(&parse_all(&["nope.md"]), root.path())
+        let ws = root.path().join("ws");
+        fs::create_dir_all(ws.join("docs")).unwrap();
+        fs::write(ws.join("docs/a.md"), "one\ntwo\nthree\n").unwrap();
+        assert_eq!(
+            section(&parse_all(&["docs/a.md", "docs/a.md:2-3"]), &ws).unwrap(),
+            "## Read first\n\n### `docs/a.md`\n\n```\none\ntwo\nthree\n```\n\n### `docs/a.md:2-3`\n\n```\ntwo\nthree\n```"
+        );
+
+        let missing = section(&parse_all(&["nope.md"]), &ws)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("`nope.md`"), "{error}");
-        assert!(error.contains("not a file in the workspace"), "{error}");
+        assert!(missing.contains("`nope.md`") && missing.contains("not a file in the workspace"));
+
+        fs::write(ws.join("a.md"), "one\ntwo\n").unwrap();
+        fs::write(ws.join("empty.md"), "").unwrap();
+        let oob = section(&parse_all(&["a.md:2-9"]), &ws)
+            .unwrap_err()
+            .to_string();
+        assert!(oob.contains("`a.md:2-9`") && oob.contains("ends at line 9"));
+        assert!(section(&parse_all(&["a.md:3-3"]), &ws).is_err());
+        assert!(section(&parse_all(&["empty.md:1-1"]), &ws).is_err());
+        assert!(section(&parse_all(&["a.md:2-2"]), &ws).is_ok());
+
+        fs::create_dir(ws.join("dir")).unwrap();
+        fs::write(ws.join("bin.dat"), [0xff_u8, 0xfe, 0x00]).unwrap();
+        let dir = section(&parse_all(&["dir"]), &ws).unwrap_err().to_string();
+        assert!(dir.contains("`dir`") && dir.contains("not a regular file"));
+        let bin = section(&parse_all(&["bin.dat"]), &ws)
+            .unwrap_err()
+            .to_string();
+        assert!(bin.contains("`bin.dat`") && bin.contains("not UTF-8"));
+
+        let half = "x".repeat(MAX_BYTES / 2 + 1);
+        fs::write(ws.join("one.txt"), &half).unwrap();
+        fs::write(ws.join("two.txt"), &half).unwrap();
+        assert!(section(&parse_all(&["one.txt"]), &ws).is_ok());
+        let cap = section(&parse_all(&["one.txt", "two.txt"]), &ws)
+            .unwrap_err()
+            .to_string();
+        assert!(cap.contains("`two.txt`") && cap.contains("65536-byte total"));
     }
 
     #[test]
-    fn rejects_paths_that_leave_the_workspace() {
+    fn rejects_workspace_traversal_and_outside_symlinks() {
         let root = tempfile::tempdir().unwrap();
         let ws = root.path().join("ws");
         fs::create_dir(&ws).unwrap();
@@ -239,77 +257,20 @@ mod tests {
         let error = section(&parse_all(&["../secret.md"]), &ws)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("`../secret.md`"), "{error}");
-        assert!(error.contains("resolves outside the workspace"), "{error}");
-        // A `..` that stays inside is fine.
+        assert!(
+            error.contains("`../secret.md`") && error.contains("resolves outside the workspace")
+        );
         fs::create_dir(ws.join("sub")).unwrap();
         fs::write(ws.join("in.md"), "inside\n").unwrap();
         assert!(section(&parse_all(&["sub/../in.md"]), &ws).is_ok());
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn rejects_a_symlink_that_resolves_outside() {
-        let root = tempfile::tempdir().unwrap();
-        let ws = root.path().join("ws");
-        fs::create_dir(&ws).unwrap();
-        fs::write(root.path().join("secret.md"), "outside\n").unwrap();
-        std::os::unix::fs::symlink(root.path().join("secret.md"), ws.join("link.md")).unwrap();
-        let error = section(&parse_all(&["link.md"]), &ws)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("`link.md`"), "{error}");
-        assert!(error.contains("resolves outside the workspace"), "{error}");
-    }
-
-    #[test]
-    fn rejects_out_of_bounds_ranges() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("a.md"), "one\ntwo\n").unwrap();
-        fs::write(root.path().join("empty.md"), "").unwrap();
-        let error = section(&parse_all(&["a.md:2-9"]), root.path())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("`a.md:2-9`"), "{error}");
-        assert!(error.contains("ends at line 9"), "{error}");
-        assert!(section(&parse_all(&["a.md:3-3"]), root.path()).is_err());
-        assert!(section(&parse_all(&["empty.md:1-1"]), root.path()).is_err());
-        assert!(section(&parse_all(&["a.md:2-2"]), root.path()).is_ok());
-    }
-
-    #[test]
-    fn rejects_directories_and_non_utf8_files() {
-        let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("dir")).unwrap();
-        fs::write(root.path().join("bin.dat"), [0xff_u8, 0xfe, 0x00]).unwrap();
-        let dir = section(&parse_all(&["dir"]), root.path())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            dir.contains("`dir`") && dir.contains("not a regular file"),
-            "{dir}"
-        );
-        let bin = section(&parse_all(&["bin.dat"]), root.path())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            bin.contains("`bin.dat`") && bin.contains("not UTF-8"),
-            "{bin}"
-        );
-    }
-
-    #[test]
-    fn rejects_a_total_over_the_cap_naming_the_entry_that_crosses_it() {
-        let root = tempfile::tempdir().unwrap();
-        let half = "x".repeat(MAX_BYTES / 2 + 1);
-        fs::write(root.path().join("one.txt"), &half).unwrap();
-        fs::write(root.path().join("two.txt"), &half).unwrap();
-        // One file under the cap is fine on its own.
-        assert!(section(&parse_all(&["one.txt"]), root.path()).is_ok());
-        let error = section(&parse_all(&["one.txt", "two.txt"]), root.path())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("`two.txt`"), "{error}");
-        assert!(error.contains("65536-byte total"), "{error}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("secret.md"), ws.join("link.md")).unwrap();
+            let err = section(&parse_all(&["link.md"]), &ws)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("`link.md`") && err.contains("resolves outside the workspace"));
+        }
     }
 }

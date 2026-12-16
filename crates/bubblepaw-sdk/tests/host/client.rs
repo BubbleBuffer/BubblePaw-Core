@@ -66,49 +66,14 @@ async fn embedded_client_calls_the_table_and_streams_events() -> Result<()> {
 }
 
 #[tokio::test]
-async fn embedded_host_publishes_its_endpoint_for_attached_clients() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let data = root.path().join("data");
-    let embedded = Client::embedded(builder(Store::open_data_dir(&data)?, root.path())).await?;
-    assert!(data.join("host.json").exists(), "host.json published");
-    embedded
-        .call("session.open", json!({"title":"shared"}))
-        .await?;
-
-    let attached = Client::attach(&data).await?;
-    assert!(attached.host().is_none());
-    let seen = ids(&attached.call("session.list", json!({})).await?);
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen, ids(&embedded.call("session.list", json!({})).await?));
-
-    // A session opened through the attached client is the embedded host's too.
-    attached
-        .call("session.open", json!({"title":"from attached"}))
-        .await?;
-    assert_eq!(
-        ids(&embedded.call("session.list", json!({})).await?).len(),
-        2
-    );
-    attached.close().await?;
-    embedded
-        .call("session.list", json!({}))
-        .await
-        .expect("closing an attached client leaves the host running");
-    embedded.close().await?;
-    assert!(
-        !data.join("host.json").exists(),
-        "host.json removed on close"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn open_embeds_when_free_and_attaches_when_owned() -> Result<()> {
+async fn open_embed_and_attach_share_sessions_and_clean_host_json() -> Result<()> {
     let root = tempfile::tempdir()?;
     let data = root.path().join("data");
     let workspace = root.path().to_owned();
     let owner = Client::open(&data, |store| Ok(builder(store, &workspace))).await?;
     assert!(owner.host().is_some(), "a free data dir is embedded");
+    assert!(!owner.is_attached(), "the owner client embeds the host");
+    assert!(data.join("host.json").exists(), "host.json published");
     owner.call("session.open", json!({"title":"owned"})).await?;
 
     let second = Client::open(&data, |_| -> Result<HostBuilder> {
@@ -116,19 +81,38 @@ async fn open_embeds_when_free_and_attaches_when_owned() -> Result<()> {
     })
     .await?;
     assert!(second.host().is_none(), "an owned data dir is attached");
+    assert!(second.is_attached());
     assert_eq!(
         ids(&second.call("session.list", json!({})).await?),
         ids(&owner.call("session.list", json!({})).await?)
     );
+
+    let attached = Client::attach(&data).await?;
+    assert!(attached.host().is_none());
+    assert!(attached.is_attached());
+    attached
+        .call("session.open", json!({"title":"from attached"}))
+        .await?;
+    assert_eq!(ids(&owner.call("session.list", json!({})).await?).len(), 2);
+    attached.close().await?;
     second.close().await?;
+    owner
+        .call("session.list", json!({}))
+        .await
+        .expect("closing attached clients leaves the host running");
     owner.close().await?;
+    assert!(
+        !data.join("host.json").exists(),
+        "host.json removed on close"
+    );
 
     // Once the owner has stopped, the next open embeds again.
     let reopened = Client::open(&data, |store| Ok(builder(store, &workspace))).await?;
     assert!(reopened.host().is_some());
+    assert!(!reopened.is_attached());
     assert_eq!(
         ids(&reopened.call("session.list", json!({})).await?).len(),
-        1
+        2
     );
     reopened.close().await?;
     Ok(())

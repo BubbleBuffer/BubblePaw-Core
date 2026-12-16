@@ -1,7 +1,13 @@
 use super::*;
-use crate::common::SyncProvider;
+use crate::children::common::{SyncProvider, event_matching};
+use bubblepaw_core::{
+    ApprovalMode, ApprovalPolicy, Decision, EventKind, Role, Tool, ToolCall, ToolResult,
+};
 use bubblepaw_runner::agents::AgentRegistry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 
 const TOOLS: [&str; 4] = [
     "root_effect",
@@ -35,7 +41,7 @@ impl Tool for Effect {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recursive_deny_rules_union_at_every_generation_with_pinned_override() -> Result<()> {
+async fn recursive_deny_rules_and_approval_clamping_hold_across_generations() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open_data_dir(dir.path())?;
     let root = store.create_session("recursive deny root")?;
@@ -61,7 +67,14 @@ async fn recursive_deny_rules_union_at_every_generation_with_pinned_override() -
             } else {
                 "restricted"
             };
-            calls.push(ToolCall { id: format!("rd-{depth}-spawn"), name: "bridge".into(), arguments: json!({"target": "agent", "input": {"task": format!("recursive-deny:{}", depth + 1), "profile": prof}}) });
+            calls.push(ToolCall {
+                id: format!("rd-{depth}-spawn"),
+                name: "bridge".into(),
+                arguments: json!({
+                    "target": "agent",
+                    "input": {"task": format!("recursive-deny:{}", depth + 1), "profile": prof}
+                }),
+            });
         }
         Ok(ModelResponse {
             tool_calls: calls,
@@ -140,8 +153,7 @@ async fn recursive_deny_rules_union_at_every_generation_with_pinned_override() -
     }
     for d in 1..3 {
         assert_eq!(
-            mgr.wait(&nodes[d - 1], &nodes[d], Some(crate::eventually::wait_ms()))
-                .await?["status"],
+            wait_child(&mgr, &nodes[d - 1], &nodes[d]).await?["status"],
             "completed"
         );
     }
@@ -160,11 +172,118 @@ async fn recursive_deny_rules_union_at_every_generation_with_pinned_override() -
             assert!(store.pending_effects(s)?.is_empty());
         }
     }
-    mgr.shutdown().await
+    mgr.shutdown().await?;
+
+    let off = ApprovalPolicy {
+        hardline: false,
+        ..allow()
+    };
+    let clamp = bubblepaw_runner::agents::clamp_approval;
+    assert!(clamp(&allow(), None).hardline);
+    assert!(clamp(&allow(), Some(&off)).hardline);
+    assert!(!clamp(&off, Some(&allow())).hardline);
+
+    let cstore = Store::in_memory()?;
+    let session = cstore.create_session("clamp")?;
+    let effects = Arc::new(AtomicUsize::new(0));
+    let mut ctools = ToolRegistry::new();
+    ctools.register(Arc::new(CounterTool {
+        name: "effect",
+        approval: Approval::Confirm,
+        calls: effects.clone(),
+    }))?;
+    let cprov = Arc::new(SyncProvider(|req: ModelRequest| {
+        let (idx, input) = last_user(&req).unwrap();
+        if !has_tool_after(&req, idx) {
+            if input == "effect" {
+                return Ok(call_resp("effect", json!({})));
+            }
+            if let Some(args) = input.strip_prefix("CALL:") {
+                return Ok(call_resp("bridge", serde_json::from_str(args)?));
+            }
+        }
+        Ok(text_resp("done"))
+    }));
+    let mut p_pol = ApprovalPolicy {
+        confirm: ApprovalMode::Deny,
+        timeout_secs: Some(37),
+        ..Default::default()
+    };
+    p_pol.tools.insert("effect".into(), ApprovalMode::Ask);
+    let ch = Arc::new(Harness::new(
+        cstore.clone(),
+        cprov.clone(),
+        ctools,
+        HarnessConfig {
+            approval: allow(),
+            ..Default::default()
+        },
+    ));
+    let c_pol = Some(ApprovalPolicy {
+        timeout_secs: Some(99),
+        ..allow()
+    });
+    let cmgr = Arc::new(AgentTools::from_profiles(
+        cstore.clone(),
+        vec![ro_profile("read-only", ch, Some(12), c_pol)],
+    )?);
+    let mut ptools = ToolRegistry::new();
+    ptools.register(Arc::new(BridgeTool))?;
+    cmgr.register(&mut ptools)?;
+    register_agent_handles(&mut ptools, cmgr.clone())?;
+    let cp = Harness::new(
+        cstore.clone(),
+        cprov,
+        ptools,
+        HarnessConfig {
+            approval: p_pol.clone(),
+            ..Default::default()
+        },
+    );
+    let mut owner = owner_ctx(&session.id);
+    owner.extensions = p_pol.into_extensions();
+    let mut ev = cp.subscribe();
+    let child = cmgr.start(&owner, json!({"task": "effect"}))?;
+    let e = event_matching(&mut ev, |e| {
+        e.session_id == child["sessionId"] && matches!(e.kind, EventKind::ApprovalRequested { .. })
+    })
+    .await?;
+    let EventKind::ApprovalRequested { approval } = e.kind else {
+        unreachable!()
+    };
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    cp.decide(&approval.id, Decision::Approve)?;
+    wait_child(&cmgr, &session.id, sid(&child)).await?;
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    let deny = RunOptions {
+        approval: Some(ApprovalPolicy {
+            confirm: ApprovalMode::Deny,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let msg = format!(
+        "CALL:{}",
+        json!({
+            "target": "agent_send",
+            "input": {"sessionId": child["sessionId"], "text": "effect"}
+        })
+    );
+    assert_eq!(
+        tokio::time::timeout(DEADLINE, cp.prompt(&session.id, msg, deny))
+            .await??
+            .status,
+        "completed"
+    );
+    assert!(
+        wait_child(&cmgr, &session.id, sid(&child)).await?["status"] == "completed"
+            && effects.load(Ordering::SeqCst) == 1
+    );
+    cmgr.shutdown().await
 }
 
 #[tokio::test]
-async fn real_child_honours_host_hardline_floor() -> Result<()> {
+async fn children_and_workers_keep_host_hardline_floor_against_profile_override() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open_data_dir(dir.path())?;
     let exec_calls = Arc::new(AtomicUsize::new(0));
@@ -206,97 +325,37 @@ async fn real_child_honours_host_hardline_floor() -> Result<()> {
     ));
     let prof = ro_profile("floor-off", child_h, Some(12), Some(off.clone()));
     let mgr = Arc::new(
-        AgentTools::from_profiles(store.clone(), vec![prof])?.with_limits(Agents::default()),
+        AgentTools::from_profiles(store.clone(), vec![prof.clone()])?
+            .with_limits(Agents::default()),
     );
     let session = store.create_session("hardline")?;
     let mut owner = owner_ctx(&session.id);
     owner.extensions = off.into_extensions();
     let child = mgr.start(&owner, json!({"task": "hardline", "profile": "floor-off"}))?;
     assert_eq!(
-        mgr.wait(&session.id, sid(&child), Some(crate::eventually::wait_ms()))
-            .await?["status"],
+        wait_child(&mgr, &session.id, sid(&child)).await?["status"],
         "completed"
     );
     assert_eq!(exec_calls.load(Ordering::SeqCst), 1);
-    let msgs = store.messages(sid(&child))?;
-    let blocked = msgs
-        .into_iter()
-        .find(|m| m.tool_call_id.as_deref() == Some("hardline-rm"))
-        .unwrap();
-    assert!(blocked.text().contains("Blocked by hardline rule"));
-    mgr.shutdown().await
-}
-
-#[test]
-fn profile_cannot_drop_the_host_hardline_floor() {
-    let off = ApprovalPolicy {
-        hardline: false,
-        ..allow()
-    };
-    let clamp = bubblepaw_runner::agents::clamp_approval;
-    assert!(clamp(&allow(), None).hardline);
-    assert!(clamp(&allow(), Some(&off)).hardline);
-    assert!(!clamp(&off, Some(&allow())).hardline);
-}
-
-#[tokio::test]
-async fn worker_spawn_keeps_host_hardline_floor_against_profile_override() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open_data_dir(dir.path())?;
-    let exec_calls = Arc::new(AtomicUsize::new(0));
-    let mut ctools = ToolRegistry::new();
-    ctools.register(Arc::new(CounterTool {
-        name: "exec",
-        approval: Approval::Confirm,
-        calls: exec_calls.clone(),
-    }))?;
-    let cprov = Arc::new(SyncProvider(|req: ModelRequest| {
-        if req.messages.iter().any(|m| m.role == Role::Tool) {
-            return Ok(text_resp("done"));
-        }
-        Ok(ModelResponse {
-            tool_calls: vec![ToolCall {
-                id: "hardline-rm".into(),
-                name: "exec".into(),
-                arguments: json!({"command": "rm -rf /"}),
-            }],
-            ..Default::default()
-        })
-    }));
-    let child_h = Arc::new(Harness::new(
-        store.clone(),
-        cprov,
-        ctools,
-        HarnessConfig {
-            approval: allow(),
-            ..Default::default()
-        },
-    ));
-    // The profile tries to turn the floor off; the host keeps it on.
-    let off = ApprovalPolicy {
-        hardline: false,
-        ..allow()
-    };
-    let prof = ro_profile("floor-off", child_h, Some(12), Some(off));
-    let mgr = Arc::new(
-        AgentTools::from_profiles(store.clone(), vec![prof.clone()])?
-            .with_limits(Agents::default()),
-    );
-    let session = store.create_session("hardline worker")?;
-    let mut owner = owner_ctx(&session.id);
-    owner.extensions = allow().into_extensions();
-    let child = mgr.start_worker(&owner, prof, json!({"task": "hardline"}))?;
-    assert_eq!(
-        mgr.wait(&session.id, sid(&child), Some(crate::eventually::wait_ms()))
-            .await?["status"],
-        "completed"
-    );
-    assert_eq!(exec_calls.load(Ordering::SeqCst), 0);
-    let blocked = store
+    let blocked_child = store
         .messages(sid(&child))?
         .into_iter()
         .find(|m| m.tool_call_id.as_deref() == Some("hardline-rm"))
         .unwrap();
-    assert!(blocked.is_error && blocked.text().contains("Blocked by hardline rule"));
+    assert!(blocked_child.text().contains("Blocked by hardline rule"));
+
+    owner.extensions = allow().into_extensions();
+    let worker = mgr.start_worker(&owner, prof, json!({"task": "hardline"}))?;
+    assert_eq!(
+        wait_child(&mgr, &session.id, sid(&worker)).await?["status"],
+        "completed"
+    );
+    assert_eq!(exec_calls.load(Ordering::SeqCst), 2);
+    let blocked_worker = store
+        .messages(sid(&worker))?
+        .into_iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("hardline-rm"))
+        .unwrap();
+    assert!(blocked_worker.is_error && blocked_worker.text().contains("Blocked by hardline rule"));
     mgr.shutdown().await
 }

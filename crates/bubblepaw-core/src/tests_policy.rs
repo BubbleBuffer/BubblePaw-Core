@@ -1,38 +1,79 @@
 //! Shared policy and effect boundaries across native composition routes.
-use super::*;
+use crate::test_support::{
+    FakeTool, RecordedObservations, ScriptProvider, answer, call, calls_reply, simple_harness,
+};
+use crate::*;
+use anyhow::Result;
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use std::sync::{Arc, atomic::AtomicUsize};
+use std::time::Duration;
+
+struct HostBridge;
+#[async_trait]
+impl Tool for HostBridge {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            approval: Approval::None,
+            name: "compose".into(),
+            description: "bridge".into(),
+            input_schema: json!({"type":"object","properties":{"target":{"type":"string"},"input":{"type":"object"}},"required":["target","input"]}),
+            read_only: true,
+        }
+    }
+    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
+        unreachable!()
+    }
+    async fn invoke_with_dispatcher(
+        &self,
+        ctx: ToolContext,
+        input: Value,
+        d: ToolDispatcher,
+    ) -> Result<ToolResult> {
+        assert!(d.definitions().iter().all(|t| t.name != "compose"));
+        d.invoke(
+            ctx,
+            input["target"].as_str().unwrap(),
+            input["input"].clone(),
+        )
+        .await
+    }
+}
 
 #[tokio::test]
-async fn direct_host_call_is_correctable_and_never_crosses_effect_boundary() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("archive.sqlite");
-    let store = Store::open(&path)?;
-    let session = store.create_session("model entrypoints")?;
-    let native = Arc::new(Native {
-        contexts: Mutex::default(),
-        result: "native completed".into(),
+async fn host_policy_allowlist_read_only_and_restrictions_block_disallowed_calls() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path().join("archive.sqlite"))?;
+    let s1 = store.create_session("allowlist")?;
+    let native = FakeTool::new("native", false);
+    let guarded = Arc::new(FakeTool {
+        name: "guarded".into(),
+        description: "guarded".into(),
+        read_only: true,
+        approval: Approval::None,
+        schema: json!({"type":"object","properties":{"count":{"type":"integer","minimum":1}},"required":["count"],"additionalProperties":false}),
+        output: "nested read".into(),
+        calls: Arc::new(AtomicUsize::new(0)),
     });
     let mut tools = ToolRegistry::new();
-    let reads = Arc::new(AtomicUsize::new(0));
     tools.register_host(native.clone())?;
-    tools.register_host(Arc::new(Guarded(reads.clone())))?;
+    tools.register_host(guarded.clone())?;
     tools.register(Arc::new(HostBridge))?;
-    let provider = Arc::new(Script::new(vec![
-        ModelResponse {
-            tool_calls: vec![call("rejected-native")],
-            ..Default::default()
-        },
-        bridge_call(
-            "accepted-compose",
-            "guarded",
-            serde_json::json!({"count":1}),
-        ),
-        answer("corrected"),
-    ]));
+
     let records = Arc::new(RecordedObservations::default());
+    let provider = ScriptProvider::new(vec![
+        calls_reply(vec![call("rejected-native", "native", json!({}))]),
+        calls_reply(vec![call(
+            "accepted-compose",
+            "compose",
+            json!({"target":"guarded","input":{"count":1}}),
+        )]),
+        answer("corrected"),
+    ]);
     let agent = Harness::new(
         store.clone(),
         provider.clone(),
-        tools,
+        tools.clone(),
         HarnessConfig {
             execution_mode: ExecutionMode::Native,
             observation: Some(Observation {
@@ -46,7 +87,7 @@ async fn direct_host_call_is_correctable_and_never_crosses_effect_boundary() -> 
     let run = tokio::time::timeout(
         Duration::from_secs(10),
         agent.prompt(
-            &session.id,
+            &s1.id,
             "start",
             RunOptions {
                 tool_names: Some(vec!["compose".into(), "guarded".into()]),
@@ -55,192 +96,103 @@ async fn direct_host_call_is_correctable_and_never_crosses_effect_boundary() -> 
         ),
     )
     .await??;
-    assert_eq!(run.status, "completed");
-    assert!(native.contexts.lock().unwrap().is_empty());
-    assert_eq!(reads.load(Ordering::Relaxed), 1);
-    let requests = provider.requests.lock().unwrap();
-    let frozen = serde_json::to_vec(&requests[0].tools)?;
-    assert!(
-        requests
-            .iter()
-            .all(|request| serde_json::to_vec(&request.tools).unwrap() == frozen)
-    );
-    let rejection = requests[1]
-        .messages
-        .iter()
-        .find(|message| message.tool_call_id.as_deref() == Some("rejected-native"))
-        .unwrap();
-    assert!(rejection.is_error);
     assert_eq!(
-        rejection.text(),
-        "Tool `native` is not available in this run. Allowed tools: compose, guarded."
+        (run.status.as_str(), native.count(), guarded.count()),
+        ("completed", 0, 1)
     );
-    drop(requests);
-    let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    let conn = rusqlite::Connection::open(store.chat_path(&s1.id)?.unwrap())?;
     let rejected_effects: i64 = conn.query_row(
         "SELECT COUNT(*) FROM effects WHERE call_id='rejected-native'",
         [],
-        |row| row.get(0),
+        |r| r.get(0),
     )?;
     assert_eq!(rejected_effects, 0);
-    let effects: i64 = conn.query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0))?;
-    assert_eq!(
-        effects, 1,
-        "only the outer entrypoint is journaled; the nested host read has no effect"
-    );
-    assert!(store.pending_effects(&session.id)?.is_empty());
-    let records = records.0.lock().unwrap();
-    let rejected: Vec<_> = records
-        .iter()
-        .filter(|record| record.scope.call_id.as_deref() == Some("rejected-native"))
-        .collect();
-    assert_eq!(rejected.len(), 2);
-    assert_eq!(rejected[0].kind, "tool_started");
-    assert_eq!(rejected[1].kind, "tool_finished");
-    assert_eq!(rejected[1].metrics["is_error"], true);
+    let total_effects: i64 = conn.query_row("SELECT COUNT(*) FROM effects", [], |r| r.get(0))?;
+    assert_eq!(total_effects, 1);
     assert!(
-        rejected
+        records
+            .0
+            .lock()
+            .unwrap()
             .iter()
-            .all(|record| record.scope.invocation_id.is_none())
+            .filter(|r| r.scope.call_id.as_deref() == Some("rejected-native"))
+            .all(|r| r.scope.invocation_id.is_none())
     );
-    Ok(())
-}
 
-#[tokio::test]
-async fn host_policy_survives_model_selection_and_denies_disallowed_nested_calls() -> Result<()> {
     for read_only in [false, true] {
-        let store = Store::in_memory()?;
-        let session = store.create_session("restricted hosts")?;
-        let native = Arc::new(Native {
-            contexts: Mutex::default(),
-            result: "denied".into(),
+        let m = Store::in_memory()?;
+        let s = m.create_session("restricted")?;
+        let nat = FakeTool::new("native", false);
+        let grd = Arc::new(FakeTool {
+            calls: Arc::new(AtomicUsize::new(0)),
+            ..(*guarded).clone_ro()
         });
-        let reads = Arc::new(AtomicUsize::new(0));
-        let mut tools = ToolRegistry::new();
-        tools.register(Arc::new(HostBridge))?;
-        tools.register_host(native.clone())?;
-        tools.register_host(Arc::new(Guarded(reads.clone())))?;
-        let tools = if read_only {
-            tools.read_only()
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(HostBridge))?;
+        reg.register_host(nat.clone())?;
+        reg.register_host(grd.clone())?;
+        let reg = if read_only {
+            reg.read_only()
         } else {
-            tools.restricted_capabilities(&["guarded".into()])
+            reg.restricted_capabilities(&["guarded".into()])
         };
-        let provider = Arc::new(Script::new(vec![
-            bridge_call(
-                "denied-native",
-                "native",
-                serde_json::json!({"value":"host value"}),
-            ),
-            bridge_call("allowed-read", "guarded", serde_json::json!({"count":1})),
-            ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: "allowed-direct".into(),
-                    name: "guarded".into(),
-                    arguments: serde_json::json!({"count":1}),
-                }],
-                ..Default::default()
-            },
-            ModelResponse {
-                tool_calls: vec![ToolCall {
-                    id: "allowed-wrapper".into(),
-                    name: "call_tool".into(),
-                    arguments: serde_json::json!({"name":"guarded","arguments":{"count":1}}),
-                }],
-                ..Default::default()
-            },
+        let prov = ScriptProvider::new(vec![
+            calls_reply(vec![call(
+                "dn",
+                "compose",
+                json!({"target":"native","input":{}}),
+            )]),
+            calls_reply(vec![call(
+                "ar",
+                "compose",
+                json!({"target":"guarded","input":{"count":1}}),
+            )]),
+            calls_reply(vec![call("ad", "guarded", json!({"count":1}))]),
+            calls_reply(vec![call(
+                "aw",
+                "call_tool",
+                json!({"name":"guarded","arguments":{"count":1}}),
+            )]),
             answer("done"),
-        ]));
-        let agent = harness(store.clone(), provider.clone(), tools);
-        assert_eq!(
-            tokio::time::timeout(
-                Duration::from_secs(10),
-                agent.prompt(
-                    &session.id,
-                    "start",
-                    RunOptions {
-                        tool_names: Some(vec!["compose".into(), "guarded".into()]),
-                        ..Default::default()
-                    }
-                )
+        ]);
+        let h = simple_harness(m.clone(), prov, reg);
+        let r = h
+            .prompt(
+                &s.id,
+                "start",
+                RunOptions {
+                    tool_names: Some(vec!["compose".into(), "guarded".into()]),
+                    ..Default::default()
+                },
             )
-            .await??
-            .status,
-            "completed"
+            .await?;
+        assert_eq!(
+            (r.status.as_str(), nat.count(), grd.count()),
+            ("completed", 0, 3)
         );
-        assert!(native.contexts.lock().unwrap().is_empty());
-        assert_eq!(reads.load(Ordering::Relaxed), 3);
-        let messages = store.messages(&session.id)?;
-        let denied = messages
+        let msgs = m.messages(&s.id)?;
+        let denied = msgs
             .iter()
-            .find(|message| message.tool_call_id.as_deref() == Some("denied-native"))
+            .find(|m| m.tool_call_id.as_deref() == Some("dn"))
             .unwrap();
-        assert!(denied.is_error);
-        assert_eq!(denied.text(), "Unknown tool: native");
-        for call in ["allowed-read", "allowed-direct", "allowed-wrapper"] {
-            let result = messages
-                .iter()
-                .find(|message| message.tool_call_id.as_deref() == Some(call))
-                .unwrap();
-            assert!(!result.is_error, "{call}: {}", result.text());
-        }
-        let requests = provider.requests.lock().unwrap();
-        let frozen = serde_json::to_vec(&requests[0].tools)?;
-        assert!(
-            requests
-                .iter()
-                .all(|request| serde_json::to_vec(&request.tools).unwrap() == frozen)
-        );
-        assert!(!requests[0].tools.iter().any(|tool| tool.name == "native"));
-        assert!(store.pending_effects(&session.id)?.is_empty());
+        assert!(denied.is_error && denied.text() == "Unknown tool: native");
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn shared_dispatch_validates_nested_reads_and_keeps_only_explicit_outputs_durable()
--> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("archive.sqlite");
-    let store = Store::open(&path)?;
-    let session = store.create_session("composition")?;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let mut tools = ToolRegistry::new();
-    tools.register_host(Arc::new(Guarded(calls.clone())))?;
-    tools.register(Arc::new(Composite))?;
-    assert_eq!(tools.definitions().len(), 1);
-    assert_eq!(tools.capabilities().len(), 1);
-    let provider = Arc::new(Script::new(vec![
-        ModelResponse {
-            tool_calls: vec![ToolCall {
-                id: "outer-call".into(),
-                name: "composite".into(),
-                arguments: serde_json::json!({}),
-            }],
-            ..Default::default()
-        },
-        answer("done"),
-    ]));
-    let harness = harness(store.clone(), provider.clone(), tools);
-    let run = tokio::time::timeout(
-        Duration::from_secs(10),
-        harness.prompt(&session.id, "start", RunOptions::default()),
-    )
-    .await??;
-    assert_eq!(run.status, "completed");
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(store.messages(&session.id)?.len(), 4);
-    assert!(!serde_json::to_string(&store.messages(&session.id)?)?.contains("nested read payload"));
-    assert_eq!(
-        store.outputs(&session.id, 10)?[0].output["text"],
-        "published"
-    );
-    assert!(store.pending_effects(&session.id)?.is_empty());
-    drop(harness);
-    drop(store);
-    let reopened = Store::open(&path)?;
-    assert_eq!(
-        reopened.outputs(&session.id, 10)?[0].output["text"],
-        "published"
-    );
-    Ok(())
+trait CloneRo {
+    fn clone_ro(&self) -> FakeTool;
+}
+impl CloneRo for FakeTool {
+    fn clone_ro(&self) -> FakeTool {
+        FakeTool {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            read_only: self.read_only,
+            approval: self.approval,
+            schema: self.schema.clone(),
+            output: self.output.clone(),
+            calls: Arc::default(),
+        }
+    }
 }

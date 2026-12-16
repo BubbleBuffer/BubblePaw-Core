@@ -90,59 +90,46 @@ async fn connect_waits_for_a_host_that_is_still_publishing() {
 }
 
 #[tokio::test]
-async fn connect_without_metadata_times_out() {
+async fn connect_rejects_missing_stale_mismatched_and_corrupt_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let err = connect(dir.path(), Duration::from_millis(100))
         .await
         .err()
         .expect("no host is running");
     assert!(err.to_string().contains("no host.json"), "{err}");
-}
 
-#[tokio::test]
-async fn stale_metadata_error_names_the_pid() {
-    let dir = tempfile::tempdir().unwrap();
-    write_metadata(
-        dir.path(),
-        &HostMetadata {
-            pid: 424242,
-            endpoint: missing_endpoint(dir.path()),
-            protocol_version: HOST_PROTOCOL_VERSION,
-        },
-    );
-    let err = connect(dir.path(), Duration::from_millis(100))
-        .await
-        .err()
-        .expect("the endpoint is gone");
-    assert!(err.to_string().contains("pid 424242"), "{err}");
-}
+    let mismatched_ver = HOST_PROTOCOL_VERSION + 98;
+    for (label, meta, expected) in [
+        (
+            "stale",
+            HostMetadata {
+                pid: 424242,
+                endpoint: missing_endpoint(dir.path()),
+                protocol_version: HOST_PROTOCOL_VERSION,
+            },
+            vec!["pid 424242".to_owned()],
+        ),
+        (
+            "version_mismatch",
+            HostMetadata {
+                pid: 515151,
+                endpoint: missing_endpoint(dir.path()),
+                protocol_version: mismatched_ver,
+            },
+            vec!["pid 515151".to_owned(), mismatched_ver.to_string()],
+        ),
+    ] {
+        write_metadata(dir.path(), &meta);
+        let err = connect(dir.path(), Duration::from_millis(100))
+            .await
+            .err()
+            .expect(label);
+        let text = err.to_string();
+        for needle in expected {
+            assert!(text.contains(&needle), "{label}: {text}");
+        }
+    }
 
-#[tokio::test]
-async fn protocol_version_mismatch_names_the_pid() {
-    let dir = tempfile::tempdir().unwrap();
-    write_metadata(
-        dir.path(),
-        &HostMetadata {
-            pid: 515151,
-            endpoint: missing_endpoint(dir.path()),
-            protocol_version: HOST_PROTOCOL_VERSION + 98,
-        },
-    );
-    let err = connect(dir.path(), Duration::from_secs(5))
-        .await
-        .err()
-        .expect("version differs");
-    let text = err.to_string();
-    assert!(text.contains("pid 515151"), "{text}");
-    assert!(
-        text.contains(&(HOST_PROTOCOL_VERSION + 98).to_string()),
-        "{text}"
-    );
-}
-
-#[tokio::test]
-async fn corrupt_metadata_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(HOST_METADATA_FILE), b"{ not json").unwrap();
     assert!(read_host_metadata(dir.path()).is_err());
     let err = connect(dir.path(), Duration::from_millis(100))

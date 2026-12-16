@@ -242,89 +242,91 @@ mod tests {
     }
 
     #[test]
-    fn no_cold_tier_marks_frozen_previous_tail_and_last_block() {
-        let messages = vec![
-            message(Role::User, "First question."),
-            message(Role::Assistant, "First answer."),
-            message(Role::User, "Second question."),
-        ];
-        let request = request("Static prompt.", messages, tiers(None, Some(1)));
-        assert_eq!(
-            marks(&request),
-            ["system.0", "messages.0.0", "messages.2.0"]
+    fn cache_breakpoint_placement_across_tier_shapes() {
+        // No cold tier: system, previous tail, and last block.
+        let req = request(
+            "Static prompt.",
+            vec![
+                message(Role::User, "First question."),
+                message(Role::Assistant, "First answer."),
+                message(Role::User, "Second question."),
+            ],
+            tiers(None, Some(1)),
         );
-    }
+        assert_eq!(marks(&req), ["system.0", "messages.0.0", "messages.2.0"]);
 
-    #[test]
-    fn cold_tier_with_notes_marks_its_last_block_as_user_content() {
-        let messages = vec![
-            message(Role::System, "Closed summary: retained facts."),
-            message(Role::User, "Anchored task."),
-            message(
-                Role::System,
-                "<harness kind=\"history_lookup\">Search.</harness>",
-            ),
-            message(Role::User, "First question."),
-            message(Role::Assistant, "First answer."),
-            message(Role::User, "Second question."),
-        ];
-        let request = request("Static prompt.", messages, tiers(Some(3), Some(4)));
-        let body = body(&request);
-        assert_eq!(body["system"].as_array().unwrap().len(), 1);
-        assert_eq!(body["messages"][0]["role"], "user");
+        // Cold tier with notes folds system summary/notes into user content with 4 marks.
+        let req = request(
+            "Static prompt.",
+            vec![
+                message(Role::System, "Closed summary: retained facts."),
+                message(Role::User, "Anchored task."),
+                message(
+                    Role::System,
+                    "<harness kind=\"history_lookup\">Search.</harness>",
+                ),
+                message(Role::User, "First question."),
+                message(Role::Assistant, "First answer."),
+                message(Role::User, "Second question."),
+            ],
+            tiers(Some(3), Some(4)),
+        );
+        let b = body(&req);
+        assert_eq!(b["system"].as_array().unwrap().len(), 1);
+        assert_eq!(b["messages"][0]["role"], "user");
         assert_eq!(
-            body["messages"][0]["content"][0]["text"],
+            b["messages"][0]["content"][0]["text"],
             "Closed summary: retained facts."
         );
         assert_eq!(
-            marks(&request),
+            marks(&req),
             ["system.0", "messages.0.2", "messages.0.3", "messages.2.0"]
         );
-    }
 
-    #[test]
-    fn tool_results_tail_marks_the_last_result_and_the_last_tool_without_system() {
-        let messages = vec![
-            message(Role::User, "Read a and b."),
-            tool_loop(),
-            result("a", "file a"),
-            result("b", "file b"),
-        ];
-        let request = request("", messages, tiers(None, Some(1)));
-        assert_eq!(marks(&request), ["tools.0", "messages.0.0", "messages.2.1"]);
-    }
-
-    #[test]
-    fn legacy_view_marks_the_stored_prefix_end() {
-        let messages = vec![
-            message(Role::System, "Checkpoint: earlier work."),
-            message(Role::User, "Stored anchor."),
-            message(Role::User, "New question."),
-        ];
-        let request = request("Stored view prompt.", messages, tiers(Some(2), None));
-        let body = body(&request);
-        assert_eq!(body["system"][0]["text"], "Stored view prompt.");
-        assert_eq!(body["system"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            marks(&request),
-            ["system.0", "messages.0.1", "messages.0.2"]
+        // Tool results tail without system prompt falls back to tools.0 and marks last tool result.
+        let req = request(
+            "",
+            vec![
+                message(Role::User, "Read a and b."),
+                tool_loop(),
+                result("a", "file a"),
+                result("b", "file b"),
+            ],
+            tiers(None, Some(1)),
         );
+        assert_eq!(marks(&req), ["tools.0", "messages.0.0", "messages.2.1"]);
+
+        // Legacy view with only cold_end marks the stored prefix end.
+        let req = request(
+            "Stored view prompt.",
+            vec![
+                message(Role::System, "Checkpoint: earlier work."),
+                message(Role::User, "Stored anchor."),
+                message(Role::User, "New question."),
+            ],
+            tiers(Some(2), None),
+        );
+        let b = body(&req);
+        assert_eq!(b["system"][0]["text"], "Stored view prompt.");
+        assert_eq!(b["system"].as_array().unwrap().len(), 1);
+        assert_eq!(marks(&req), ["system.0", "messages.0.1", "messages.0.2"]);
+
+        // Without tiers, only frozen end and last block are marked.
+        let req = request(
+            "Static prompt.",
+            vec![
+                message(Role::System, "View block."),
+                message(Role::User, "First question."),
+                message(Role::Assistant, "First answer."),
+                message(Role::User, "Second question."),
+            ],
+            None,
+        );
+        assert_eq!(marks(&req), ["system.0", "messages.2.0"]);
     }
 
     #[test]
-    fn without_tiers_only_the_frozen_end_and_last_block_are_marked() {
-        let messages = vec![
-            message(Role::System, "View block."),
-            message(Role::User, "First question."),
-            message(Role::Assistant, "First answer."),
-            message(Role::User, "Second question."),
-        ];
-        let request = request("Static prompt.", messages, None);
-        assert_eq!(marks(&request), ["system.0", "messages.2.0"]);
-    }
-
-    #[test]
-    fn system_text_never_precedes_tool_results() -> anyhow::Result<()> {
+    fn tool_result_ordering_and_breakpoint_reporting() -> anyhow::Result<()> {
         let messages = vec![
             message(Role::User, "Read a and b."),
             tool_loop(),
@@ -341,12 +343,8 @@ mod tests {
                 {"type":"text","text":"Mid-loop control.","cache_control":{"type":"ephemeral"}}
             ]}))?
         );
-        Ok(())
-    }
 
-    #[test]
-    fn reported_breakpoints_name_every_marked_wire_block() {
-        let body = json!({
+        let marked = json!({
             "system": [{"type":"text","text":"a"},{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}],
             "tools": [{"name":"t"}],
             "messages": [
@@ -355,7 +353,7 @@ mod tests {
                 {"role":"user","content":[{"type":"text","text":"v"},{"type":"text","text":"w","cache_control":{"type":"ephemeral"}}]}
             ]
         });
-        let marks = breakpoints(&body);
+        let marks = breakpoints(&marked);
         assert_eq!(marks, ["system.1", "messages.0.0", "messages.2.1"]);
         let response = report(ModelResponse::default(), Some(marks.clone()));
         assert_eq!(
@@ -366,5 +364,6 @@ mod tests {
             Some(&json!(marks)),
         );
         assert_eq!(response.reported_cache_breakpoints(), Some(marks));
+        Ok(())
     }
 }

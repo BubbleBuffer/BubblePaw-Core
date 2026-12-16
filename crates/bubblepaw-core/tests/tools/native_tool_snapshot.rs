@@ -233,7 +233,6 @@ fn frozen(request: &ModelRequest) -> Result<Vec<u8>> {
 struct Fixture {
     harness: Harness,
     provider: Arc<Script>,
-    store: Store,
     session: String,
     inventory: Arc<RwLock<ToolRegistry>>,
 }
@@ -300,7 +299,6 @@ fn fixture_in_store(
     Ok(Fixture {
         harness,
         provider,
-        store,
         session,
         inventory,
     })
@@ -358,40 +356,85 @@ async fn native_deferred_anchors_and_declarations_are_stable_across_turns() -> R
 }
 
 #[tokio::test]
-async fn anchors_are_absent_for_core_mcp_js_or_an_empty_effective_view() -> Result<()> {
-    for (mode, deferred, allowlist) in [
-        (ExecutionMode::Native, false, None),
-        (ExecutionMode::Js, true, None),
-        (
-            ExecutionMode::Native,
+async fn chat_prefix_survives_store_reopen_while_live_calls_and_new_chats_use_current_tools()
+-> Result<()> {
+    for mode in [ExecutionMode::Native, ExecutionMode::Js] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("store.db");
+        let f = fixture_in_store(
+            mode,
             true,
-            Some(vec!["former_core".into()]),
-        ),
-    ] {
-        let f = fixture(mode, deferred, vec![done()], false, false)?;
+            vec![
+                done(),
+                routed(mode, "new_core", json!({"value":"reopened live tool"})),
+                done(),
+                done(),
+            ],
+            false,
+            true,
+            Store::open(&path)?,
+        )?;
         assert_eq!(
             f.harness
-                .prompt(
-                    &f.session,
-                    "turn",
-                    RunOptions {
-                        tool_names: allowlist,
-                        ..Default::default()
-                    }
-                )
+                .prompt(&f.session, "initial", RunOptions::default())
                 .await?
                 .status,
             "completed"
         );
-        let requests = f.provider.requests.lock().unwrap();
-        assert!(!requests[0].system_prompt.contains("Deferred MCP tools"));
-        if mode == ExecutionMode::Native && !deferred {
-            assert!(
-                requests[0]
-                    .tools
-                    .iter()
-                    .any(|tool| tool.name == "mcp__old__lookup")
-            );
+        let saved = frozen(&f.provider.requests.lock().unwrap()[0])?;
+        let (session, inventory, provider) =
+            (f.session.clone(), f.inventory.clone(), f.provider.clone());
+        publish_inventory(&mut inventory.write().unwrap())?;
+        f.harness
+            .shutdown(std::time::Duration::from_secs(5))
+            .await?;
+        drop(f);
+
+        let store = Store::open(&path)?;
+        let resolver = inventory.clone();
+        let harness = Harness::new(
+            store.clone(),
+            provider.clone(),
+            ToolRegistry::new(),
+            HarnessConfig {
+                execution_mode: mode,
+                system_prompt: "Changed instructions".into(),
+                registry_resolver: Some(Arc::new(move || resolver.read().unwrap().clone())),
+                ..Default::default()
+            },
+        );
+        assert_eq!(frozen(&harness.request_template(&session)?)?, saved);
+        assert_eq!(
+            harness
+                .prompt(&session, "resume", RunOptions::default())
+                .await?
+                .status,
+            "completed"
+        );
+        assert!(
+            store
+                .messages(&session)?
+                .iter()
+                .any(|m| m.role == Role::Tool && m.text().contains("reopened live tool"))
+        );
+
+        let fresh = store.create_session("new chat")?.id;
+        assert_eq!(
+            harness
+                .prompt(&fresh, "fresh", RunOptions::default())
+                .await?
+                .status,
+            "completed"
+        );
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(frozen(&requests[1])?, saved);
+        assert_eq!(frozen(&requests[2])?, saved);
+        let fresh_req = &requests[3];
+        assert!(fresh_req.system_prompt.starts_with("Changed instructions"));
+        let decl = serde_json::to_string(&fresh_req.tools)?;
+        assert!(decl.contains("new_core") && !decl.contains("former_core"));
+        if mode == ExecutionMode::Native {
+            assert!(fresh_req.system_prompt.contains("late.server"));
         }
     }
     Ok(())
@@ -399,5 +442,3 @@ async fn anchors_are_absent_for_core_mcp_js_or_an_empty_effective_view() -> Resu
 
 #[path = "native_tool_snapshot/inventory.rs"]
 mod inventory;
-#[path = "native_tool_snapshot/lifetime.rs"]
-mod lifetime;

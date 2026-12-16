@@ -11,8 +11,8 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use bubblepaw_core::{
-    CancellationToken, ModelResponse, ProviderError, ProviderErrorKind, QuotaReading, RequestUsage,
-    Store,
+    CancellationToken, ModelResponse, ProviderError, ProviderErrorKind, QuotaReading, QuotaSource,
+    RequestUsage, Store,
 };
 use chrono::{DateTime, Utc};
 use std::{
@@ -276,11 +276,7 @@ impl QuotaHost {
         let Some(poller) = self.pollers.get(account) else {
             return Ok(());
         };
-        let last = self
-            .latest(account)
-            .into_iter()
-            .min_by_key(|r| parsed_time(&r.observed_at))
-            .map(|r| r.observed_at);
+        let last = newest_poll_observation(&self.latest(account));
         let outcome = poller
             .poll_if_stale(Utc::now(), last.as_deref(), force)
             .await;
@@ -414,5 +410,53 @@ impl QuotaHost {
                 }
             }
         }
+    }
+}
+
+/// When a usage poller last refreshed the account. Only usage-API readings
+/// count: response-header readings land on every request and use other window
+/// names, so they must not make the poller look fresh. A window the poller no
+/// longer reports stays old forever, so the newest reading is the one that tells.
+fn newest_poll_observation(readings: &[QuotaReading]) -> Option<String> {
+    readings
+        .iter()
+        .filter(|r| r.source == QuotaSource::UsageApi)
+        .max_by_key(|r| parsed_time(&r.observed_at))
+        .map(|r| r.observed_at.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(window: &str, observed_at: &str, source: QuotaSource) -> QuotaReading {
+        QuotaReading {
+            provider: "p".into(),
+            account: "a".into(),
+            window: window.into(),
+            used_percent: 1.0,
+            resets_at: None,
+            observed_at: observed_at.into(),
+            source,
+            balance: None,
+        }
+    }
+
+    #[test]
+    fn poll_freshness_is_the_newest_usage_api_reading() {
+        let readings = [
+            reading("old-dropped", "2026-01-01T00:00:00Z", QuotaSource::UsageApi),
+            reading("five_hour", "2026-01-01T10:00:00Z", QuotaSource::UsageApi),
+            reading(
+                "requests",
+                "2026-01-01T11:00:00Z",
+                QuotaSource::ResponseHeaders,
+            ),
+        ];
+        assert_eq!(
+            newest_poll_observation(&readings).as_deref(),
+            Some("2026-01-01T10:00:00Z")
+        );
+        assert_eq!(newest_poll_observation(&readings[2..]), None);
     }
 }

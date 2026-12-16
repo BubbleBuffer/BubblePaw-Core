@@ -1,4 +1,5 @@
 // Matcher checks only: command strings are inspected, never executed.
+use super::Place;
 use crate::ApprovalPolicy;
 use serde_json::json;
 use std::path::PathBuf;
@@ -7,38 +8,8 @@ fn matched(tool: &str, command: &str) -> Option<String> {
     ApprovalPolicy::default().hardline_match(tool, &json!({ "command": command }), &[])
 }
 
-#[test]
-fn path_qualified_shell_wrapper_keeps_the_hardline_floor() {
-    for command in [
-        r#"/bin/sh -c "mkfs.bubblepaw-fixture /fictional/device""#,
-        r#"C:\fictional\bubblepaw\bin\bash.exe -c "mkfs.bubblepaw-fixture /fictional/device""#,
-    ] {
-        assert_eq!(
-            matched("exec", command).as_deref(),
-            Some("mkfs"),
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn workdir_alias_protects_the_same_synthetic_root_as_cwd() {
-    let policy = ApprovalPolicy::default();
-    let roots = [PathBuf::from("/fictional/bubblepaw/workspace")];
-    for key in ["cwd", "workdir"] {
-        let mut arguments = json!({"command": "rm -rf .."});
-        arguments[key] = json!("child");
-        assert_eq!(
-            policy.hardline_match("exec", &arguments, &roots).as_deref(),
-            Some("rm -rf of the workspace root"),
-            "{key}"
-        );
-    }
-}
-
-/// Matches `command` run with `cwd` inside a session bound to `roots`.
 fn in_dir(command: &str, cwd: &str, roots: &[&str]) -> Option<String> {
-    let roots: Vec<PathBuf> = roots.iter().map(|root| PathBuf::from(*root)).collect();
+    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
     ApprovalPolicy::default().hardline_match(
         "exec",
         &json!({ "command": command, "cwd": cwd }),
@@ -46,16 +17,50 @@ fn in_dir(command: &str, cwd: &str, roots: &[&str]) -> Option<String> {
     )
 }
 
+fn home_spellings() -> Vec<String> {
+    let home = std::env::home_dir().expect("the test host has a home directory");
+    let mut out = Vec::new();
+    for dir in std::iter::once(home.as_path()).chain(home.parent()) {
+        let native = dir.to_string_lossy().into_owned();
+        let slashes = native.replace('\\', "/");
+        out.extend([
+            native.clone(),
+            format!("\"{native}\""),
+            slashes.clone(),
+            format!("{native}/"),
+            format!("{native}/."),
+            format!("{native}/./"),
+            format!("{native}//"),
+            format!("{native}/x/.."),
+            native.to_uppercase(),
+        ]);
+        if let [letter, b':', rest @ ..] = slashes.as_bytes() {
+            let (letter, rest) = (*letter as char, String::from_utf8_lossy(rest));
+            out.extend([
+                format!("/{}{rest}", letter.to_ascii_lowercase()),
+                format!("/{}{rest}", letter.to_ascii_uppercase()),
+                format!("/cygdrive/{}{rest}", letter.to_ascii_lowercase()),
+                format!("{}:{rest}", letter.to_ascii_lowercase()),
+            ]);
+        }
+    }
+    out
+}
+
 #[test]
-fn fixed_list_matches_each_pattern_through_normalisation() {
-    let root = "rm -rf of the filesystem root";
-    let home = "rm -rf of the home directory";
-    let drive = "rm -rf of a drive root";
-    let workspace = "rm -rf of the workspace root";
-    let ps_root = "Remove-Item -Recurse -Force of the filesystem root";
-    let ps_home = "Remove-Item -Recurse -Force of the home directory";
-    let ps_drive = "Remove-Item -Recurse -Force of a drive root";
-    let ps_workspace = "Remove-Item -Recurse -Force of the workspace root";
+fn hardline_blocks_destructive_commands_and_spellings_table() {
+    let (root, home, drive, workspace) = (
+        "rm -rf of the filesystem root",
+        "rm -rf of the home directory",
+        "rm -rf of a drive root",
+        "rm -rf of the workspace root",
+    );
+    let (ps_root, ps_home, ps_drive, ps_workspace) = (
+        "Remove-Item -Recurse -Force of the filesystem root",
+        "Remove-Item -Recurse -Force of the home directory",
+        "Remove-Item -Recurse -Force of a drive root",
+        "Remove-Item -Recurse -Force of the workspace root",
+    );
     let cases = [
         ("git reset --hard", "git reset --hard"),
         ("  git   reset  HEAD~1 --hard", "git reset --hard"),
@@ -91,17 +96,46 @@ fn fixed_list_matches_each_pattern_through_normalisation() {
         ("sh -c 'rm -rf /'", root),
         ("env FOO=1 rm -rf /", root),
         ("cmd /c rm -rf /", root),
+        (r"r\m -rf /", root),
+        (r"\rm -rf /", root),
+        (r#""rm" -rf /"#, root),
+        ("'rm' -rf /", root),
+        (r#"r""m -rf /"#, root),
+        ("r''m -rf /", root),
+        ("r^m -rf /", root),
+        ("rm -rf /.", root),
+        ("rm -rf /./", root),
+        ("rm -rf /tmp/..", root),
         ("rm -rf ~", home),
         ("rm -rf ~/", home),
         ("rm -rf ~/*", home),
+        ("rm -rf ~/.", home),
+        ("rm -rf ~/./", home),
+        ("rm -rf ~//", home),
+        ("rm -rf ~/x/..", home),
+        ("rm -rf ~/..", home),
         ("rm -rf $HOME", home),
         ("rm -rf ${HOME}", home),
         ("rm -rf \"$HOME\"", home),
+        ("rm -rf $HOME/.", home),
+        ("rm -rf ${HOME}/./", home),
+        ("rm -rf $HOME/../..", home),
+        (r"sudo r\m -rf ~", home),
+        (r"rm -rf %USERPROFILE%\.", home),
+        ("Remove-Item -Recurse -Force $env:USERPROFILE/.", ps_home),
         ("rm -rf C:\\", drive),
         ("rm -rf c:/", drive),
+        (r"rm -rf C:\.", drive),
         ("rm -rf .", workspace),
         ("rm -rf ./", workspace),
         ("rm -rf .\\", workspace),
+        ("rm -rf $PWD", workspace),
+        ("rm -rf ${PWD}", workspace),
+        ("rm -rf \"$PWD\"", workspace),
+        ("rm -rf $(pwd)", workspace),
+        ("rm -rf `pwd`", workspace),
+        ("rm -rf %CD%", workspace),
+        ("Remove-Item -Recurse -Force $PWD", ps_workspace),
         ("Remove-Item -Recurse -Force C:\\", ps_drive),
         ("Remove-Item -Path C:\\ -Recurse -Force", ps_drive),
         ("remove-item -force -recurse ~", ps_home),
@@ -114,6 +148,14 @@ fn fixed_list_matches_each_pattern_through_normalisation() {
         ("mkfs.ext4 /dev/sdb1", "mkfs"),
         ("echo ok; mkfs /dev/sda", "mkfs"),
         ("/sbin/mkfs.xfs /dev/x", "mkfs"),
+        (
+            r#"/bin/sh -c "mkfs.bubblepaw-fixture /fictional/device""#,
+            "mkfs",
+        ),
+        (
+            r#"C:\fictional\bubblepaw\bin\bash.exe -c "mkfs.bubblepaw-fixture /fictional/device""#,
+            "mkfs",
+        ),
         ("dd if=/dev/zero of=/dev/sda bs=1M", "dd to /dev/*"),
         ("shutdown -h now", "shutdown"),
         ("sudo reboot", "reboot"),
@@ -131,12 +173,41 @@ fn fixed_list_matches_each_pattern_through_normalisation() {
             "{command}"
         );
     }
+    for home_sp in home_spellings() {
+        for command in [
+            format!("rm -rf {home_sp}"),
+            format!("Remove-Item -Recurse -Force {home_sp}"),
+        ] {
+            assert!(matched("exec", &command).is_some(), "{command}");
+        }
+    }
+    let policy = ApprovalPolicy::default();
+    let template = json!({"command": {"parts": ["rm ", " /"], "values": ["-rf"]}});
+    assert_eq!(
+        policy.hardline_match("exec", &template, &[]).as_deref(),
+        Some(root)
+    );
+    assert_eq!(
+        policy.hardline_match("write", &json!({"command": "rm -rf /"}), &[]),
+        None
+    );
+    assert_eq!(
+        policy.hardline_match("exec", &json!({"path": "x"}), &[]),
+        None
+    );
+    let off = ApprovalPolicy {
+        hardline: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        off.hardline_match("exec", &json!({"command": "rm -rf /"}), &[]),
+        None
+    );
 }
 
 #[test]
-fn near_misses_and_quoted_text_stay_allowed() {
+fn hardline_allows_safe_commands_and_near_misses_table() {
     for command in [
-        // Force-with-lease is the allowed force push.
         "git push --force-with-lease origin main",
         "git push --force-with-lease=main:abc origin main",
         "git push origin main",
@@ -149,12 +220,16 @@ fn near_misses_and_quoted_text_stay_allowed() {
         "rm -r build",
         "rm -f file.txt",
         "rm -rf ./target",
+        "rm -rf ./build",
         "rm -rf build/",
         "rm -rf /tmp/build",
         "rm -rf /home/user/project",
         "rm -rf ~/projects",
+        "rm -rf ~/project/target",
+        "rm -rf \"$PWD/dist\"",
+        "rm -rf $(pwd)/dist",
+        "rm -rf \"$HOME/my project/target\"",
         "rm -rf c:\\users\\dev\\out",
-        // Contents of the workspace are not the workspace root itself.
         "rm -rf ./*",
         "rm -rf *",
         "Remove-Item -Recurse -Force .\\target",
@@ -164,235 +239,180 @@ fn near_misses_and_quoted_text_stay_allowed() {
         "cargo fmt --all",
         "format_notes.txt",
         "shutdown-notes.md",
-        // Wrapped words are only commands when they are the command word.
         "sudo -u root ls",
     ] {
         assert_eq!(matched("exec", command), None, "{command}");
     }
-}
-
-#[test]
-fn command_templates_match_their_joined_argv() {
-    let policy = ApprovalPolicy::default();
-    let template = json!({"command": {"parts": ["rm ", " /"], "values": ["-rf"]}});
+    let safe_tpl = json!({"command": {"parts": ["git status ", ""], "values": ["--short"]}});
     assert_eq!(
-        policy.hardline_match("exec", &template, &[]).as_deref(),
-        Some("rm -rf of the filesystem root")
-    );
-    let safe = json!({"command": {"parts": ["git status ", ""], "values": ["--short"]}});
-    assert_eq!(policy.hardline_match("exec", &safe, &[]), None);
-}
-
-#[test]
-fn only_exec_commands_and_only_while_the_floor_is_on() {
-    let call = json!({"command": "rm -rf /"});
-    let policy = ApprovalPolicy::default();
-    assert!(policy.hardline);
-    assert_eq!(policy.hardline_match("write", &call, &[]), None);
-    assert_eq!(
-        policy.hardline_match("exec", &json!({"path": "x"}), &[]),
+        ApprovalPolicy::default().hardline_match("exec", &safe_tpl, &[]),
         None
     );
+}
+
+#[test]
+fn hardline_workspace_cd_msys_home_spaces_and_inheritance() {
+    let policy = ApprovalPolicy::default();
+    const PROJECT: &str = r"C:\work\proj";
+    const WS_ROOT: &str = "rm -rf of the workspace root";
+    const PS_WS_ROOT: &str = "Remove-Item -Recurse -Force of the workspace root";
+    for key in ["cwd", "workdir"] {
+        let args = json!({"command": "rm -rf ..", key: "child"});
+        assert_eq!(
+            policy
+                .hardline_match(
+                    "exec",
+                    &args,
+                    &[PathBuf::from("/fictional/bubblepaw/workspace")]
+                )
+                .as_deref(),
+            Some(WS_ROOT)
+        );
+    }
+    for (cmd, cwd, roots, expected) in [
+        (
+            r#"rm -rf "C:\work\proj""#,
+            ".",
+            &[PROJECT][..],
+            Some(WS_ROOT),
+        ),
+        (r"rm -rf C:\work\proj", ".", &[PROJECT], Some(WS_ROOT)),
+        (r"rm -rf c:/work/proj/", ".", &[PROJECT], Some(WS_ROOT)),
+        (
+            r#"rm -rf "\\?\C:\work\proj""#,
+            ".",
+            &[PROJECT],
+            Some(WS_ROOT),
+        ),
+        (r#"rm -rf "C:\work\proj\""#, ".", &[PROJECT], Some(WS_ROOT)),
+        (
+            r"rm -rf C:\work\proj\child\..",
+            ".",
+            &[PROJECT],
+            Some(WS_ROOT),
+        ),
+        (
+            r"rm -rf C:\work\proj\..\proj",
+            ".",
+            &[PROJECT],
+            Some(WS_ROOT),
+        ),
+        (
+            r#"Remove-Item -Recurse -Force "C:\work\proj""#,
+            ".",
+            &[PROJECT],
+            Some(PS_WS_ROOT),
+        ),
+        ("rm -rf \"$PWD\"", ".", &[PROJECT], Some(WS_ROOT)),
+        ("rm -rf \"$PWD\"", "sub", &[PROJECT], None),
+        ("rm -rf ..", "child", &[PROJECT], Some(WS_ROOT)),
+        ("rm -rf ../", "child", &[PROJECT], Some(WS_ROOT)),
+        (r"rm -rf ..\", "child", &[PROJECT], Some(WS_ROOT)),
+        ("rm -rf ./../.", "child", &[PROJECT], Some(WS_ROOT)),
+        ("rm -rf ../child/..", "child", &[PROJECT], Some(WS_ROOT)),
+        (
+            "Remove-Item -Recurse -Force ..",
+            "child",
+            &[PROJECT],
+            Some(PS_WS_ROOT),
+        ),
+        ("rm -rf .", "child", &[PROJECT], None),
+        ("rm -rf ./build", "child", &[PROJECT], None),
+        (r"rm -rf ..\sibling", "child", &[PROJECT], None),
+        (r#"rm -rf "C:\work\proj\child""#, ".", &[PROJECT], None),
+        (r#"rm -rf "C:\work""#, ".", &[PROJECT], None),
+        (r#"rm -rf "C:\work\proj\*""#, ".", &[PROJECT], None),
+        ("rm -rf ./*", ".", &[PROJECT], None),
+        ("rm -rf *", ".", &[PROJECT], None),
+        ("cd child && rm -rf ..", ".", &[PROJECT], Some(WS_ROOT)),
+        ("cd child; rm -rf .", ".", &[PROJECT], None),
+        ("cd .. && rm -rf proj", ".", &[PROJECT], Some(WS_ROOT)),
+        (
+            "cd child && cd .. && rm -rf .",
+            ".",
+            &[PROJECT],
+            Some(WS_ROOT),
+        ),
+        (
+            "cd \"sub dir\" && rm -rf ..",
+            ".",
+            &[PROJECT],
+            Some(WS_ROOT),
+        ),
+        ("cd $dir && rm -rf .", ".", &[PROJECT], Some(WS_ROOT)),
+        (
+            r#"rm -rf "C:\my work\proj""#,
+            ".",
+            &[r"C:\my work\proj"],
+            Some(WS_ROOT),
+        ),
+        (
+            r#"rm -rf "C:\my work\proj\child""#,
+            ".",
+            &[r"C:\my work\proj"],
+            None,
+        ),
+        (
+            "rm -rf ../../../..",
+            "child",
+            &["/work/proj"],
+            Some("rm -rf of the filesystem root"),
+        ),
+        ("rm -rf ../../child", "child", &["/work/proj"], None),
+        ("rm -rf .", ".", &[], Some(WS_ROOT)),
+        (r"rm -rf C:\work\proj", ".", &[], None),
+        ("rm -rf ..", "child", &[], None),
+        (
+            r"rm -rf D:\backup",
+            "child",
+            &[PROJECT, r"D:\backup"],
+            Some(WS_ROOT),
+        ),
+        (
+            "rm -rf ..",
+            "child",
+            &[PROJECT, r"D:\backup"],
+            Some(WS_ROOT),
+        ),
+    ] {
+        assert_eq!(
+            in_dir(cmd, cwd, roots).as_deref(),
+            expected,
+            "{cmd}, cwd={cwd}"
+        );
+    }
     let off = ApprovalPolicy {
         hardline: false,
         ..Default::default()
     };
-    assert_eq!(off.hardline_match("exec", &call, &[]), None);
-}
-
-const PROJECT: &str = r"C:\work\proj";
-const PROJECT_ROOT: &str = "rm -rf of the workspace root";
-
-#[test]
-fn workspace_root_matches_in_absolute_quoted_and_verbatim_forms() {
-    let ps_root = "Remove-Item -Recurse -Force of the workspace root";
-    for (command, pattern) in [
-        (r#"rm -rf "C:\work\proj""#, PROJECT_ROOT),
-        (r"rm -rf C:\work\proj", PROJECT_ROOT),
-        (r"rm -rf c:/work/proj/", PROJECT_ROOT),
-        (r#"rm -rf "\\?\C:\work\proj""#, PROJECT_ROOT),
-        (r#"rm -rf "C:\work\proj\""#, PROJECT_ROOT),
-        (r"rm -rf C:\work\proj\child\..", PROJECT_ROOT),
-        (r"rm -rf C:\work\proj\..\proj", PROJECT_ROOT),
-        (r#"Remove-Item -Recurse -Force "C:\work\proj""#, ps_root),
-    ] {
-        assert_eq!(
-            in_dir(command, ".", &[PROJECT]).as_deref(),
-            Some(pattern),
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn climbing_back_to_the_root_from_a_subdirectory_is_blocked() {
-    for command in [
-        "rm -rf ..",
-        "rm -rf ../",
-        r"rm -rf ..\",
-        "rm -rf ./../.",
-        "rm -rf ../child/..",
-        "Remove-Item -Recurse -Force ..",
-    ] {
-        let expected = if command.starts_with("Remove") {
-            "Remove-Item -Recurse -Force of the workspace root"
-        } else {
-            PROJECT_ROOT
-        };
-        assert_eq!(
-            in_dir(command, "child", &[PROJECT]).as_deref(),
-            Some(expected),
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn subdirectory_deletes_stay_allowed_and_contents_are_not_the_root() {
-    for (command, cwd) in [
-        ("rm -rf .", "child"),
-        ("rm -rf ./build", "child"),
-        (r"rm -rf ..\sibling", "child"),
-        (r#"rm -rf "C:\work\proj\child""#, "."),
-        (r#"rm -rf "C:\work""#, "."),
-        (r#"rm -rf "C:\work\proj\*""#, "."),
-        ("rm -rf ./*", "."),
-        ("rm -rf *", "."),
-    ] {
-        assert_eq!(
-            in_dir(command, cwd, &[PROJECT]),
-            None,
-            "{command}, cwd={cwd}"
-        );
-    }
-}
-
-#[test]
-fn cd_moves_the_directory_for_later_segments() {
-    assert_eq!(
-        in_dir("cd child && rm -rf ..", ".", &[PROJECT]).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-    assert_eq!(in_dir("cd child; rm -rf .", ".", &[PROJECT]), None);
-    assert_eq!(
-        in_dir("cd .. && rm -rf proj", ".", &[PROJECT]).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-    assert_eq!(
-        in_dir("cd child && cd .. && rm -rf .", ".", &[PROJECT]).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-    assert_eq!(
-        in_dir("cd \"sub dir\" && rm -rf ..", ".", &[PROJECT]).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-    // A directory the matcher cannot follow is taken as the root for `.`.
-    assert_eq!(
-        in_dir("cd $dir && rm -rf .", ".", &[PROJECT]).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-}
-
-#[test]
-fn quoted_workspace_paths_with_spaces_are_one_path() {
-    let root = r"C:\my work\proj";
-    assert_eq!(
-        in_dir(r#"rm -rf "C:\my work\proj""#, ".", &[root]).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-    assert_eq!(
-        in_dir(r#"rm -rf "C:\my work\proj\child""#, ".", &[root]),
-        None
-    );
-}
-
-#[test]
-fn climbing_past_a_posix_workspace_reaches_the_filesystem_root() {
-    assert_eq!(
-        in_dir("rm -rf ../../../..", "child", &["/work/proj"]).as_deref(),
-        Some("rm -rf of the filesystem root")
-    );
-    assert_eq!(in_dir("rm -rf ../../child", "child", &["/work/proj"]), None);
-}
-
-#[test]
-fn without_a_bound_workspace_only_the_literal_forms_match() {
-    assert_eq!(in_dir("rm -rf .", ".", &[]).as_deref(), Some(PROJECT_ROOT));
-    assert_eq!(in_dir(r"rm -rf C:\work\proj", ".", &[]), None);
-    assert_eq!(in_dir("rm -rf ..", "child", &[]), None);
-}
-
-#[test]
-fn every_protected_root_counts_and_the_first_one_sets_the_directory() {
-    let roots = [PROJECT, r"D:\backup"];
-    assert_eq!(
-        in_dir(r"rm -rf D:\backup", "child", &roots).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-    assert_eq!(
-        in_dir("rm -rf ..", "child", &roots).as_deref(),
-        Some(PROJECT_ROOT)
-    );
-}
-
-#[test]
-fn hardline_is_inherited_from_the_host_and_cannot_be_turned_off() {
-    let host_on = ApprovalPolicy::default();
-    let host_off = ApprovalPolicy {
-        hardline: false,
-        ..Default::default()
-    };
-    // A run override or child profile takes the host's setting either way.
     assert!(
         !ApprovalPolicy::default()
-            .with_inherited_hardline(&host_off)
+            .with_inherited_hardline(&off)
             .hardline
     );
-    assert!(
-        !ApprovalPolicy {
-            hardline: false,
-            ..Default::default()
-        }
-        .with_inherited_hardline(&host_off)
-        .hardline
-    );
+    assert!(!off.clone().with_inherited_hardline(&off).hardline);
     assert!(
         ApprovalPolicy::default()
-            .with_inherited_hardline(&host_on)
+            .with_inherited_hardline(&policy)
             .hardline
     );
-    assert!(
-        ApprovalPolicy {
-            hardline: false,
-            ..Default::default()
-        }
-        .with_inherited_hardline(&host_on)
-        .hardline
-    );
-}
-
-#[test]
-fn git_bash_drive_paths_name_the_same_place_as_the_drive_letter() {
-    use super::Place;
+    assert!(off.with_inherited_hardline(&policy).hardline);
     let drive = Place::parse(r"C:\work\proj", false);
-    for path in ["/c/work/proj/", "/C/Work/Proj", "/cygdrive/c/work/proj"] {
-        assert_eq!(Place::parse(path, true), drive, "{path}");
+    for p in ["/c/work/proj/", "/C/Work/Proj", "/cygdrive/c/work/proj"] {
+        assert_eq!(Place::parse(p, true), drive, "{p}");
     }
     assert_eq!(Place::parse("/c", true), Place::parse("c:/", false));
-    // Only a one-letter first part is a drive, and only for Git Bash.
     assert_ne!(Place::parse("/cc/work/proj", true), drive);
     assert_ne!(Place::parse("/c/work/proj", false), drive);
-}
-
-#[test]
-fn home_with_spaces_and_its_ancestors_are_protected() {
-    let policy = ApprovalPolicy::default();
-    let check = |home: &str, command: &str| {
-        let home = super::Place::parse(home, false);
-        policy.hardline_match_at("exec", &json!({ "command": command }), &[], &home)
+    let check_home = |h: &str, c: &str| {
+        policy.hardline_match_at(
+            "exec",
+            &json!({ "command": c }),
+            &[],
+            &Place::parse(h, false),
+        )
     };
-    let posix = "/home/john smith";
-    let windows = r"C:\Users\John Smith";
+    let (posix, windows) = ("/home/john smith", r"C:\Users\John Smith");
     let mut refused = vec![
         (posix, "rm -rf '/home/john smith'"),
         (posix, r"rm -rf /home/john\ smith"),
@@ -412,19 +432,21 @@ fn home_with_spaces_and_its_ancestors_are_protected() {
         (windows, "rm -rf ~/.."),
     ];
     if cfg!(windows) {
-        refused.push((windows, r"rm -rf /c/Users/John\ Smith"));
-        refused.push((windows, "rm -rf /c/Users"));
+        refused.extend([
+            (windows, r"rm -rf /c/Users/John\ Smith"),
+            (windows, "rm -rf /c/Users"),
+        ]);
     }
-    for (home, command) in refused {
-        assert!(check(home, command).is_some(), "{home}: {command}");
+    for (h, c) in refused {
+        assert!(check_home(h, c).is_some(), "{h}: {c}");
     }
-    for (home, command) in [
+    for (h, c) in [
         (posix, "rm -rf \"/home/john smith/my project\""),
         (posix, "rm -rf \"$HOME/my project/target\""),
         (posix, "rm -rf /home/other"),
         (windows, r#"rm -rf "C:\Users\John Smith\my project""#),
         (windows, r"rm -rf C:\Users\Other"),
     ] {
-        assert_eq!(check(home, command), None, "{home}: {command}");
+        assert_eq!(check_home(h, c), None, "{h}: {c}");
     }
 }

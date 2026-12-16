@@ -196,7 +196,7 @@ mod tests {
     use bubblepaw_core::Approval;
 
     #[test]
-    fn names_are_bounded_ascii_and_stable() {
+    fn tool_names_defaults_and_debug_redaction() {
         assert_eq!(tool_name("a.b", "read/issue"), "mcp__a_b__read_issue");
         let long = "x".repeat(120);
         let name = tool_name("github", &long);
@@ -204,45 +204,43 @@ mod tests {
         assert_eq!(name, tool_name("github", &long));
         assert_ne!(name, tool_name("github", &(long + "y")));
         assert_eq!(tool_name("é", "🐾"), "mcp______");
-    }
-    #[test]
-    fn defaults_require_approval_and_debug_omits_values() {
+
         let mut config: McpServerSettings =
             serde_json::from_value(json!({"command":"test"})).unwrap();
         assert_eq!(config.approval, Approval::Confirm);
-        assert_eq!(config.startup_timeout_secs, 30);
-        assert_eq!(config.call_timeout_secs, 120);
+        assert_eq!(
+            (config.startup_timeout_secs, config.call_timeout_secs),
+            (30, 120)
+        );
         config
             .env
             .insert("NON_SECRET".into(), "should-not-print".into());
         config.env_from.insert("CHILD".into(), "HOST_NAME".into());
         let debug = format!("{config:?}");
-        assert!(!debug.contains("should-not-print"));
-        assert!(debug.contains("HOST_NAME"));
+        assert!(!debug.contains("should-not-print") && debug.contains("HOST_NAME"));
     }
+
     #[test]
-    fn results_preserve_text_and_bound_binary_content() {
+    fn result_conversion_bounds_binary_and_marks_unknown_outcomes() {
         let result = convert_result(
             json!({"content":[{"type":"text","text":"a"},{"type":"image","data":"YWJjZA=="},{"type":"text","text":"b"}],"structuredContent":{"ignored":true},"isError":true}),
         );
         assert_eq!(result.body(), "a\n[MCP image: 4 bytes omitted]\nb");
         assert!(result.is_error);
-        let result = convert_result(json!({"content":[],"structuredContent":{"x":2}}));
-        assert_eq!(result.body(), "{\"x\":2}");
-        assert!(!result.is_error);
-    }
-    #[test]
-    fn input_requests_and_unknown_result_types_are_not_completed_or_replayed() {
+        let structured = convert_result(json!({"content":[],"structuredContent":{"x":2}}));
+        assert_eq!(structured.body(), "{\"x\":2}");
+        assert!(!structured.is_error);
+
         for kind in ["input_required", "unrecognized"] {
-            let result = convert_result(json!({"resultType":kind,"content":[],"inputRequests":[]}));
-            assert!(result.is_error);
-            assert!(result.text_has("outcome unknown"));
-            assert!(result.text_has("Do not replay"));
+            let err = convert_result(json!({"resultType":kind,"content":[],"inputRequests":[]}));
+            assert!(
+                err.is_error && err.text_has("outcome unknown") && err.text_has("Do not replay")
+            );
         }
-        let result = convert_result(
+        let ok = convert_result(
             json!({"resultType":"complete","content":[{"type":"text","text":"done"}]}),
         );
-        assert_eq!(result.body(), "done");
-        assert!(!result.is_error);
+        assert_eq!(ok.body(), "done");
+        assert!(!ok.is_error);
     }
 }

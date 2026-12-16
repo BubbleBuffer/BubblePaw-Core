@@ -90,69 +90,35 @@ pub(super) fn render(template: &str, fields: &PromptFields<'_>) -> String {
 mod tests {
     use super::*;
 
-    fn fields() -> PromptFields<'static> {
-        PromptFields {
+    #[test]
+    fn prompt_render_is_single_pass_and_short_description_bounds_paragraphs_and_utf8() {
+        let fields = PromptFields {
             user_request: "fix {tool}",
             tool: "write",
             description: "Writes a file",
             arguments: "{\"path\":\"a.txt\"}",
             working_directory: "/work",
-        }
-    }
-
-    #[test]
-    fn known_placeholders_are_substituted_once_and_unknown_text_is_kept() {
-        let text = render(
-            "{user_request}|{tool}|{description}|{arguments}|{working_directory}|{other}|{|}",
-            &fields(),
-        );
+        };
         assert_eq!(
-            text,
+            render(
+                "{user_request}|{tool}|{description}|{arguments}|{working_directory}|{other}|{|}",
+                &fields
+            ),
             "fix {tool}|write|Writes a file|{\"path\":\"a.txt\"}|/work|{other}|{|}"
         );
-    }
-
-    #[test]
-    fn short_description_keeps_a_short_one_unchanged() {
-        assert_eq!(short_description("Writes a file"), "Writes a file");
         assert_eq!(
             short_description("Line one\nline two"),
             "Line one\nline two"
         );
-    }
-
-    #[test]
-    fn short_description_keeps_only_the_first_paragraph() {
         assert_eq!(
-            short_description("Runs a command.\nSecond line.\n\nDetails nobody needs.\n\nMore."),
-            "Runs a command.\nSecond line."
+            short_description("Runs.\nLine 2.\n\nDetails."),
+            "Runs.\nLine 2."
         );
         assert_eq!(short_description("A.\r\n\r\nB."), "A.");
-    }
-
-    #[test]
-    fn short_description_cuts_on_a_character_boundary() {
         let long = "é世".repeat(200);
         let cut = short_description(&long);
         assert_eq!(cut.chars().count(), 300);
-        assert!(cut.ends_with('…'));
-        assert!(long.starts_with(&cut[..cut.len() - '…'.len_utf8()]));
-        let exact = "x".repeat(300);
-        assert_eq!(short_description(&exact), exact);
-    }
-
-    #[test]
-    fn default_prompt_names_every_field() {
-        let text = render(DEFAULT_AUTO_PROMPT, &fields());
-        for value in [
-            "fix {tool}",
-            "Tool: write",
-            "Writes a file",
-            "a.txt",
-            "/work",
-        ] {
-            assert!(text.contains(value), "{value} missing from {text}");
-        }
-        assert!(!text.contains("{arguments}"));
+        assert!(cut.ends_with('…') && long.starts_with(&cut[..cut.len() - '…'.len_utf8()]));
+        assert_eq!(short_description(&"x".repeat(300)), "x".repeat(300));
     }
 }

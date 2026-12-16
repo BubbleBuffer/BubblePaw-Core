@@ -1,10 +1,9 @@
 use super::*;
 
 /// The fixture's shortened idle limit. Every test duration that must
-/// outlast it is a multiple of it. Windows gets more room because starting
-/// the fixture's explicit PowerShell process can take longer than 30 ms there.
+/// outlast it is a multiple of it.
 pub(super) const IDLE: Duration = if cfg!(windows) {
-    Duration::from_millis(500)
+    Duration::from_millis(150)
 } else {
     Duration::from_millis(30)
 };
@@ -45,24 +44,38 @@ pub(super) fn controlled_poll_command() -> Value {
 fn windows_command(delay: Duration, before: &str, after: &str, gate: bool) -> Value {
     // A nonempty sentinel avoids PowerShell 5.1's handling of empty -File args.
     json!({
-        "parts":["powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "," "," "," "," ",""],
-        "values":["exec-fixture.ps1",delay.as_millis().to_string(),
+        "parts": [
+            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ",
+            " ",
+            " ",
+            " ",
+            " ",
+            ""
+        ],
+        "values": [
+            "exec-fixture.ps1",
+            delay.as_millis().to_string(),
             if before.is_empty() { "__none__" } else { before },
             if after.is_empty() { "__none__" } else { after },
-            if gate { "1" } else { "0" }]
+            if gate { "1" } else { "0" }
+        ]
     })
 }
 
 #[cfg(windows)]
 fn install_exec_fixture(root: &std::path::Path) {
-    std::fs::write(root.join("exec-fixture.ps1"), concat!(
-        "param([int]$DelayMs, [string]$Before, [string]$After, [int]$Gate)\r\n",
-        "if ($Before -ne '__none__') { [Console]::Out.Write($Before) }\r\n",
-        "if ($Gate -eq 1) {\r\n",
-        "  while (-not (Test-Path -LiteralPath 'release.txt')) { Start-Sleep -Milliseconds 20 }\r\n",
-        "} else { Start-Sleep -Milliseconds $DelayMs }\r\n",
-        "if ($After -ne '__none__') { [Console]::Out.Write($After) }\r\n"
-    )).unwrap();
+    std::fs::write(
+        root.join("exec-fixture.ps1"),
+        concat!(
+            "param([int]$DelayMs, [string]$Before, [string]$After, [int]$Gate)\r\n",
+            "if ($Before -ne '__none__') { [Console]::Out.Write($Before) }\r\n",
+            "if ($Gate -eq 1) {\r\n",
+            "  while (-not (Test-Path -LiteralPath 'release.txt')) { Start-Sleep -Milliseconds 20 }\r\n",
+            "} else { Start-Sleep -Milliseconds $DelayMs }\r\n",
+            "if ($After -ne '__none__') { [Console]::Out.Write($After) }\r\n"
+        ),
+    )
+    .unwrap();
 }
 
 pub(super) struct Fixture {
@@ -78,25 +91,6 @@ impl Fixture {
         Self::with_config(code, ExecConfig::default())
     }
     pub(super) fn with_config(code: String, config: ExecConfig) -> Self {
-        Self::with_config_inner(code, config, |_: &mut ToolRegistry| {})
-    }
-    #[cfg(feature = "net")]
-    pub(super) fn with_config_and_web(
-        code: String,
-        config: ExecConfig,
-        web: Option<&WebConfig>,
-    ) -> Self {
-        Self::with_config_inner(code, config, |registry| {
-            if let Some(web) = web {
-                register_fetch_search_tools(registry, web).unwrap();
-            }
-        })
-    }
-    fn with_config_inner(
-        code: String,
-        config: ExecConfig,
-        extra_tools: impl FnOnce(&mut ToolRegistry),
-    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         #[cfg(windows)]
         install_exec_fixture(root.path());
@@ -113,7 +107,6 @@ impl Fixture {
         processes.register(&mut registry, &store).unwrap();
         processes.register_wait(&mut registry).unwrap();
         registry.register_host(Arc::new(StalledHost)).unwrap();
-        extra_tools(&mut registry);
         let artifacts =
             Arc::new(ArtifactStore::new(root.path(), root.path().join("artifacts")).unwrap());
         let mode = Arc::new(

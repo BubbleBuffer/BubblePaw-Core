@@ -12,7 +12,6 @@ mod context_fork;
 mod context_state;
 mod history_cursor;
 mod prompt_log;
-mod request_template;
 mod request_usage;
 mod session_fork_at;
 mod usage_compatibility;

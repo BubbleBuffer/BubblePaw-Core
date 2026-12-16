@@ -106,7 +106,7 @@ mod tests {
     use super::load_or_create_key;
 
     #[test]
-    fn a_key_is_created_once_and_loaded_after() {
+    fn key_created_once_with_owner_permissions_and_rejects_invalid_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote").join("host.bpkey");
         let created = load_or_create_key(&path, "Test host").unwrap();
@@ -118,13 +118,8 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-    }
-
-    #[test]
-    fn a_file_that_is_not_a_key_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("host.bpkey");
-        std::fs::write(&path, "{}").unwrap();
-        assert!(load_or_create_key(&path, "x").is_err());
+        let bad = dir.path().join("bad.bpkey");
+        std::fs::write(&bad, "{}").unwrap();
+        assert!(load_or_create_key(&bad, "x").is_err());
     }
 }

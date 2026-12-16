@@ -1,14 +1,10 @@
 //! Scripted CodeMode and child-question delivery, without live providers.
-use crate::common::{
+use super::common::{
     SyncProvider, append_tool_calls, eventually, insert_interrupted_effect, js_call, js_config,
     make_repl, owner_ctx, ro_profile, sid, text_resp,
 };
 use anyhow::Result;
-use async_trait::async_trait;
-use bubblepaw_core::{
-    CancellationToken, Harness, HarnessConfig, MessageOrigin, ModelRequest, ModelResponse,
-    Provider, Role, RunOptions, Store, StreamCallback, ToolRegistry,
-};
+use bubblepaw_core::{Harness, MessageOrigin, ModelRequest, Role, Store, ToolRegistry};
 use bubblepaw_runner::{
     agents::{AgentRegistry, AgentTools},
     question::{ChildQuestionAnswerError, QuestionTools},
@@ -20,183 +16,17 @@ use std::{
     time::Duration,
 };
 
-#[tokio::test]
-async fn recovered_answer_is_accepted_once_without_replaying_unknown_effect() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let data = dir.path().join("recovery");
-    let (session, chat) = {
-        let store = Store::open_data_dir(&data)?;
-        let session = store.create_session("interrupted")?.id;
-        let calls = vec![
-            ("unknown-call", "external_effect", json!({})),
-            (
-                "old-js",
-                "js",
-                json!({"code": "return await tools.question({text:'Keep which?'})"}),
-            ),
-        ];
-        append_tool_calls(&store, &[(&session, calls)])?;
-        let state = json!({"id":"saved-q","status":"pending","text":"Keep which?","options":null,"run_id":"interrupted-run","parent_session_id":null});
-        store.update_host_state(&session, "interrupted-run", "question", |_| Ok(state))?;
-        (session.clone(), store.chat_path(&session)?.unwrap())
-    };
-    insert_interrupted_effect(
-        &chat,
-        &session,
-        "interrupted-run",
-        "unknown-call",
-        "external_effect",
-    )?;
-
-    let store = Store::open_data_dir(&data)?;
-    assert_eq!(store.pending_effects(&session)?[0]["state"], "unknown");
-    let questions = Arc::new(QuestionTools::new(store.clone(), Arc::default(), true));
-    let reqs = Arc::new(Mutex::new(Vec::new()));
-    let seen = reqs.clone();
-    let provider = Arc::new(SyncProvider(move |req: ModelRequest| {
-        assert!(
-            req.messages
-                .iter()
-                .any(|m| m.text().contains("Answer: Keep"))
-        );
-        assert!(
-            req.messages
-                .iter()
-                .any(|m| m.is_error && m.text().contains("outcome unknown"))
-        );
-        seen.lock().unwrap().push(req);
-        Ok(text_resp("continued"))
-    }));
-    let root = Arc::new(Harness::new(
-        store.clone(),
-        provider,
-        ToolRegistry::new(),
-        js_config(),
-    ));
-    let ans = questions.answer(&root, &session, "saved-q", "Keep")?;
-    assert!(!ans.live);
-    bubblepaw_runner::question::continue_answer(&root, &store, &session, &ans, None)?;
-    root.wait_for_idle(&session).await?;
-    let retry = questions.answer(&root, &session, "saved-q", "Keep")?;
-    bubblepaw_runner::question::continue_answer(&root, &store, &session, &retry, None)?;
-    assert!(reqs.lock().unwrap().len() == 1 && store.runs(&session)?.len() == 2);
-    assert_eq!(store.pending_effects(&session)?[0]["state"], "unknown");
-    root.shutdown(Duration::from_secs(2)).await
-}
-
-struct LiveAnswerProbe(tokio::sync::Notify, tokio::sync::Notify);
-#[async_trait]
-impl Provider for LiveAnswerProbe {
-    async fn generate(
-        &self,
-        req: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        if !req.messages.iter().any(|m| m.tool_call_id.is_some()) {
-            return Ok(js_call("return await tools.question({text:'Keep which?'})"));
-        }
-        self.0.notify_one();
-        self.1.notified().await;
-        Ok(text_resp("answer consumed"))
-    }
-}
-
-#[tokio::test]
-async fn live_answer_notice_survives_pruned_run_metadata_without_reinjection() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let data = dir.path().join("live-answer");
-    let (session, chat, run_id, marker) = {
-        let store = Store::open_data_dir(&data)?;
-        let session = store.create_session("live answer")?.id;
-        let questions = Arc::new(QuestionTools::new(store.clone(), Arc::default(), true));
-        let repl = make_repl(dir.path())?;
-        let provider = Arc::new(LiveAnswerProbe(Default::default(), Default::default()));
-        let mut tools = ToolRegistry::new();
-        questions.register(&mut tools)?;
-        repl.register(&mut tools, &store)?;
-        let root = Arc::new(Harness::new(
-            store.clone(),
-            provider.clone(),
-            tools,
-            js_config(),
-        ));
-        let run = root.start(&session, "Ask", RunOptions::default())?;
-        eventually(Duration::from_secs(3), || {
-            questions.pending(&session).unwrap().is_some()
-        })
-        .await;
-        let qid = questions.pending(&session)?.unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(questions.answer(&root, &session, &qid, "Keep")?.live);
-        assert_eq!(
-            store.host_state(&session, "question")?.unwrap()["status"],
-            "answered"
-        );
-        tokio::time::timeout(Duration::from_secs(3), provider.0.notified()).await?;
-        let marker = format!("<harness kind=\"question_answer:{qid}\">");
-        provider.1.notify_one();
-        root.wait_for_idle(&session).await?;
-        assert_eq!(
-            store
-                .messages(&session)?
-                .iter()
-                .filter(|m| m.text().contains(&marker))
-                .count(),
-            1
-        );
-        root.shutdown(Duration::from_secs(2)).await?;
-        repl.shutdown().await;
-        (
-            session.clone(),
-            store.chat_path(&session)?.unwrap(),
-            run.id,
-            marker,
-        )
-    };
-    rusqlite::Connection::open(&chat)?.execute("DELETE FROM runs WHERE id=?1", [&run_id])?;
-    let store = Store::open_data_dir(&data)?;
-    let mut tools = ToolRegistry::new();
-    Arc::new(QuestionTools::new(store.clone(), Arc::default(), true)).register(&mut tools)?;
-    let before = store.storage_stats()?.transaction_count;
-    assert!(
-        tools
-            .get_host("question")
-            .unwrap()
-            .take_reminders(&session)
-            .is_empty()
-    );
-    assert_eq!(store.storage_stats()?.transaction_count, before);
-    let root = Arc::new(Harness::new(
-        store.clone(),
-        Arc::new(SyncProvider(|_| Ok(text_resp("continued")))),
-        tools,
-        HarnessConfig::default(),
-    ));
-    root.start(&session, "Next turn", RunOptions::default())?;
-    root.wait_for_idle(&session).await?;
-    assert_eq!(
-        store
-            .messages(&session)?
-            .iter()
-            .filter(|m| m.text().contains(&marker))
-            .count(),
-        1
-    );
-    root.shutdown(Duration::from_secs(2)).await
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn user_answer_resumes_child_neutrally_and_rejects_late_parent_answer() -> Result<()> {
+async fn question_asked_answered_and_recovered_across_restart_without_replaying_unknown_effect()
+-> Result<()> {
     let (dir, store) = (tempfile::tempdir()?, Store::in_memory()?);
     let script = Arc::new(SyncProvider(|req: ModelRequest| {
         if req.messages.iter().any(|m| m.tool_call_id.is_some()) {
             return Ok(text_resp("child continued"));
         }
         Ok(js_call(
-            "state.kept='same'; const a=await tools.question({text:'Colour?',options:['Red','Blue']}); if(state.kept!=='same') throw Error('lost'); return a;",
+            "state.kept='same'; const a=await tools.question({text:'Colour?',options:['Red','Blue']}); \
+             if(state.kept!=='same') throw Error('lost'); return a;",
         ))
     }));
     let wake = Arc::new(WakeCoordinator::new(false, Duration::from_millis(20)));
@@ -269,10 +99,9 @@ async fn user_answer_resumes_child_neutrally_and_rejects_late_parent_answer() ->
     ));
     child_harness.wait_for_idle(child).await?;
     let handle = receipt["handle"].as_str().unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), agents.wait(&parent, handle, None)).await??["status"],
-        "completed"
-    );
+    let waited =
+        tokio::time::timeout(Duration::from_secs(5), agents.wait(&parent, handle, None)).await??;
+    assert_eq!(waited["status"], "completed");
     let msgs = store.messages(child)?;
     let neutral: Vec<_> = msgs
         .iter()
@@ -332,5 +161,72 @@ async fn user_answer_resumes_child_neutrally_and_rejects_late_parent_answer() ->
     agents.shutdown().await?;
     repl.shutdown().await;
     child_harness.shutdown(Duration::from_secs(2)).await?;
-    pharness.shutdown(Duration::from_secs(2)).await
+    pharness.shutdown(Duration::from_secs(2)).await?;
+
+    let data = dir.path().join("recovery");
+    let (session, chat) = {
+        let store = Store::open_data_dir(&data)?;
+        let session = store.create_session("interrupted")?.id;
+        let calls = vec![
+            ("unknown-call", "external_effect", json!({})),
+            (
+                "old-js",
+                "js",
+                json!({"code": "return await tools.question({text:'Keep which?'})"}),
+            ),
+        ];
+        append_tool_calls(&store, &[(&session, calls)])?;
+        let state = json!({
+            "id": "saved-q",
+            "status": "pending",
+            "text": "Keep which?",
+            "options": null,
+            "run_id": "interrupted-run",
+            "parent_session_id": null
+        });
+        store.update_host_state(&session, "interrupted-run", "question", |_| Ok(state))?;
+        (session.clone(), store.chat_path(&session)?.unwrap())
+    };
+    insert_interrupted_effect(
+        &chat,
+        &session,
+        "interrupted-run",
+        "unknown-call",
+        "external_effect",
+    )?;
+
+    let rstore = Store::open_data_dir(&data)?;
+    assert_eq!(rstore.pending_effects(&session)?[0]["state"], "unknown");
+    let rquestions = Arc::new(QuestionTools::new(rstore.clone(), Arc::default(), true));
+    let reqs = Arc::new(Mutex::new(Vec::new()));
+    let rseen = reqs.clone();
+    let provider = Arc::new(SyncProvider(move |req: ModelRequest| {
+        assert!(
+            req.messages
+                .iter()
+                .any(|m| m.text().contains("Answer: Keep"))
+        );
+        assert!(
+            req.messages
+                .iter()
+                .any(|m| m.is_error && m.text().contains("outcome unknown"))
+        );
+        rseen.lock().unwrap().push(req);
+        Ok(text_resp("continued"))
+    }));
+    let root = Arc::new(Harness::new(
+        rstore.clone(),
+        provider,
+        ToolRegistry::new(),
+        js_config(),
+    ));
+    let ans = rquestions.answer(&root, &session, "saved-q", "Keep")?;
+    assert!(!ans.live);
+    bubblepaw_runner::question::continue_answer(&root, &rstore, &session, &ans, None)?;
+    root.wait_for_idle(&session).await?;
+    let retry = rquestions.answer(&root, &session, "saved-q", "Keep")?;
+    bubblepaw_runner::question::continue_answer(&root, &rstore, &session, &retry, None)?;
+    assert!(reqs.lock().unwrap().len() == 1 && rstore.runs(&session)?.len() == 2);
+    assert_eq!(rstore.pending_effects(&session)?[0]["state"], "unknown");
+    root.shutdown(Duration::from_secs(2)).await
 }

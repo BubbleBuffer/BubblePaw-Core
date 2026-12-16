@@ -228,23 +228,7 @@ pub struct Settings {
     configured_providers: BTreeSet<String>,
 }
 #[cfg(test)]
-#[path = "../config_mcp_tests.rs"]
-mod mcp_tests;
-
-#[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "../config_exec_tests.rs"]
-mod exec_tests;
-
-#[cfg(test)]
-#[path = "../config_execution_mode_tests.rs"]
-mod execution_mode_tests;
-
-#[cfg(test)]
-#[path = "../config_profile_tests.rs"]
-mod profile_tests;
 
 #[cfg(test)]
 #[path = "../config_schema_tests.rs"]

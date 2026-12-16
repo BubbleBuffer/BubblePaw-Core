@@ -1,6 +1,5 @@
 use super::*;
 use anyhow::Result;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use bubblepaw_core::{CancellationToken, HarnessConfig, RunOptions, ToolContext, ToolRegistry};
 
 fn fixture() -> Result<(tempfile::TempDir, HostCtx, String)> {
@@ -63,9 +62,45 @@ async fn descriptors_gate_every_mutation_before_decoding_and_advertise_methods()
     Ok(())
 }
 
+struct PendingProvider;
+#[async_trait::async_trait]
+impl bubblepaw_core::Provider for PendingProvider {
+    async fn generate(
+        &self,
+        _request: bubblepaw_core::ModelRequest,
+        _text: bubblepaw_core::StreamCallback,
+        cancel: CancellationToken,
+    ) -> Result<bubblepaw_core::ModelResponse> {
+        cancel.cancelled().await;
+        anyhow::bail!("cancelled fixture")
+    }
+}
+
 #[tokio::test]
-async fn session_aliases_pagination_history_context_and_fork_use_same_store() -> Result<()> {
+async fn session_lifecycle_subscriptions_and_cancel_cascade() -> Result<()> {
     let (_root, ctx, id) = fixture()?;
+    call(&ctx, "run.start", json!({"session_id":id,"text":"hello"})).await?;
+    assert_eq!(
+        call(&ctx, "run.wait", json!({"session_id":id})).await?["status"],
+        "completed"
+    );
+    let subscribed = events::subscribe(&ctx, Some(0), None)?;
+    assert!(!subscribed.replay.is_empty());
+    assert!(subscribed.replay.iter().all(|event| event.session_id == id));
+    let mut other = ctx.clone();
+    other.scope = crate::session_scope::SessionScope::default();
+    assert!(events::subscribe(&other, Some(0), None)?.replay.is_empty());
+    let foreign = tempfile::tempdir()?;
+    let mut other = ctx.clone();
+    other.read_scope = ReadScope::Workspace(foreign.path().into());
+    assert_eq!(
+        events::subscribe(&other, Some(0), Some(&id))
+            .err()
+            .unwrap()
+            .http_status(),
+        409
+    );
+
     let opened = call(
         &ctx,
         "session.open",
@@ -74,11 +109,6 @@ async fn session_aliases_pagination_history_context_and_fork_use_same_store() ->
     .await?;
     assert_eq!(opened["title"], "primary");
     assert_eq!(opened["parent_session_id"], id);
-    call(&ctx, "run.start", json!({"session_id":id,"text":"hello"})).await?;
-    assert_eq!(
-        call(&ctx, "run.wait", json!({"session_id":id})).await?["status"],
-        "completed"
-    );
     let page = call(&ctx, "session.list", json!({"limit":1})).await?;
     assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
     assert!(page["next_cursor"].is_string());
@@ -113,131 +143,7 @@ async fn session_aliases_pagination_history_context_and_fork_use_same_store() ->
         call(&ctx, "host.command", json!({"text":"/rename title"})).await?,
         json!({"needs_session":true})
     );
-    Ok(())
-}
 
-#[tokio::test]
-async fn offline_services_handle_binary_roundtrips_absence_and_read_views() -> Result<()> {
-    let (root, mut ctx, id) = fixture()?;
-    ctx.input_files = Some(Arc::new(crate::input_files::InputFiles::new(
-        root.path(),
-        Default::default(),
-    )?));
-    let uploaded = call(
-        &ctx,
-        "attachments.add",
-        json!({"session_id":id,"name":"hello.txt","data":STANDARD.encode(b"hello")}),
-    )
-    .await?;
-    let read = call(
-        &ctx,
-        "attachments.read",
-        json!({"session_id":id,"id":uploaded["id"]}),
-    )
-    .await?;
-    assert_eq!(read["data"], STANDARD.encode(b"hello"));
-    assert_eq!(
-        dispatch(
-            &ctx,
-            Profile::Read,
-            "attachments.read",
-            json!({"session_id":id,"id":"missing"})
-        )
-        .await
-        .unwrap_err()
-        .http_status(),
-        404
-    );
-    std::fs::write(root.path().join("artifact.txt"), "artifact")?;
-    let artifacts = Arc::new(crate::artifacts::ArtifactStore::new(
-        root.path(),
-        root.path().join("artifacts"),
-    )?);
-    let artifact = artifacts.capture(&id, "artifact.txt", None, false)?;
-    ctx.artifacts = Some(artifacts);
-    assert_eq!(
-        call(&ctx, "artifacts.list", json!({"session_id":id})).await?[0]["id"],
-        artifact.id
-    );
-    assert_eq!(
-        call(
-            &ctx,
-            "artifacts.read",
-            json!({"session_id":id,"id":artifact.id})
-        )
-        .await?["data"],
-        STANDARD.encode(b"artifact")
-    );
-    assert_eq!(
-        call(&ctx, "approval.list", json!({"session_id":id})).await?,
-        json!([])
-    );
-    assert_eq!(
-        call(&ctx, "process.list", json!({"session_id":id})).await?,
-        json!({"jobs":[]})
-    );
-    assert_eq!(
-        call(&ctx, "environment.inspect", json!({"session_id":id})).await?,
-        json!({"environments":[]})
-    );
-    ctx.config =
-        json!({"workspace":"fixture","model":"offline","provider":"scripted","read_only":true});
-    assert_eq!(
-        call(&ctx, "config.get", json!({})).await?["model"],
-        "offline"
-    );
-    assert_eq!(
-        dispatch(&ctx, Profile::Read, "providers.list", json!({}))
-            .await
-            .unwrap_err()
-            .http_status(),
-        503
-    );
-    assert!(call(&ctx, "storage.stats", json!({})).await?.is_object());
-    Ok(())
-}
-
-#[tokio::test]
-async fn subscription_replays_only_visible_owned_events_and_checks_workspace() -> Result<()> {
-    let (_root, ctx, id) = fixture()?;
-    call(&ctx, "run.start", json!({"session_id":id,"text":"hello"})).await?;
-    call(&ctx, "run.wait", json!({"session_id":id})).await?;
-    let subscribed = events::subscribe(&ctx, Some(0), None)?;
-    assert!(!subscribed.replay.is_empty());
-    assert!(subscribed.replay.iter().all(|event| event.session_id == id));
-    let scope = crate::session_scope::SessionScope::default();
-    let mut other = ctx.clone();
-    other.scope = scope;
-    assert!(events::subscribe(&other, Some(0), None)?.replay.is_empty());
-    let foreign = tempfile::tempdir()?;
-    let mut other = ctx.clone();
-    other.read_scope = ReadScope::Workspace(foreign.path().into());
-    assert_eq!(
-        events::subscribe(&other, Some(0), Some(&id))
-            .err()
-            .unwrap()
-            .http_status(),
-        409
-    );
-    Ok(())
-}
-
-struct PendingProvider;
-#[async_trait::async_trait]
-impl bubblepaw_core::Provider for PendingProvider {
-    async fn generate(
-        &self,
-        _request: bubblepaw_core::ModelRequest,
-        _text: bubblepaw_core::StreamCallback,
-        cancel: CancellationToken,
-    ) -> Result<bubblepaw_core::ModelResponse> {
-        cancel.cancelled().await;
-        anyhow::bail!("cancelled fixture")
-    }
-}
-
-#[tokio::test]
-async fn cancel_cascades_to_question_and_running_child() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::in_memory()?;
     let parent = store.create_session_with_workspace("parent", root.path())?;
@@ -265,12 +171,12 @@ async fn cancel_cascades_to_question_and_running_child() -> Result<()> {
         wake.clone(),
         true,
     ));
-    let mut ctx = HostCtx::new(parent_harness, store.clone(), root.path());
-    ctx.agents = Some(agents.clone());
-    ctx.questions = Some(questions.clone());
-    ctx.wake = Some(wake);
+    let mut pctx = HostCtx::new(parent_harness, store.clone(), root.path());
+    pctx.agents = Some(agents.clone());
+    pctx.questions = Some(questions);
+    pctx.wake = Some(wake);
     let admitted = call(
-        &ctx,
+        &pctx,
         "run.start",
         json!({"session_id":parent.id,"text":"wait"}),
     )
@@ -286,9 +192,11 @@ async fn cancel_cascades_to_question_and_running_child() -> Result<()> {
         },
         json!({"task":"wait"}),
     )?;
-    store.update_host_state(&parent.id,run,"question",|_| Ok(json!({"id":"pending-question","status":"pending","text":"answer?","options":[],"run_id":run,"parent_session_id":null})))?;
+    store.update_host_state(&parent.id, run, "question", |_| {
+        Ok(json!({"id":"pending-question","status":"pending","text":"answer?","options":[],"run_id":run,"parent_session_id":null}))
+    })?;
     assert_eq!(
-        call(&ctx, "run.cancel", json!({"session_id":parent.id})).await?["requested"],
+        call(&pctx, "run.cancel", json!({"session_id":parent.id})).await?["requested"],
         true
     );
     assert_eq!(
@@ -300,7 +208,7 @@ async fn cancel_cascades_to_question_and_running_child() -> Result<()> {
         .await?;
     assert_eq!(child_result["status"], "cancelled");
     assert_eq!(
-        call(&ctx, "run.wait", json!({"session_id":parent.id})).await?["status"],
+        call(&pctx, "run.wait", json!({"session_id":parent.id})).await?["status"],
         "cancelled"
     );
     agents.shutdown().await?;

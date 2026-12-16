@@ -33,7 +33,6 @@ async fn crawl4ai_fixture() -> (String, CrawlLog, tokio::task::JoinHandle<()>) {
                         .lock()
                         .unwrap()
                         .push((content_type, authorization, body));
-                    tokio::time::sleep(Duration::from_millis(20)).await;
                     if target.ends_with("/auth-required") && !authorized {
                         return (
                             axum::http::StatusCode::UNAUTHORIZED,
@@ -106,7 +105,7 @@ async fn crawl4ai_fixture() -> (String, CrawlLog, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
-async fn crawl4ai_fetch_posts_markdown_caches_and_partitions_by_service() {
+async fn crawl4ai_fetch_cache_partition_auth_and_errors() {
     let (service, recorded, server) = crawl4ai_fixture().await;
     let config = WebConfig {
         allow_private: true,
@@ -140,6 +139,7 @@ async fn crawl4ai_fetch_posts_markdown_caches_and_partitions_by_service() {
     let second = NetClient::new(&config).unwrap();
     assert_eq!(second.fetch(target, 0, 5).await.unwrap().content, "# Tit");
     assert_eq!(recorded.lock().unwrap().len(), 1);
+
     let (other, other_recorded, other_server) = crawl4ai_fixture().await;
     let other_client = NetClient::new(&WebConfig {
         fetch: vec![FetchBackend::Crawl4Ai { url: other }],
@@ -149,6 +149,7 @@ async fn crawl4ai_fetch_posts_markdown_caches_and_partitions_by_service() {
     other_client.fetch(target, 0, 5).await.unwrap();
     assert_eq!(other_recorded.lock().unwrap().len(), 1);
     assert_eq!(recorded.lock().unwrap().len(), 1);
+
     let budgeted = NetClient::new(&WebConfig {
         max_fetches: Some(1),
         ..config.clone()
@@ -163,20 +164,9 @@ async fn crawl4ai_fetch_posts_markdown_caches_and_partitions_by_service() {
             .load(std::sync::atomic::Ordering::Relaxed),
         0
     );
-    server.abort();
-    other_server.abort();
-}
 
-#[tokio::test]
-async fn crawl4ai_errors_name_the_backend_and_never_fall_back_or_cache() {
-    let (service, recorded, server) = crawl4ai_fixture().await;
-    let client = NetClient::new(&WebConfig {
-        allow_private: true,
-        fetch: vec![FetchBackend::Crawl4Ai { url: service }],
-        ..Default::default()
-    })
-    .unwrap();
-    for (target, expected) in [
+    // Errors name the backend and are never cached.
+    for (err_target, expected) in [
         (
             "https://example.org/error",
             "crawl4ai fetch backend returned HTTP 500",
@@ -190,17 +180,45 @@ async fn crawl4ai_errors_name_the_backend_and_never_fall_back_or_cache() {
             "crawl4ai fetch backend could not crawl the page: blocked by anti-bot protection",
         ),
     ] {
-        let error = client.fetch(target, 0, 5).await.unwrap_err().to_string();
+        let error = first.fetch(err_target, 0, 5).await.unwrap_err().to_string();
         assert!(error.contains(expected), "{error}");
     }
     assert!(
-        client
+        first
             .fetch("https://example.org/error", 0, 5)
             .await
             .is_err()
     );
-    assert_eq!(recorded.lock().unwrap().len(), 4);
+    assert_eq!(recorded.lock().unwrap().len(), 5);
+
+    // Bearer token is sent only when supplied and non-blank.
+    let auth_target = checked_url("https://example.org/auth-required").unwrap();
+    let auth_err = first
+        .crawl4ai_page(&service, &auth_target, None)
+        .await
+        .err()
+        .expect("the unauthenticated request must fail")
+        .to_string();
+    assert_eq!(auth_err, "crawl4ai fetch backend returned HTTP 401");
+    let authed = first
+        .crawl4ai_page(&service, &auth_target, Some("synthetic-token"))
+        .await
+        .unwrap();
+    assert_eq!(authed.body, "# Title\n\nHello 🐾 world".as_bytes());
+    {
+        let log = recorded.lock().unwrap();
+        assert_eq!(log[5].1, None);
+        assert_eq!(log[6].1.as_deref(), Some("Bearer synthetic-token"));
+    }
+    assert!(non_blank_token(Some("   ".into())).is_none());
+    assert_eq!(
+        non_blank_token(Some("synthetic-token".into())).as_deref(),
+        Some("synthetic-token")
+    );
+
     server.abort();
+    other_server.abort();
+
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = closed.local_addr().unwrap().port();
     drop(closed);
@@ -224,10 +242,12 @@ async fn crawl4ai_errors_name_the_backend_and_never_fall_back_or_cache() {
 }
 
 #[tokio::test]
-async fn crawl4ai_checks_target_addresses_but_exempts_the_service() {
+async fn crawl4ai_enforces_target_and_redirect_ssrf_boundaries() {
     let (service, recorded, server) = crawl4ai_fixture().await;
     let client = NetClient::new(&WebConfig {
-        fetch: vec![FetchBackend::Crawl4Ai { url: service }],
+        fetch: vec![FetchBackend::Crawl4Ai {
+            url: service.clone(),
+        }],
         ..Default::default()
     })
     .unwrap();
@@ -238,22 +258,11 @@ async fn crawl4ai_checks_target_addresses_but_exempts_the_service() {
         .to_string();
     assert!(error.contains("prohibited address"), "{error}");
     assert!(recorded.lock().unwrap().is_empty());
+
     let page = client.fetch("http://8.8.8.8/doc", 0, 5).await.unwrap();
     assert_eq!(page.content, "# Tit");
     assert_eq!(recorded.lock().unwrap().len(), 1);
-    server.abort();
-}
 
-#[tokio::test]
-async fn crawl4ai_drops_content_from_redirects_to_internal_addresses() {
-    let (service, recorded, server) = crawl4ai_fixture().await;
-    let client = NetClient::new(&WebConfig {
-        fetch: vec![FetchBackend::Crawl4Ai {
-            url: service.clone(),
-        }],
-        ..Default::default()
-    })
-    .unwrap();
     for target in [
         "http://8.8.8.8/redirect-private",
         "http://8.8.8.8/redirect-private-failed",
@@ -271,13 +280,15 @@ async fn crawl4ai_drops_content_from_redirects_to_internal_addresses() {
             .await
             .is_err()
     );
-    assert_eq!(recorded.lock().unwrap().len(), 3);
+    assert_eq!(recorded.lock().unwrap().len(), 4);
+
     let page = client
         .fetch("http://8.8.8.8/redirect-public", 0, 100)
         .await
         .unwrap();
     assert_eq!(page.url, "http://1.1.1.1/landing");
     assert_eq!(page.content, "public landing");
+
     let permissive = NetClient::new(&WebConfig {
         allow_private: true,
         fetch: vec![FetchBackend::Crawl4Ai { url: service }],
@@ -290,43 +301,5 @@ async fn crawl4ai_drops_content_from_redirects_to_internal_addresses() {
         .unwrap();
     assert_eq!(page.url, "http://192.168.1.1/admin");
     assert_eq!(page.content, "internal secret");
-    server.abort();
-}
-
-#[tokio::test]
-async fn crawl4ai_sends_bearer_token_only_when_supplied() {
-    let (service, recorded, server) = crawl4ai_fixture().await;
-    let client = NetClient::new(&WebConfig {
-        allow_private: true,
-        fetch: vec![FetchBackend::Crawl4Ai {
-            url: service.clone(),
-        }],
-        ..Default::default()
-    })
-    .unwrap();
-    let target = checked_url("https://example.org/auth-required").unwrap();
-    let error = client
-        .crawl4ai_page(&service, &target, None)
-        .await
-        .err()
-        .expect("the unauthenticated request must fail")
-        .to_string();
-    assert_eq!(error, "crawl4ai fetch backend returned HTTP 401");
-    let page = client
-        .crawl4ai_page(&service, &target, Some("synthetic-token"))
-        .await
-        .unwrap();
-    assert_eq!(page.body, "# Title\n\nHello 🐾 world".as_bytes());
-    {
-        let log = recorded.lock().unwrap();
-        assert_eq!(log.len(), 2);
-        assert_eq!(log[0].1, None);
-        assert_eq!(log[1].1.as_deref(), Some("Bearer synthetic-token"));
-    }
-    assert!(non_blank_token(Some("   ".into())).is_none());
-    assert_eq!(
-        non_blank_token(Some("synthetic-token".into())).as_deref(),
-        Some("synthetic-token")
-    );
     server.abort();
 }

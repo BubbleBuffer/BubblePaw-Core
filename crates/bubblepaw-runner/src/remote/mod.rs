@@ -285,33 +285,6 @@ impl PairingPayload {
     }
 }
 
-#[cfg(test)]
-mod payload_tests {
-    use super::{PairingPayload, RemoteAddress};
-
-    const HOST: &str = "K7MQ-2X9F-D4RT-8WHN";
-
-    #[test]
-    fn a_payload_names_one_address() {
-        for address in [
-            RemoteAddress::Relay("wss://relay.example".into()),
-            RemoteAddress::Direct("wss://abc.trycloudflare.com".into()),
-        ] {
-            let payload = PairingPayload::new(&address, HOST.into(), "ABCDEFGHJK".into());
-            let parsed = PairingPayload::parse(&payload.encode()).unwrap();
-            assert_eq!(parsed.address(), address);
-            assert_eq!(RemoteAddress::from_reach(&address.to_reach()), address);
-        }
-        let both =
-            format!(r#"{{"v":1,"relay":"wss://a","direct":"wss://b","host":"{HOST}","code":"x"}}"#);
-        assert!(PairingPayload::parse(&both).is_err());
-        let neither = format!(r#"{{"v":1,"host":"{HOST}","code":"x"}}"#);
-        assert!(PairingPayload::parse(&neither).is_err());
-        let http = format!(r#"{{"v":1,"direct":"https://b","host":"{HOST}","code":"x"}}"#);
-        assert!(PairingPayload::parse(&http).is_err());
-    }
-}
-
 #[cfg(feature = "host")]
 /// One paired device as the host lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

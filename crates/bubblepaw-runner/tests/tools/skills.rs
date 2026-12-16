@@ -1,6 +1,5 @@
 //! Scripted skills acceptance. No model or external transport calls.
-#[allow(unused_imports)]
-use crate::notice_fixture;
+use crate::notice_fixture::Notices;
 use bubblepaw_core::{Harness, HarnessConfig, RunOptions, Store, ToolRegistry};
 use bubblepaw_runner::{
     config::{EffectiveConfig, LoadOptions, Override},
@@ -8,7 +7,6 @@ use bubblepaw_runner::{
     skills::{MAX_SKILL_BYTES, Skills},
     tools::WorkspaceTools,
 };
-use notice_fixture::Notices;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -20,6 +18,7 @@ fn write(p: impl AsRef<Path>, text: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
 }
+
 fn skill(dir: impl AsRef<Path>, name: &str, desc: &str, body: &str) {
     write(
         dir.as_ref().join("SKILL.md"),
@@ -27,8 +26,8 @@ fn skill(dir: impl AsRef<Path>, name: &str, desc: &str, body: &str) {
     );
 }
 
-#[test]
-fn discovery_precedence_git_boundary_yaml_and_catalog_budget() {
+#[tokio::test]
+async fn discovery_git_boundary_yaml_frozen_catalog_and_live_diff() {
     let root = tempfile::tempdir().unwrap();
     let (repo, ws) = (root.path().join("repo"), root.path().join("repo/nested"));
     std::fs::create_dir_all(&ws).unwrap();
@@ -60,14 +59,16 @@ fn discovery_precedence_git_boundary_yaml_and_catalog_budget() {
     let skills = Skills::new(store.clone(), ws.clone(), Some(user));
     skills.check(&s1, true, &[extra]).unwrap();
     let p = skills.system_prompt(&s1, "base");
-    let ord = [
+    let pos: Vec<_> = [
         "Leaf agents wins",
         "Leaf Claude",
         "Root agents",
         "User skill",
         "Extra skill",
-    ];
-    let pos: Vec<_> = ord.iter().map(|e| p.find(e).unwrap()).collect();
+    ]
+    .iter()
+    .map(|e| p.find(e).unwrap())
+    .collect();
     let canon = ws
         .canonicalize()
         .unwrap()
@@ -78,9 +79,11 @@ fn discovery_precedence_git_boundary_yaml_and_catalog_budget() {
             && p.contains(&*canon)
             && skills.take_changes(&s1).is_empty()
     );
-    for bad in ["Outside", "loses", "BODY-NEVER-IN-CATALOG"] {
-        assert!(!p.contains(bad));
-    }
+    assert!(
+        ["Outside", "loses", "BODY-NEVER-IN-CATALOG"]
+            .iter()
+            .all(|bad| !p.contains(bad))
+    );
 
     let r3 = tempfile::tempdir().unwrap();
     let col = r3.path().join(".agents/skills");
@@ -118,23 +121,20 @@ fn discovery_precedence_git_boundary_yaml_and_catalog_budget() {
     );
     let w = sk3.take_changes(&s3);
     assert!(w.len() == 1 && w[0].contains("Skipped skill") && !w[0].contains("[unclosed"));
-}
 
-#[test]
-fn frozen_catalog_live_diff_restart_and_config_reload() {
-    let root = tempfile::tempdir().unwrap();
-    let col = root.path().join(".agents/skills");
-    skill(col.join("kept"), "kept", "Kept desc", "BODY-V1");
-    skill(col.join("removed"), "removed", "Removed desc", "body");
+    let col2 = root.path().join("live/.agents/skills");
+    let live_ws = root.path().join("live");
+    skill(col2.join("kept"), "kept", "Kept desc", "BODY-V1");
+    skill(col2.join("removed"), "removed", "Removed desc", "body");
     let data = root.path().join("data");
     let s2 = Store::open_data_dir(&data).unwrap();
     let sid = s2.create_session("freeze").unwrap().id;
-    let sk2 = Skills::new(s2.clone(), root.path().to_owned(), None);
+    let sk2 = Skills::new(s2.clone(), live_ws.clone(), None);
     sk2.check(&sid, true, &[]).unwrap();
     let frozen = sk2.system_prompt(&sid, "base");
-    skill(col.join("kept"), "kept", "Kept desc", "BODY-V2-LONGER");
-    std::fs::remove_dir_all(col.join("removed")).unwrap();
-    skill(col.join("added"), "added", "Added desc", "body");
+    skill(col2.join("kept"), "kept", "Kept desc", "BODY-V2-LONGER");
+    std::fs::remove_dir_all(col2.join("removed")).unwrap();
+    skill(col2.join("added"), "added", "Added desc", "body");
     sk2.check(&sid, true, &[]).unwrap();
     let notices = sk2.take_changes(&sid);
     let mut tools = ToolRegistry::new();
@@ -147,32 +147,43 @@ fn frozen_catalog_live_diff_restart_and_config_reload() {
         tools,
         HarnessConfig::default(),
     );
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let res = rt
-        .block_on(h.prompt(&sid, "persist", RunOptions::default()))
-        .unwrap();
-    assert_eq!(res.status, "completed");
+    assert_eq!(
+        h.prompt(&sid, "persist", RunOptions::default())
+            .await
+            .unwrap()
+            .status,
+        "completed"
+    );
     let delta: Value = serde_json::from_str(notices[0].split_once('\n').unwrap().1).unwrap();
-    assert!(notices.len() == 1 && delta["added"] == json!(["added"]));
-    assert!(delta["removed"] == json!(["removed"]) && delta["changed"] == json!(["kept"]));
+    assert!(
+        notices.len() == 1
+            && delta["added"] == json!(["added"])
+            && delta["removed"] == json!(["removed"])
+            && delta["changed"] == json!(["kept"])
+    );
     assert!(!notices[0].contains("BODY-V2") && sk2.system_prompt(&sid, "base") == frozen);
     drop((h, sk2, s2));
 
-    let s2 = Store::open_data_dir(&data).unwrap();
-    let reopened = Skills::new(s2.clone(), root.path().to_owned(), None);
+    let reopened = Skills::new(Store::open_data_dir(&data).unwrap(), live_ws.clone(), None);
     reopened.check(&sid, true, &[]).unwrap();
     assert!(
         reopened.system_prompt(&sid, "base") == frozen && reopened.take_changes(&sid).is_empty()
     );
     let roots = reopened.read_roots(&sid);
-    let canon = root.path().canonicalize().unwrap();
-    assert!(roots.contains(&col.join("added").canonicalize().unwrap()));
-    assert!(roots.contains(&canon.join(".agents/skills/removed")));
+    assert!(roots.contains(&col2.join("added").canonicalize().unwrap()));
+    assert!(
+        roots.contains(
+            &live_ws
+                .canonicalize()
+                .unwrap()
+                .join(".agents/skills/removed")
+        )
+    );
 
-    let cfg = root.path().join("config/config.toml");
+    let cfg = live_ws.join("config/config.toml");
     write(&cfg, "[skills]\ndirs=['relative']\n");
     let opts = LoadOptions {
-        workspace: root.path().to_owned(),
+        workspace: live_ws.clone(),
         home: None,
         custom_file: Some(cfg),
         env: vec![],
@@ -184,8 +195,11 @@ fn frozen_catalog_live_diff_restart_and_config_reload() {
         .push(Override::set("skills={enabled=false,dirs=['cli-skills']}").unwrap());
     let loaded = EffectiveConfig::load(ch).unwrap();
     let live = orig.with_live_from(&loaded).settings().unwrap();
-    assert!(!loaded.restart_needed(&orig) && !live.skills.enabled);
-    assert_eq!(live.skills.dirs, [root.path().join("cli-skills")]);
+    assert!(
+        !loaded.restart_needed(&orig)
+            && !live.skills.enabled
+            && live.skills.dirs == [live_ws.join("cli-skills")]
+    );
 }
 
 #[tokio::test]
@@ -222,7 +236,7 @@ async fn external_listed_folders_allow_only_canonical_reads_and_only_for_the_ses
         assert!(
             read.invoke(
                 crate::test_support::ctx(&session),
-                json!({"path":ext.join(rel)})
+                json!({"path": ext.join(rel)})
             )
             .await
             .unwrap()
@@ -233,9 +247,9 @@ async fn external_listed_folders_allow_only_canonical_reads_and_only_for_the_ses
         let (tool, sess) = (tools.get_host(name).unwrap(), sess.to_owned());
         async move {
             let input = match name {
-                "search" => json!({"path":path,"query":"HELPER"}),
-                "write" => json!({"path":path,"content":"blocked"}),
-                _ => json!({"path":path}),
+                "search" => json!({"path": path, "query": "HELPER"}),
+                "write" => json!({"path": path, "content": "blocked"}),
+                _ => json!({"path": path}),
             };
             let r = tool.invoke(crate::test_support::ctx(&sess), input).await;
             assert!(r.is_err() || r.unwrap().is_error);

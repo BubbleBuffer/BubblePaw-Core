@@ -1,7 +1,11 @@
-//! Transport regression: only the runtime submission name bypasses frozen declarations.
+//! Transport regression: reserved submission names and legacy output_schema handling.
 use axum::{Json, Router, extract::State, response::IntoResponse, routing::post};
 use bubblepaw_ai::adapter::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider};
-use bubblepaw_ai::{CancellationToken, Message, ModelRequest, Provider, Role, ToolDefinition};
+use bubblepaw_ai::{
+    CancellationToken, JsonSchema, Message, ModelRequest, Provider, ReasoningEffort, Role,
+    ToolDefinition,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -12,65 +16,85 @@ enum Adapter {
     Responses,
     Codex,
 }
+
+#[derive(Clone)]
+enum Mode {
+    ToolCall { name: String, streamed: bool },
+    JsonText,
+}
+
 #[derive(Clone)]
 struct Fixture {
     adapter: Adapter,
-    streamed: bool,
-    name: String,
+    mode: Mode,
     requests: Arc<Mutex<Vec<Value>>>,
 }
+
 async fn reply(State(state): State<Fixture>, Json(body): Json<Value>) -> axum::response::Response {
     state.requests.lock().unwrap().push(body);
-    let name = &state.name;
-    let arguments = json!({"value":17});
-    let events = match state.adapter {
-        Adapter::Chat => {
-            let call = json!({"id":"call","type":"function","function":{"name":name,"arguments":arguments.to_string()}});
-            if !state.streamed {
-                return Json(json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[call]},"finish_reason":"tool_calls"}]})).into_response();
+    match &state.mode {
+        Mode::JsonText => {
+            let text = r#"{"title":"ready","count":2}"#;
+            match state.adapter {
+                Adapter::Messages => Json(json!({"type":"message","role":"assistant","content":[{"type":"text","text":text}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":3}})).into_response(),
+                Adapter::Responses | Adapter::Codex => {
+                    let event = json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":2,"output_tokens":3}}});
+                    ([("content-type", "text/event-stream")], format!("data: {event}\n\n")).into_response()
+                }
+                Adapter::Chat => Json(json!({"choices":[{"message":{"role":"assistant","content":text}}],"usage":{"prompt_tokens":2,"completion_tokens":3}})).into_response(),
             }
-            let (start, end) = name.split_at(name.len() / 2);
-            vec![
-                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":start,"arguments":""}}]}}]}),
-                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":end,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}]}),
-            ]
         }
-        Adapter::Messages => {
-            let call = json!({"type":"tool_use","id":"call","name":name,"input":arguments});
-            if !state.streamed {
-                return Json(json!({"type":"message","role":"assistant","content":[call],"stop_reason":"tool_use"})).into_response();
+        Mode::ToolCall { name, streamed } => {
+            let arguments = json!({"value":17});
+            let events = match state.adapter {
+                Adapter::Chat => {
+                    let call = json!({"id":"call","type":"function","function":{"name":name,"arguments":arguments.to_string()}});
+                    if !streamed {
+                        return Json(json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[call]},"finish_reason":"tool_calls"}]})).into_response();
+                    }
+                    let (start, end) = name.split_at(name.len() / 2);
+                    vec![
+                        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":start,"arguments":""}}]}}]}),
+                        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":end,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}]}),
+                    ]
+                }
+                Adapter::Messages => {
+                    let call = json!({"type":"tool_use","id":"call","name":name,"input":arguments});
+                    if !streamed {
+                        return Json(json!({"type":"message","role":"assistant","content":[call],"stop_reason":"tool_use"})).into_response();
+                    }
+                    vec![
+                        json!({"type":"message_start","message":{"id":"fixture","type":"message","role":"assistant","content":[]}}),
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call","name":name,"input":{}}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":arguments.to_string()}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+                        json!({"type":"message_stop"}),
+                    ]
+                }
+                Adapter::Responses | Adapter::Codex => vec![
+                    json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call","name":name,"arguments":arguments.to_string()}]}}),
+                ],
+            };
+            let mut body = events
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect::<String>();
+            if matches!(state.adapter, Adapter::Chat) {
+                body.push_str("data: [DONE]\n\n");
             }
-            vec![
-                json!({"type":"message_start","message":{"id":"fixture","type":"message","role":"assistant","content":[]}}),
-                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call","name":name,"input":{}}}),
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":arguments.to_string()}}),
-                json!({"type":"content_block_stop","index":0}),
-                json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
-                json!({"type":"message_stop"}),
-            ]
+            ([("content-type", "text/event-stream")], body).into_response()
         }
-        Adapter::Responses | Adapter::Codex => vec![
-            json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call","name":name,"arguments":arguments.to_string()}]}}),
-        ],
-    };
-    let mut body = events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect::<String>();
-    if matches!(state.adapter, Adapter::Chat) {
-        body.push_str("data: [DONE]\n\n");
     }
-    ([("content-type", "text/event-stream")], body).into_response()
 }
+
 async fn fixture(
     adapter: Adapter,
-    streamed: bool,
-    name: &str,
+    mode: Mode,
 ) -> (Box<dyn Provider>, Fixture, tokio::task::JoinHandle<()>) {
     let state = Fixture {
         adapter,
-        streamed,
-        name: name.into(),
+        mode,
         requests: Arc::default(),
     };
     let app = Router::new()
@@ -99,6 +123,7 @@ async fn fixture(
     });
     (provider, state, task)
 }
+
 fn request(declaration: u8) -> ModelRequest {
     let mut request = ModelRequest {
         model: "fixture".into(),
@@ -119,10 +144,11 @@ fn request(declaration: u8) -> ModelRequest {
     };
     if declaration > 0 {
         request.tools.push(ToolDefinition {
-            name:if declaration == 1 {"ordinary"} else {"submit_result"}.into(),
-            description:"Frozen declaration".into(),
-            input_schema:json!({"type":"object","properties":{"old":{"type":"string"}},"required":["old"],"additionalProperties":false}),
-            read_only:true,approval:Default::default(),
+            name: if declaration == 1 { "ordinary" } else { "submit_result" }.into(),
+            description: "Frozen declaration".into(),
+            input_schema: json!({"type":"object","properties":{"old":{"type":"string"}},"required":["old"],"additionalProperties":false}),
+            read_only: true,
+            approval: Default::default(),
         });
         if declaration == 3 {
             request.disabled_tools = std::mem::take(&mut request.tools);
@@ -130,8 +156,23 @@ fn request(declaration: u8) -> ModelRequest {
     }
     request
 }
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    title: String,
+    count: u32,
+}
+
+fn assert_no_response_schema(body: &Value) {
+    assert!(body.get("output_schema").is_none());
+    assert!(body.get("response_format").is_none());
+    assert!(body["output_config"].get("format").is_none());
+    assert!(body.get("text").is_none());
+}
+
 #[tokio::test]
-async fn reserved_submission_reaches_runtime_without_or_with_stale_declarations() {
+async fn reserved_submission_and_undeclared_calls_bypass_frozen_declarations() {
     for adapter in [
         Adapter::Chat,
         Adapter::Messages,
@@ -141,7 +182,14 @@ async fn reserved_submission_reaches_runtime_without_or_with_stale_declarations(
         for streamed in [false, true] {
             for declaration in 0..=3 {
                 let case = format!("{adapter:?} streamed={streamed} declaration={declaration}");
-                let (provider, state, server) = fixture(adapter, streamed, "submit_result").await;
+                let (provider, state, server) = fixture(
+                    adapter,
+                    Mode::ToolCall {
+                        name: "submit_result".into(),
+                        streamed,
+                    },
+                )
+                .await;
                 let request = request(declaration);
                 let frozen = request
                     .tools
@@ -173,24 +221,18 @@ async fn reserved_submission_reaches_runtime_without_or_with_stale_declarations(
                 } else {
                     assert!(body.get("tools").is_none());
                 }
-                assert!(body.get("response_format").is_none());
-                assert!(body["output_config"].get("format").is_none());
-                assert!(body.get("text").is_none());
+                assert_no_response_schema(body);
                 server.abort();
             }
-        }
-    }
-}
-#[tokio::test]
-async fn other_undeclared_names_reach_core_as_calls_in_every_transport() {
-    for adapter in [
-        Adapter::Chat,
-        Adapter::Messages,
-        Adapter::Responses,
-        Adapter::Codex,
-    ] {
-        for streamed in [false, true] {
-            let (provider, _, server) = fixture(adapter, streamed, "unknown").await;
+
+            let (provider, _, server) = fixture(
+                adapter,
+                Mode::ToolCall {
+                    name: "unknown".into(),
+                    streamed,
+                },
+            )
+            .await;
             let result = provider
                 .generate(request(1), Arc::new(|_| {}), CancellationToken::new())
                 .await
@@ -199,5 +241,75 @@ async fn other_undeclared_names_reach_core_as_calls_in_every_transport() {
             assert_eq!(result.tool_calls[0].name, "unknown", "{adapter:?}");
             server.abort();
         }
+    }
+}
+
+#[tokio::test]
+async fn legacy_output_schema_never_reaches_provider_wire_and_effort_is_preserved() {
+    let schema = json!({
+        "type":"object","additionalProperties":false,
+        "properties":{"title":{"type":"string"},"count":{"type":"integer"}},
+        "required":["title","count"]
+    });
+    for adapter in [
+        Adapter::Messages,
+        Adapter::Responses,
+        Adapter::Chat,
+        Adapter::Codex,
+    ] {
+        let (provider, state, server) = fixture(adapter, Mode::JsonText).await;
+        for effort in [None, Some(ReasoningEffort::High)] {
+            let mut req = request(0);
+            req.tools = vec![ToolDefinition {
+                name: "submit_result".into(),
+                description: "Submit the completed result.".into(),
+                input_schema: schema.clone(),
+                read_only: true,
+                approval: Default::default(),
+            }];
+            req.output_schema = Some(JsonSchema::new("answer", schema.clone()).unwrap());
+            req.reasoning_effort = effort;
+            let tool_schema = req.tools[0].input_schema.clone();
+            let result = provider
+                .generate(req, Arc::new(|_| {}), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(
+                result.parse_json::<Answer>().unwrap(),
+                Answer {
+                    title: "ready".into(),
+                    count: 2
+                }
+            );
+            let body = state.requests.lock().unwrap().last().unwrap().clone();
+            assert_no_response_schema(&body);
+            let expected_effort = effort.unwrap_or_default().as_str();
+            match adapter {
+                Adapter::Messages => {
+                    assert_eq!(body["output_config"], json!({"effort":expected_effort}));
+                    assert_eq!(body["thinking"], json!({"type":"adaptive"}));
+                    assert_eq!(body["tools"][0]["input_schema"], tool_schema);
+                }
+                Adapter::Responses | Adapter::Codex => {
+                    assert_eq!(body["reasoning"]["effort"], expected_effort);
+                    assert_eq!(body["tools"][0]["parameters"], tool_schema);
+                }
+                Adapter::Chat => {
+                    assert_eq!(body["reasoning_effort"], expected_effort);
+                    assert_eq!(body["tools"][0]["function"]["parameters"], tool_schema);
+                }
+            }
+        }
+        // Invalid legacy schema also stays off the wire and does not fail transport.
+        let mut invalid = request(0);
+        invalid.output_schema = Some(JsonSchema::new("answer", schema.clone()).unwrap());
+        invalid.output_schema.as_mut().unwrap().schema =
+            json!({"type":"object","properties":{"child":{"type":"object"}}});
+        provider
+            .generate(invalid, Arc::new(|_| {}), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_no_response_schema(state.requests.lock().unwrap().last().unwrap());
+        server.abort();
     }
 }

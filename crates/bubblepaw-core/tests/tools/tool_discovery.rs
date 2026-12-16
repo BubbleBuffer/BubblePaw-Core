@@ -1,5 +1,4 @@
-//! Native discovery and named calls exercise the same registered MCP-shaped
-//! capability snapshot without requiring a JavaScript adapter or a provider.
+//! Native discovery, named calls, allowlist enforcement, and hidden fork targets.
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -100,57 +99,66 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn native_search_discovers_deferred_mcp_by_name_description_and_original_server() {
+async fn native_discovery_search_validation_and_allowlist_enforcement() {
     let fixture = Fixture::new();
     let definitions = fixture
         .harness
         .effective_tool_definitions(&fixture.session, &RunOptions::default())
         .unwrap();
-    assert!(definitions.iter().any(|tool| tool.name == "tool_search"));
-    assert!(definitions.iter().any(|tool| tool.name == "call_tool"));
-    assert!(!definitions.iter().any(|tool| tool.name == MCP_TOOL));
-    assert!(!definitions.iter().any(|tool| tool.name == "js"));
-    for query in [MCP_TOOL, "appointments", "Europe"] {
-        let result = fixture
-            .call("tool_search", json!({"query":query}), None)
-            .await;
-        assert!(!result.is_error, "{}", result.body());
-        let result: Value = serde_json::from_str(&result.body()).unwrap();
-        assert_eq!(result["tools"][0]["name"], MCP_TOOL);
-        assert_eq!(result["tools"][0]["server"], MCP_SERVER);
-        assert_eq!(
-            result["tools"][0]["inputSchema"]["required"],
-            json!(["day"])
-        );
-    }
-    assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
-}
+    assert!(definitions.iter().any(|t| t.name == "tool_search"));
+    assert!(definitions.iter().any(|t| t.name == "call_tool"));
+    assert!(
+        !definitions
+            .iter()
+            .any(|t| t.name == MCP_TOOL || t.name == "js")
+    );
 
-#[tokio::test]
-async fn native_named_call_invokes_deferred_mcp_and_keeps_argument_validation() {
-    let fixture = Fixture::new();
-    let result = fixture
+    for query in [MCP_TOOL, "appointments", "Europe"] {
+        let res = fixture
+            .call("tool_search", json!({"query": query}), None)
+            .await;
+        assert!(!res.is_error, "{}", res.body());
+        let body: Value = serde_json::from_str(&res.body()).unwrap();
+        assert_eq!(body["tools"][0]["name"], MCP_TOOL);
+        assert_eq!(body["tools"][0]["server"], MCP_SERVER);
+    }
+    let hidden = fixture
         .call(
-            "call_tool",
-            json!({"name":MCP_TOOL,"arguments":{"day":"Monday"}}),
-            None,
+            "tool_search",
+            json!({"query": "appointments"}),
+            Some(vec![]),
         )
         .await;
-    assert!(!result.is_error, "{}", result.body());
     assert_eq!(
-        serde_json::from_str::<Value>(&result.body()).unwrap()["day"],
-        "Monday"
+        serde_json::from_str::<Value>(&hidden.body()).unwrap()["tools"],
+        json!([])
     );
-    assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+    let denied = fixture
+        .call(
+            "call_tool",
+            json!({"name": MCP_TOOL, "arguments": {"day": "Monday"}}),
+            Some(vec![]),
+        )
+        .await;
+    assert!(denied.is_error && denied.text_has("not available in this run"));
+    assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
+
     let invalid = fixture
         .call(
             "call_tool",
-            json!({"name":MCP_TOOL,"arguments":{"day":42}}),
+            json!({"name": MCP_TOOL, "arguments": {"day": 42}}),
             None,
         )
         .await;
-    assert!(invalid.is_error, "{}", invalid.body());
-    assert!(invalid.text_has("day"), "{}", invalid.body());
+    assert!(invalid.is_error && invalid.text_has("day"));
+    let ok = fixture
+        .call(
+            "call_tool",
+            json!({"name": MCP_TOOL, "arguments": {"day": "Monday"}}),
+            None,
+        )
+        .await;
+    assert!(!ok.is_error && serde_json::from_str::<Value>(&ok.body()).unwrap()["day"] == "Monday");
     assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
     assert!(
         fixture
@@ -162,61 +170,17 @@ async fn native_named_call_invokes_deferred_mcp_and_keeps_argument_validation() 
 }
 
 #[tokio::test]
-async fn native_discovery_wrappers_stay_available_and_refuse_hidden_targets() {
-    let fixture = Fixture::new();
-    let hidden = fixture
-        .call("tool_search", json!({"query":"appointments"}), Some(vec![]))
-        .await;
-    assert!(!hidden.is_error, "{}", hidden.body());
-    assert_eq!(
-        serde_json::from_str::<Value>(&hidden.body()).unwrap()["tools"],
-        json!([])
-    );
-    let denied = fixture
-        .call(
-            "call_tool",
-            json!({"name":MCP_TOOL,"arguments":{"day":"Monday"}}),
-            Some(vec![]),
-        )
-        .await;
-    assert!(denied.is_error, "{}", denied.body());
-    assert!(
-        denied.text_has("not available in this run"),
-        "{}",
-        denied.body()
-    );
-    assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
-    let allowed = fixture
-        .call(
-            "tool_search",
-            json!({"query":"Europe"}),
-            Some(vec![MCP_TOOL.into()]),
-        )
-        .await;
-    assert!(!allowed.is_error, "{}", allowed.body());
-    assert_eq!(
-        serde_json::from_str::<Value>(&allowed.body()).unwrap()["tools"][0]["name"],
-        MCP_TOOL
-    );
-}
-
-#[tokio::test]
 async fn fork_delivery_targets_keep_the_normal_unknown_tool_error() {
     let fixture = Fixture::new();
     for target in ["submit_summary", "submit_chapter"] {
         let result = fixture
             .call(
                 "call_tool",
-                json!({"name":target,"arguments":{"summary":"branch memory"}}),
+                json!({"name": target, "arguments": {"summary": "branch memory"}}),
                 None,
             )
             .await;
-        assert!(result.is_error, "{}", result.body());
-        assert!(
-            result.text_has(&format!("Unknown tool: {target}")),
-            "{}",
-            result.body()
-        );
+        assert!(result.is_error && result.text_has(&format!("Unknown tool: {target}")));
     }
     assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
 }

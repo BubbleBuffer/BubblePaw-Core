@@ -19,7 +19,6 @@ async fn untrusted_workspace_emits_the_event_and_a_grant_applies_the_config_to_t
         workspace.join(".bubblepaw/config.toml"),
         "[agents]\nwake_debounce_ms=77\n",
     );
-
     let effective = EffectiveConfig::load(LoadOptions {
         workspace: workspace.clone(),
         home: Some(home),

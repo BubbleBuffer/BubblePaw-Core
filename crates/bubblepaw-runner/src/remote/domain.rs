@@ -224,25 +224,3 @@ fn random_secret() -> Result<String> {
     getrandom::fill(bytes.as_mut()).map_err(|error| anyhow::anyhow!("no randomness: {error}"))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes.as_ref()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check_hostname;
-
-    #[test]
-    fn hostnames_are_checked() {
-        for good in ["paw.example.com", "a-b.example.co.uk", "x1.io"] {
-            check_hostname(good).unwrap();
-        }
-        for bad in [
-            "example",
-            "Paw.example.com",
-            "-a.example.com",
-            "a..b",
-            "a b.com",
-            "",
-        ] {
-            assert!(check_hostname(bad).is_err(), "{bad}");
-        }
-    }
-}

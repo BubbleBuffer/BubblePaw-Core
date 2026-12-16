@@ -75,3 +75,57 @@ impl TextBatch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn batches_by_char_limit_timer_and_kind_boundary() {
+        let emitted = Arc::new(Mutex::new(Vec::<(bool, String)>::new()));
+        let sink = emitted.clone();
+        let cb: StreamCallback = Arc::new(move |ev| match ev {
+            StreamEvent::TextDelta(t) => sink.lock().unwrap().push((false, t.to_owned())),
+            StreamEvent::ThinkingDelta(t) => sink.lock().unwrap().push((true, t.to_owned())),
+            _ => {}
+        });
+        let mut batch = TextBatch::new(cb);
+
+        // Char limit (512 multibyte chars) flushes without waiting for the timer.
+        for _ in 0..(FLUSH_CHARS - 1) {
+            batch.push("猫");
+        }
+        assert!(emitted.lock().unwrap().is_empty());
+        assert!(batch.due().is_some());
+        batch.push("猫");
+        assert!(batch.due().is_none());
+        {
+            let guard = emitted.lock().unwrap();
+            assert_eq!(guard.len(), 1);
+            assert!(!guard[0].0);
+            assert_eq!(guard[0].1.chars().count(), FLUSH_CHARS);
+        }
+
+        // Timer flush after FLUSH_INTERVAL (75 ms) on next push.
+        batch.push("a");
+        assert!(batch.due().is_some());
+        if let Some(past) = Instant::now().checked_sub(FLUSH_INTERVAL) {
+            batch.since = Some(past);
+        } else {
+            std::thread::sleep(FLUSH_INTERVAL);
+        }
+        batch.push("b");
+        assert_eq!(emitted.lock().unwrap().len(), 2);
+        assert_eq!(emitted.lock().unwrap()[1], (false, "ab".into()));
+
+        // Kind boundary flushes pending text before queuing thinking, then explicit flush.
+        batch.push("hi");
+        batch.push_thinking("hmm");
+        assert_eq!(emitted.lock().unwrap().len(), 3);
+        assert_eq!(emitted.lock().unwrap()[2], (false, "hi".into()));
+        batch.flush();
+        assert_eq!(emitted.lock().unwrap().len(), 4);
+        assert_eq!(emitted.lock().unwrap()[3], (true, "hmm".into()));
+    }
+}

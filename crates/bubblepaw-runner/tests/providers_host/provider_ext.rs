@@ -1,22 +1,28 @@
-//! Provider extensions: tool surface, registry routing and the out-of-process host.
+//! Provider extensions: lifecycle, tool calls, redaction, routing and submission guards.
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, Capabilities, ExecutionMode, Harness, HarnessConfig, HistoryCursor, Message,
-    ModelRequest, ModelResponse, Provider, ProviderError, ProviderErrorKind, Role, RunOptions,
-    Store, StreamCallback, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
+    CancellationToken, Capabilities, EventKind, Harness, HarnessConfig, HistoryCursor, Message,
+    ModelRequest, ModelResponse, Provider, ProviderError, ProviderErrorKind, ReasoningEffort, Role,
+    RunOptions, Store, StreamCallback, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
     ToolSurface,
 };
 use bubblepaw_runner::{
-    artifacts::ArtifactStore,
-    codemode::CodeMode,
-    provider::{ExtensionConfig, ExtensionProvider, ProviderRegistry, load_extensions},
+    config::{EffectiveConfig, LoadOptions},
+    provider::{ExtensionConfig, ExtensionProvider, LiveProviderConfig, ProviderRegistry},
 };
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
+
+#[path = "../support/fixture_binary.rs"]
+mod fixture_binary;
 
 struct Named(&'static str);
 #[async_trait]
@@ -34,6 +40,24 @@ impl Tool for Named {
         Ok(ToolResult::text(
             json!({"tool":self.0,"value":input["value"]}).to_string(),
         ))
+    }
+}
+
+struct CountedEcho(Arc<AtomicUsize>);
+#[async_trait]
+impl Tool for CountedEcho {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            approval: Default::default(),
+            name: "echo".into(),
+            description: "counted".into(),
+            input_schema: json!({"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}),
+            read_only: false,
+        }
+    }
+    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolResult::text("should never execute"))
     }
 }
 
@@ -64,6 +88,7 @@ impl Provider for Probe {
         Ok(())
     }
 }
+
 fn step(m: &str, s: &str, epoch: &str, rw: Option<&str>) -> ModelRequest {
     ModelRequest {
         model: m.into(),
@@ -75,6 +100,12 @@ fn step(m: &str, s: &str, epoch: &str, rw: Option<&str>) -> ModelRequest {
         ..Default::default()
     }
 }
+fn fake_cmd() -> std::path::PathBuf {
+    fixture_binary::resolve(
+        env!("CARGO_BIN_EXE_bubblepaw-fake-extension"),
+        "bubblepaw-fake-extension",
+    )
+}
 fn fake() -> ExtensionProvider {
     fake_with_capabilities(None)
 }
@@ -82,26 +113,23 @@ fn fake_with_capabilities(caps: Option<Value>) -> ExtensionProvider {
     let args = caps
         .map(|v| vec![format!("--capabilities={v}")])
         .unwrap_or_default();
-    let cfg = ExtensionConfig {
+    bubblepaw_runner::provider::extension_provider(ExtensionConfig {
         id: "fake".into(),
-        command: env!("CARGO_BIN_EXE_bubblepaw-fake-extension").into(),
+        command: fake_cmd().to_string_lossy().into_owned(),
         args,
         ..Default::default()
-    };
-    bubblepaw_runner::provider::extension_provider(cfg)
+    })
 }
 fn fake_with_env(id: &str, env: &[(&str, &str)]) -> ExtensionProvider {
-    let env = env
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    let cfg = ExtensionConfig {
+    bubblepaw_runner::provider::extension_provider(ExtensionConfig {
         id: id.into(),
-        command: env!("CARGO_BIN_EXE_bubblepaw-fake-extension").into(),
-        env,
+        command: fake_cmd().to_string_lossy().into_owned(),
+        env: env
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect(),
         ..Default::default()
-    };
-    bubblepaw_runner::provider::extension_provider(cfg)
+    })
 }
 fn ext_step(m: &str, content: &str, epoch: &str, rw: Option<&str>) -> ModelRequest {
     let msg = Message {
@@ -117,9 +145,12 @@ fn ext_step(m: &str, content: &str, epoch: &str, rw: Option<&str>) -> ModelReque
         ..step(m, "s", epoch, rw)
     }
 }
-async fn call(p: &ExtensionProvider, r: ModelRequest) -> Result<ModelResponse> {
+async fn call(p: &impl Provider, r: ModelRequest) -> Result<ModelResponse> {
     p.generate(r, Arc::new(|_| {}), CancellationToken::new())
         .await
+}
+async fn call_err(p: &impl Provider, r: ModelRequest) -> anyhow::Error {
+    call(p, r).await.unwrap_err()
 }
 async fn stream_call(p: &ExtensionProvider, cmd: &str) -> (Result<ModelResponse>, Vec<String>) {
     let sink = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -135,22 +166,33 @@ async fn stream_call(p: &ExtensionProvider, cmd: &str) -> (Result<ModelResponse>
     let out = sink.lock().unwrap().clone();
     (res, out)
 }
-
-#[path = "provider_ext/errors.rs"]
-mod errors;
-#[path = "provider_ext/execution_modes.rs"]
-mod execution_modes;
-#[path = "provider_ext/in_flight.rs"]
-mod in_flight;
-#[path = "provider_ext/routing.rs"]
-mod routing;
-#[path = "provider_ext/submission.rs"]
-mod submission;
-#[path = "provider_ext/tool_calls.rs"]
-mod tool_calls;
+async fn wait_log(log: &Path, needle: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .contains(needle)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+fn load_cfg(path: &Path, text: &str) -> EffectiveConfig {
+    let opts = LoadOptions {
+        workspace: path.parent().unwrap().to_owned(),
+        home: None,
+        custom_file: Some(path.to_owned()),
+        env: std::env::vars()
+            .filter(|(n, _)| matches!(n.as_str(), "PATH" | "SystemRoot" | "TEMP" | "TMP"))
+            .collect(),
+        cli: vec![],
+    };
+    EffectiveConfig::load_with_file(opts, path, text).unwrap()
+}
 
 #[tokio::test]
-async fn extension_lifecycle_cursor_and_tool_surface() {
+async fn extension_lifecycle_tool_calls_cursor_and_failover() {
     let p0 = fake();
     let tok = CancellationToken::new();
     tok.cancel();
@@ -172,9 +214,7 @@ async fn extension_lifecycle_cursor_and_tool_surface() {
         ids == ["code-model", "direct-model"]
             && caps.context_window == Some(200_000)
             && caps.stateful
-    );
-    assert!(
-        caps.tool_surface == ToolSurface::Code
+            && caps.tool_surface == ToolSurface::Code
             && p.capabilities("direct-model").tool_surface == ToolSurface::Direct
     );
     let st = call(&p, ext_step("direct-model", "hello", "e1", Some("m0")))
@@ -183,10 +223,7 @@ async fn extension_lifecycle_cursor_and_tool_surface() {
         .provider_state
         .unwrap();
     assert!(st["step_count"] == 1 && st["history"] == json!({"epoch":"e1","rewritten_from":"m0"}));
-}
 
-#[tokio::test]
-async fn extension_tool_calls_round_trip_and_error_kinds_map() {
     let store = Store::in_memory().unwrap();
     let sid = store.create_session("ext").unwrap().id;
     let mut tools = ToolRegistry::new();
@@ -213,68 +250,173 @@ async fn extension_tool_calls_round_trip_and_error_kinds_map() {
         msgs[3].provider_state.as_ref().unwrap()["history"]["epoch"]
     );
 
-    let p = fake();
-    for (name, kind) in [
-        ("auth", ProviderErrorKind::Auth),
+    let mut reg = ProviderRegistry::new("demo", Arc::new(Probe::default()));
+    reg.insert(
+        "cc-a",
+        Arc::new(fake_with_env("cc-a", &[("BP_FAKE_FAIL", "usage_limit")])),
+    )
+    .unwrap();
+    reg.insert(
+        "cc-b",
+        Arc::new(fake_with_env("cc-b", &[("BP_FAKE_ENV", "b")])),
+    )
+    .unwrap();
+    let err = call_err(&reg, ext_step("cc-a/direct-model", "hi", "e1", None)).await;
+    assert_eq!(
+        ProviderError::of(&err).unwrap().message,
+        "extension usage limit reached: five_hour, resets 2026-10-19T18:00:00Z"
+    );
+    reg.set_model_fallbacks("cc-a/direct-model".into(), vec!["cc-b/direct-model".into()])
+        .unwrap();
+    let resp = call(&reg, ext_step("cc-a/direct-model", "hi", "e2", None))
+        .await
+        .unwrap();
+    let st = resp.provider_state.as_ref().unwrap();
+    assert!(
+        resp.text == "ok"
+            && st["_bubblepaw_selected_model"] == "cc-b/direct-model"
+            && st["_bubblepaw_fallback_from"] == json!(["cc-a/direct-model"])
+    );
+
+    for (env, exp_model, exp_priced) in [
         (
-            "rate_limit",
-            ProviderErrorKind::RateLimit {
-                resets_at: Some("2026-10-08T14:00:00Z".into()),
-            },
+            &[("BP_FAKE_REPORTED_MODEL", "claude-haiku-5-5")][..],
+            "claude-haiku-5-5",
+            true,
         ),
+        (&[], "haiku", false),
     ] {
-        let fut = call(
-            &p,
-            ext_step("direct-model", &format!("error {name}"), "e1", None),
-        );
+        let prov = fake_with_env("claude-code", env);
         let (res, rows) = bubblepaw_core::capture_request_usage(
             "s",
             Some("r"),
             bubblepaw_core::RequestKind::Main,
-            fut,
+            call(&prov, ext_step("haiku", "hi", "e1", None)),
         )
         .await;
+        res.unwrap();
+        let at = bubblepaw_runner::pricing::instant(&rows[0].created_at);
+        let priced = bubblepaw_runner::pricing::PriceTable::shared()
+            .usage_cost(&rows[0].model, &rows[0].usage, at)
+            .is_some();
+        assert!(rows[0].model == exp_model && !rows[0].failed && priced == exp_priced);
+    }
+
+    let (codex, other) = (Arc::new(Probe::default()), Arc::new(Probe::default()));
+    let mut switch_reg = ProviderRegistry::new("codex", codex.clone());
+    switch_reg.insert("other", other.clone()).unwrap();
+    for m in ["codex/gpt-y", "other/m1", "other/m1"] {
+        call(&switch_reg, step(m, "s", "e1", Some("x")))
+            .await
+            .unwrap();
+    }
+    assert_eq!(*codex.closed.lock().unwrap(), ["s"]);
+    {
+        let reqs = other.requests.lock().unwrap();
         assert!(
-            rows.len() == 1
-                && rows[0].failed
-                && ProviderError::of(&res.unwrap_err()).unwrap().kind == kind
+            reqs[0].model == "m1"
+                && reqs[0].history.epoch != "e1"
+                && reqs[0].history.rewritten_from.is_none()
+                && reqs[1].history.epoch == reqs[0].history.epoch
         );
     }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let command = serde_json::to_string(&fake_cmd()).unwrap();
+    let initial =
+        format!("[model]\nmain='fixture/test'\n[extensions.fixture]\ncommand={command}\n");
+    let live = LiveProviderConfig::new(load_cfg(&cfg_path, &initial)).unwrap();
+    let mut r = ext_step("fixture/test", "hi", "host-epoch", None);
+    r.session_id = "synthetic-session".into();
+    let orig = call(&live, r.clone())
+        .await
+        .unwrap()
+        .provider_state
+        .unwrap();
+    assert_eq!(orig["history"]["epoch"], "host-epoch");
+    let changed = initial.replace(
+        &format!("command={command}"),
+        "command='this-edited-extension-needs-a-restart'",
+    );
+    {
+        let _u = live.lock_update().unwrap();
+        live.apply_prepared(live.prepare(load_cfg(&cfg_path, &changed)).unwrap());
+    }
+    let next = call(&live, r.clone())
+        .await
+        .unwrap()
+        .provider_state
+        .unwrap();
+    let followup = call(&live, r).await.unwrap().provider_state.unwrap();
+    assert!(
+        orig["pid"] == next["pid"]
+            && next["history"]["epoch"] != "host-epoch"
+            && next["history"]["epoch"] == followup["history"]["epoch"]
+            && followup["step_count"] == 3
+            && live
+                .snapshot()
+                .effective
+                .restart_needed(live.startup_config())
+    );
+    live.close_session("synthetic-session").await.unwrap();
 }
 
 #[tokio::test]
-async fn extension_streaming_batches_flushes_and_does_not_retry_error() {
-    let p = Arc::new(fake());
-    p.start().await.unwrap();
-    let pieces = vec!["猫🦀é"; 200];
-    let (res, streamed) = stream_call(&p, &format!("text {}", pieces.join("|"))).await;
-    assert!(
-        streamed.concat() == pieces.concat()
-            && res.unwrap().text == pieces.concat()
-            && streamed.len() < 30
-    );
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let pc = p.clone();
+async fn extension_cancel_crash_respawn_and_no_retry_after_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("steps.jsonl");
+    let prov = Arc::new(fake_with_env(
+        "fake",
+        &[("BP_FAKE_STEP_LOG", log.to_str().unwrap())],
+    ));
+    prov.start().await.unwrap();
+    let token = CancellationToken::new();
+    let (p, t) = (prov.clone(), token.clone());
     let task = tokio::spawn(async move {
-        let cb = bubblepaw_core::text_callback(move |t| {
-            let _ = tx.send(t.into());
-        });
-        pc.generate(
-            ext_step("direct-model", "text-delay 2000 猫🦀", "e1", None),
-            cb,
-            CancellationToken::new(),
+        p.generate(
+            ext_step("direct-model", "hang", "e1", None),
+            Arc::new(|_| {}),
+            t,
         )
         .await
     });
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "猫🦀"
+    wait_log(&log, "\"hang\"").await;
+    token.cancel();
+    let err = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(ProviderError::of(&err).unwrap().message, "cancelled");
+
+    let before = call(&*prov, ext_step("direct-model", "x", "e1", None))
+        .await
+        .unwrap()
+        .provider_state
+        .unwrap();
+    let p = prov.clone();
+    let slow =
+        tokio::spawn(
+            async move { call(&*p, ext_step("direct-model", "sleep 2000", "e1", None)).await },
+        );
+    wait_log(&log, "\"sleep 2000\"").await;
+    let e1 = call_err(&*prov, ext_step("direct-model", "exit", "e1", None)).await;
+    let e2 = slow.await.unwrap().unwrap_err();
+    assert!(
+        ProviderError::of(&e1).unwrap().kind == ProviderErrorKind::Transient
+            && ProviderError::of(&e2).unwrap().kind == ProviderErrorKind::Transient
     );
-    assert!(!task.is_finished() && task.await.unwrap().unwrap().text == "猫🦀");
+    let after = call(&*prov, ext_step("direct-model", "x", "e1", Some("m3")))
+        .await
+        .unwrap()
+        .provider_state
+        .unwrap();
+    assert!(
+        after["pid"] != before["pid"]
+            && after["history"]["epoch"] != "e1"
+            && after["history"]["rewritten_from"] == Value::Null
+    );
 
     let p_err = fake();
     let (res_err, strm) = stream_call(&p_err, "text-error 尾|猫|🦀").await;
@@ -293,3 +435,6 @@ async fn extension_streaming_batches_flushes_and_does_not_retry_error() {
         2
     );
 }
+
+#[path = "provider_ext/errors.rs"]
+mod errors;

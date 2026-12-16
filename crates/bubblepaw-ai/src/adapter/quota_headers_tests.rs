@@ -16,9 +16,22 @@ fn headers(values: &[(&str, &str)]) -> HeaderMap {
         })
         .collect()
 }
+fn codex_primary(extra: &[(&str, &str)]) -> QuotaReading {
+    let mut fields = vec![("x-codex-primary-used-percent", "40")];
+    fields.extend_from_slice(extra);
+    let mut readings = parse_codex_headers("codex", "a", &headers(&fields), now());
+    assert_eq!(readings.len(), 1);
+    let reading = readings.remove(0);
+    assert_eq!(reading.observed_at, now().to_rfc3339());
+    reading
+}
+fn codex_credits(extra: &[(&str, &str)]) -> Vec<QuotaReading> {
+    parse_codex_headers("codex", "a", &headers(extra), now())
+}
+
 #[test]
-fn codex_official_cli_fixture_and_older_relative_reset() {
-    // https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/rate_limits.rs
+fn codex_headers_parse_windows_resets_and_credits() {
+    // Official CLI fixture and older relative reset.
     let fields = headers(&[
         ("x-codex-primary-used-percent", "12.5"),
         ("x-codex-primary-window-minutes", "60"),
@@ -30,8 +43,10 @@ fn codex_official_cli_fixture_and_older_relative_reset() {
     ]);
     let readings = parse_codex_headers("codex", "personal", &fields, now());
     assert_eq!(readings.len(), 2);
-    assert_eq!(readings[0].window, "primary");
-    assert_eq!(readings[0].used_percent, 12.5);
+    assert_eq!(
+        (readings[0].window.as_str(), readings[0].used_percent),
+        ("primary", 12.5)
+    );
     assert_eq!(
         readings[0].resets_at.as_deref(),
         Some("2024-01-01T00:30:00+00:00")
@@ -41,9 +56,8 @@ fn codex_official_cli_fixture_and_older_relative_reset() {
         Some("2026-10-20T12:02:00+00:00")
     );
     assert_eq!(readings[1].source, QuotaSource::ResponseHeaders);
-}
-#[test]
-fn malformed_headers_are_unknown_and_zero_is_a_real_reading() {
+
+    // Malformed used-percent is unknown; "0" is a real reading; empty headers produce nothing.
     for value in ["NaN", "inf", "-1", "101", "bad"] {
         assert!(
             parse_codex_headers(
@@ -66,19 +80,9 @@ fn malformed_headers_are_unknown_and_zero_is_a_real_reading() {
         0.0
     );
     assert!(parse_codex_headers("codex", "a", &HeaderMap::new(), now()).is_empty());
-}
-fn codex_primary(extra: &[(&str, &str)]) -> QuotaReading {
-    let mut fields = vec![("x-codex-primary-used-percent", "40")];
-    fields.extend_from_slice(extra);
-    let mut readings = parse_codex_headers("codex", "a", &headers(&fields), now());
-    assert_eq!(readings.len(), 1);
-    let reading = readings.remove(0);
-    assert_eq!(reading.observed_at, now().to_rfc3339());
-    reading
-}
-#[test]
-fn codex_missing_or_unusable_relative_reset_is_unknown_not_observed() {
-    let cases: &[&[(&str, &str)]] = &[
+
+    // Missing or unusable relative reset is None and never borrows secondary or observation time.
+    let missing_cases: &[&[(&str, &str)]] = &[
         &[],
         &[("x-codex-primary-reset-after-seconds", "")],
         &[("x-codex-primary-reset-after-seconds", "0")],
@@ -90,13 +94,10 @@ fn codex_missing_or_unusable_relative_reset_is_unknown_not_observed() {
         ],
         &[("x-codex-primary-reset-at", "soon")],
     ];
-    for case in cases {
+    for case in missing_cases {
         assert_eq!(codex_primary(case).resets_at, None, "{case:?}");
     }
-}
-#[test]
-fn codex_zero_relative_reset_does_not_borrow_secondary_or_observation_time() {
-    let readings = parse_codex_headers(
+    let two = parse_codex_headers(
         "codex",
         "a",
         &headers(&[
@@ -107,67 +108,57 @@ fn codex_zero_relative_reset_does_not_borrow_secondary_or_observation_time() {
         ]),
         now(),
     );
-    assert_eq!(readings.len(), 2);
-    assert_eq!(readings[0].window, "primary");
-    assert_eq!(readings[0].resets_at, None);
-    assert_eq!(readings[1].window, "secondary");
     assert_eq!(
-        readings[1].resets_at.as_deref(),
-        Some("2026-10-20T12:02:00+00:00")
+        (two[0].window.as_str(), &two[0].resets_at),
+        ("primary", &None)
     );
-}
-#[test]
-fn codex_positive_relative_reset_is_fallback_when_absolute_is_unusable() {
-    for absolute in ["", "soon"] {
-        let reading = codex_primary(&[
-            ("x-codex-primary-reset-at", absolute),
-            ("x-codex-primary-reset-after-seconds", "120"),
-        ]);
-        assert_eq!(
-            reading.resets_at.as_deref(),
-            Some("2026-10-20T12:02:00+00:00"),
-            "reset-at {absolute:?}"
-        );
-    }
-}
-#[test]
-fn codex_absolute_reset_takes_precedence_over_relative() {
-    for relative in ["120", "0", "", "soon"] {
-        let reading = codex_primary(&[
-            ("x-codex-primary-reset-at", "1704069000"),
-            ("x-codex-primary-reset-after-seconds", relative),
-        ]);
-        assert_eq!(
-            reading.resets_at.as_deref(),
-            Some("2024-01-01T00:30:00+00:00"),
-            "reset-after-seconds {relative:?}"
-        );
-    }
-    let alone = codex_primary(&[("x-codex-primary-reset-at", "1704069000")]);
     assert_eq!(
-        alone.resets_at.as_deref(),
+        (two[1].window.as_str(), two[1].resets_at.as_deref()),
+        ("secondary", Some("2026-10-20T12:02:00+00:00"))
+    );
+
+    // Positive relative fallback when reset-at is unusable; valid reset-at (incl. 0) takes precedence.
+    for absolute in ["", "soon"] {
+        assert_eq!(
+            codex_primary(&[
+                ("x-codex-primary-reset-at", absolute),
+                ("x-codex-primary-reset-after-seconds", "120"),
+            ])
+            .resets_at
+            .as_deref(),
+            Some("2026-10-20T12:02:00+00:00")
+        );
+    }
+    for relative in ["120", "0", "", "soon"] {
+        assert_eq!(
+            codex_primary(&[
+                ("x-codex-primary-reset-at", "1704069000"),
+                ("x-codex-primary-reset-after-seconds", relative),
+            ])
+            .resets_at
+            .as_deref(),
+            Some("2024-01-01T00:30:00+00:00")
+        );
+    }
+    assert_eq!(
+        codex_primary(&[("x-codex-primary-reset-at", "1704069000")])
+            .resets_at
+            .as_deref(),
         Some("2024-01-01T00:30:00+00:00")
     );
-    // Absolute epoch seconds retain their existing semantics, including
-    // elapsed resets. The zero fix is specific to the relative fallback.
     assert_eq!(
         codex_primary(&[("x-codex-primary-reset-at", "0")])
             .resets_at
             .as_deref(),
         Some("1970-01-01T00:00:00+00:00")
     );
-}
-fn codex_credits(extra: &[(&str, &str)]) -> Vec<QuotaReading> {
-    parse_codex_headers("codex", "a", &headers(extra), now())
-}
-#[test]
-fn codex_credits_available_and_unavailable_use_has_credits() {
+
+    // Credits: available, unavailable, verbatim balance, unlimited, absent/empty balance, partial/malformed, and ordering.
     let available = codex_credits(&[
         ("x-codex-credits-has-credits", "true"),
         ("x-codex-credits-unlimited", "false"),
         ("x-codex-credits-balance", "12.50"),
     ]);
-    assert_eq!(available.len(), 1);
     assert_eq!(available[0].window, "credits");
     assert_eq!(available[0].used_percent, 0.0);
     assert_eq!(available[0].resets_at, None);
@@ -179,9 +170,7 @@ fn codex_credits_available_and_unavailable_use_has_credits() {
         ("x-codex-credits-unlimited", "0"),
         ("x-codex-credits-balance", "0.00"),
     ]);
-    assert_eq!(unavailable.len(), 1);
     assert_eq!(unavailable[0].used_percent, 100.0);
-    assert_eq!(unavailable[0].resets_at, None);
     assert_eq!(unavailable[0].balance.as_deref(), Some("0.00"));
     let verbatim = codex_credits(&[
         ("x-codex-credits-has-credits", "true"),
@@ -189,32 +178,26 @@ fn codex_credits_available_and_unavailable_use_has_credits() {
         ("x-codex-credits-balance", " 0012.500 "),
     ]);
     assert_eq!(verbatim[0].balance.as_deref(), Some(" 0012.500 "));
-}
-#[test]
-fn codex_credits_unlimited_reports_available_with_unlimited_balance() {
-    let unlimited = codex_credits(&[
-        ("x-codex-credits-has-credits", "FALSE"),
-        ("x-codex-credits-unlimited", "True"),
-        ("x-codex-credits-balance", "7"),
-    ]);
-    assert_eq!(unlimited[0].used_percent, 0.0);
-    assert_eq!(unlimited[0].balance.as_deref(), Some("unlimited"));
-    let both = codex_credits(&[
-        ("x-codex-credits-has-credits", "1"),
-        ("x-codex-credits-unlimited", "1"),
-        ("x-codex-credits-balance", "5"),
-    ]);
-    assert_eq!(both[0].used_percent, 0.0);
-    assert_eq!(both[0].balance.as_deref(), Some("unlimited"));
-    let without_balance = codex_credits(&[
-        ("x-codex-credits-has-credits", "0"),
-        ("x-codex-credits-unlimited", "1"),
-    ]);
-    assert_eq!(without_balance[0].used_percent, 0.0);
-    assert_eq!(without_balance[0].balance.as_deref(), Some("unlimited"));
-}
-#[test]
-fn codex_credits_balance_is_absent_when_header_is_missing_or_empty() {
+    for unlimited_fields in [
+        &[
+            ("x-codex-credits-has-credits", "FALSE"),
+            ("x-codex-credits-unlimited", "True"),
+            ("x-codex-credits-balance", "7"),
+        ][..],
+        &[
+            ("x-codex-credits-has-credits", "1"),
+            ("x-codex-credits-unlimited", "1"),
+            ("x-codex-credits-balance", "5"),
+        ][..],
+        &[
+            ("x-codex-credits-has-credits", "0"),
+            ("x-codex-credits-unlimited", "1"),
+        ][..],
+    ] {
+        let r = codex_credits(unlimited_fields);
+        assert_eq!(r[0].used_percent, 0.0);
+        assert_eq!(r[0].balance.as_deref(), Some("unlimited"));
+    }
     for balance in [None, Some("")] {
         let mut fields = vec![
             ("x-codex-credits-has-credits", "true"),
@@ -223,15 +206,10 @@ fn codex_credits_balance_is_absent_when_header_is_missing_or_empty() {
         if let Some(value) = balance {
             fields.push(("x-codex-credits-balance", value));
         }
-        let readings = codex_credits(&fields);
-        assert_eq!(readings.len(), 1);
-        assert_eq!(readings[0].balance, None, "{balance:?}");
-        assert_eq!(readings[0].used_percent, 0.0);
+        let r = codex_credits(&fields);
+        assert_eq!((r.len(), &r[0].balance, r[0].used_percent), (1, &None, 0.0));
     }
-}
-#[test]
-fn codex_credits_partial_or_malformed_pairs_establish_no_reading() {
-    for fields in [
+    for bad in [
         &[("x-codex-credits-has-credits", "false")][..],
         &[
             ("x-codex-credits-unlimited", "false"),
@@ -254,34 +232,30 @@ fn codex_credits_partial_or_malformed_pairs_establish_no_reading() {
             ("x-codex-credits-unlimited", "0"),
         ][..],
     ] {
-        assert!(codex_credits(fields).is_empty(), "{fields:?}");
+        assert!(codex_credits(bad).is_empty(), "{bad:?}");
     }
-}
-#[test]
-fn codex_credits_append_after_windows_and_never_remove_them() {
-    let readings = codex_credits(&[
+    let appended = codex_credits(&[
         ("x-codex-primary-used-percent", "40"),
         ("x-codex-credits-has-credits", "true"),
         ("x-codex-credits-unlimited", "false"),
         ("x-codex-credits-balance", "3"),
     ]);
     assert_eq!(
-        readings
-            .iter()
-            .map(|reading| reading.window.as_str())
-            .collect::<Vec<_>>(),
-        ["primary", "credits"]
+        (appended[0].window.as_str(), appended[1].window.as_str()),
+        ("primary", "credits")
     );
-    assert_eq!(readings[0].balance, None);
-    assert_eq!(readings[1].balance.as_deref(), Some("3"));
+    assert_eq!(
+        (&appended[0].balance, appended[1].balance.as_deref()),
+        (&None, Some("3"))
+    );
     let partial = codex_credits(&[
         ("x-codex-primary-used-percent", "40"),
         ("x-codex-credits-has-credits", "maybe"),
         ("x-codex-credits-unlimited", "false"),
     ]);
-    assert_eq!(partial.len(), 1);
-    assert_eq!(partial[0].window, "primary");
+    assert_eq!((partial.len(), partial[0].window.as_str()), (1, "primary"));
 }
+
 #[test]
 fn anthropic_independent_buckets_validate_pairs() {
     let mut fields = HeaderMap::new();

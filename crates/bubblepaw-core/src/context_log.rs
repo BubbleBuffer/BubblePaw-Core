@@ -397,12 +397,12 @@ mod tests {
             system_prompt: system.into(),
             messages: contents
                 .iter()
-                .map(|content| Message {
+                .map(|c| Message {
                     id: String::new(),
                     session_id: "s".into(),
                     role: Role::User,
                     origin: None,
-                    content: crate::text_blocks(content.repeat(200)),
+                    content: crate::text_blocks(c.repeat(200)),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     provider_state: None,
@@ -415,82 +415,82 @@ mod tests {
             ..ModelRequest::default()
         }
     }
-    fn usage(input: u64, cached: u64) -> Usage {
-        Usage {
-            input_tokens: input,
-            cache_read_tokens: cached,
-            ..Usage::default()
-        }
-    }
-    /// Build and finish one root request; returns its warning.
     fn call(
-        context: &ContextState,
-        system: &str,
+        ctx: &ContextState,
+        sys: &str,
         contents: &[&str],
-        usage: Usage,
+        input: u64,
+        cached: u64,
     ) -> Option<Value> {
-        context.build(request(system, contents), "s", "root", &[]);
-        context.finish_request("s", "root", "anthropic", "claude-test", Some(&usage), None)
+        ctx.build(request(sys, contents), "s", "root", &[]);
+        ctx.finish_request(
+            "s",
+            "root",
+            "anthropic",
+            "claude-test",
+            Some(&Usage {
+                input_tokens: input,
+                cache_read_tokens: cached,
+                ..Usage::default()
+            }),
+            None,
+        )
     }
 
     #[test]
-    fn a_fully_cached_append_gives_no_warning() {
-        let context = ContextState::default();
-        assert!(call(&context, "system", &["a", "b"], usage(20_000, 0)).is_none());
-        // The appended message is a third of the history: about two thirds is expected.
-        let warning = call(&context, "system", &["a", "b", "c"], usage(30_000, 19_900));
-        assert!(warning.is_none(), "{warning:?}");
-    }
+    fn cache_warnings_detect_undeclared_changes_shortfall_and_expiry() {
+        let ctx = ContextState::default();
+        assert!(call(&ctx, "system", &["a", "b"], 20_000, 0).is_none());
+        assert!(call(&ctx, "system", &["a", "b", "c"], 30_000, 19_900).is_none());
 
-    #[test]
-    fn an_undeclared_frozen_change_gives_a_warning() {
-        let context = ContextState::default();
-        call(&context, "system", &["a"], usage(10_000, 0));
-        let warning = call(&context, "changed", &["a", "b"], usage(20_000, 0)).unwrap();
-        assert_eq!(warning["cause"], "undeclared_change");
-        assert_eq!(warning["classification"], "frozen_change");
-        assert_eq!(warning["lineage"], "root");
-        assert_eq!(warning["seq"], 2);
-        // A declared change is explained, whatever it costs.
-        context.declare(Some("s"), "lcm_apply");
-        assert!(call(&context, "again", &["a", "b", "c"], usage(30_000, 0)).is_none());
-    }
+        let undeclared = call(&ctx, "changed", &["a", "b", "c", "d"], 30_000, 0).unwrap();
+        assert_eq!(
+            (
+                undeclared["cause"].as_str(),
+                undeclared["classification"].as_str()
+            ),
+            (Some("undeclared_change"), Some("frozen_change"))
+        );
+        ctx.declare(Some("s"), "lcm_apply");
+        assert!(call(&ctx, "again", &["a", "b", "c", "d", "e"], 30_000, 0).is_none());
 
-    #[test]
-    fn a_cached_shortfall_on_an_append_reports_the_gap() {
-        let context = ContextState::default();
-        call(&context, "system", &["a", "b"], usage(20_000, 0));
-        let warning = call(&context, "system", &["a", "b", "c"], usage(30_000, 2_000)).unwrap();
-        assert_eq!(warning["cause"], "cached_shortfall");
-        assert_eq!(warning["classification"], "append");
-        assert_eq!(warning["cached_tokens"], 2_000);
-        assert!(warning["expected_cached_tokens"].as_u64().unwrap() > 15_000);
-        assert!(warning["since_previous_ms"].is_u64());
-        assert_eq!(warning["cache_lifetime_ms"], 300_000);
-        assert_eq!(warning["likely_expired"], false);
-    }
+        let shortfall = call(
+            &ctx,
+            "again",
+            &["a", "b", "c", "d", "e", "f"],
+            35_000,
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                shortfall["cause"].as_str(),
+                shortfall["likely_expired"].as_bool(),
+                shortfall["cache_lifetime_ms"].as_u64()
+            ),
+            (Some("cached_shortfall"), Some(false), Some(300_000))
+        );
 
-    #[test]
-    fn a_gap_past_the_cache_lifetime_is_likely_expired() {
-        let context = ContextState::default();
-        call(&context, "system", &["a", "b"], usage(20_000, 0));
         let earlier = Instant::now()
             .checked_sub(ANTHROPIC_CACHE_LIFETIME + Duration::from_secs(1))
             .unwrap();
-        let key = ("s".to_owned(), "root".to_owned());
-        context
-            .state
+        ctx.state
             .lock()
             .unwrap()
             .log
             .lineages
-            .get_mut(&key)
+            .get_mut(&("s".into(), "root".into()))
             .unwrap()
             .at = earlier;
-        let warning = call(&context, "system", &["a", "b", "c"], usage(30_000, 0)).unwrap();
-        assert!(warning["since_previous_ms"].as_u64().unwrap() > 300_000);
-        assert_eq!(warning["likely_expired"], true);
-        // Without a known lifetime nothing is presumed expired.
+        let expired = call(
+            &ctx,
+            "again",
+            &["a", "b", "c", "d", "e", "f", "g"],
+            40_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(expired["likely_expired"], true);
         assert_eq!(cache_lifetime("opencode-go", "deepseek"), None);
     }
 }

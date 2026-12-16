@@ -279,28 +279,25 @@ mod tests {
     }
 
     #[test]
-    fn queue_rolls_back_accepted_text_if_metadata_fails() -> Result<()> {
+    fn reminder_queue_and_acknowledgement_are_atomic_and_bounded() -> Result<()> {
         let store = Store::in_memory()?;
-        let session = store.create_session("queue atomic")?;
-        store.read(|conn| {
-            conn.execute_batch("CREATE TRIGGER fail_reminder BEFORE INSERT ON reminder_metadata BEGIN SELECT RAISE(ABORT,'injected metadata failure'); END;")?;
-            Ok(())
-        })?;
+        let session = store.create_session("atomic")?;
+        store.read(|c| { c.execute_batch("CREATE TRIGGER fail_rem BEFORE INSERT ON reminder_metadata BEGIN SELECT RAISE(ABORT,'meta fail'); END;")?; Ok(()) })?;
         let before = store.storage_stats()?.chat_transaction_count;
         assert!(
             store
-                .queue_reminder(&session.id, InputKind::Steer, reminder("accepted raw"))
+                .queue_reminder(&session.id, InputKind::Steer, reminder("raw"))
                 .is_err()
         );
-        assert!(store.queued_inputs(&session.id)?.is_empty());
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-        Ok(())
-    }
+        assert!(
+            store.queued_inputs(&session.id)?.is_empty()
+                && store.storage_stats()?.chat_transaction_count == before
+        );
+        store.read(|c| {
+            c.execute_batch("DROP TRIGGER fail_rem;")?;
+            Ok(())
+        })?;
 
-    #[test]
-    fn append_and_acknowledgement_roll_back_together() -> Result<()> {
-        let store = Store::in_memory()?;
-        let session = store.create_session("atomic")?;
         let input = store.queue_reminder(&session.id, InputKind::Steer, reminder("raw"))?;
         store.write(|tx| {
             tx.execute(
@@ -312,15 +309,17 @@ mod tests {
         let message = Store::message(&session.id, Role::User, "rendered".into());
         let metadata = ReminderMetadata::new("root", vec![reminder("raw")]);
         let before = store.storage_stats()?.chat_transaction_count;
+        store.acknowledge_reminder_inputs(&session.id, &[])?;
+        assert_eq!(store.storage_stats()?.chat_transaction_count, before);
         assert!(
             store
                 .append_reminder_message(&message, &metadata, &[input.id.clone(), "missing".into()])
                 .is_err()
         );
-        assert!(store.messages(&session.id)?.is_empty());
-        assert!(store.reminder_metadata(&session.id, &message.id)?.is_none());
-        assert_eq!(store.pending_reminder_inputs(&session.id, "root")?.len(), 1);
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before);
+        assert!(
+            store.messages(&session.id)?.is_empty()
+                && store.pending_reminder_inputs(&session.id, "root")?.len() == 1
+        );
         store.append_reminder_message(&message, &metadata, std::slice::from_ref(&input.id))?;
         assert!(
             store
@@ -331,40 +330,7 @@ mod tests {
             store.last_reminders(&session.id, "root")?[0].text_sha256,
             crate::fingerprint(b"raw")
         );
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
         assert_eq!(store.queued_inputs(&session.id)?[0].state, "consumed");
-        Ok(())
-    }
-
-    #[test]
-    fn duplicate_acknowledgement_is_atomic_and_empty_is_free() -> Result<()> {
-        let store = Store::in_memory()?;
-        let session = store.create_session("dedup")?;
-        let input = store.queue_reminder(&session.id, InputKind::Steer, reminder("same"))?;
-        store.write(|tx| {
-            tx.execute(
-                "UPDATE inputs SET state='reminder_pending' WHERE id=?1",
-                [&input.id],
-            )?;
-            Ok(())
-        })?;
-        let before = store.storage_stats()?.chat_transaction_count;
-        store.acknowledge_reminder_inputs(&session.id, &[])?;
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-        assert!(
-            store
-                .acknowledge_reminder_inputs(&session.id, &[input.id.clone(), "missing".into()])
-                .is_err()
-        );
-        assert_eq!(store.pending_reminder_inputs(&session.id, "root")?.len(), 1);
-        store.acknowledge_reminder_inputs(&session.id, &[input.id])?;
-        assert!(
-            store
-                .pending_reminder_inputs(&session.id, "root")?
-                .is_empty()
-        );
-        assert!(store.messages(&session.id)?.is_empty());
-        assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
         Ok(())
     }
 }

@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn first_step_append_rewrite_and_first_message_change() {
+    fn history_cursor_tracks_appends_rewrites_ephemerals_summaries_and_resets() {
         let tracker = HistoryTracker::default();
         let a = message("a", "one");
         let b = message("b", "two");
@@ -265,72 +265,54 @@ mod tests {
         let first = tracker.advance("s", std::slice::from_ref(&a));
         assert!(!first.epoch.is_empty());
         assert_eq!(first.rewritten_from, None);
-        let append = tracker.advance("s", &[a.clone(), b.clone()]);
-        assert_eq!(append, first);
-        let same = tracker.advance("s", &[a.clone(), b.clone()]);
-        assert_eq!(same, first);
+        assert_eq!(tracker.advance("s", &[a.clone(), b.clone()]), first);
+        assert_eq!(tracker.advance("s", &[a.clone(), b.clone()]), first);
+
         let mut edited = b.clone();
         edited.content = text_blocks("two, edited");
-        let rewrite = tracker.advance("s", &[a.clone(), edited.clone(), c.clone()]);
+        let rewrite = tracker.advance("s", &[a.clone(), edited, c.clone()]);
         assert_ne!(rewrite.epoch, first.epoch);
         assert_eq!(rewrite.rewritten_from.as_deref(), Some("b"));
         let replaced = tracker.advance("s", &[a.clone(), c.clone()]);
         assert_eq!(replaced.rewritten_from.as_deref(), Some("c"));
-        let front = tracker.advance("s", &[message("z", "summary"), c.clone()]);
+        let front = tracker.advance("s", &[message("z", "summary"), c]);
         assert_ne!(front.epoch, replaced.epoch);
         assert_eq!(front.rewritten_from, None);
         let truncated = tracker.advance("s", &[message("z", "summary")]);
         assert_ne!(truncated.epoch, front.epoch);
         assert_eq!(truncated.rewritten_from, None);
-        let other = tracker.advance("other", &[a]);
+        let other = tracker.advance("other", std::slice::from_ref(&a));
         assert_ne!(other.epoch, truncated.epoch);
         assert_eq!(other.rewritten_from, None);
-    }
 
-    #[test]
-    fn ephemeral_messages_do_not_affect_the_cursor() {
-        let tracker = HistoryTracker::default();
+        // Ephemeral messages do not affect cursor; new summary ids trigger front rewrite.
         let summary = message("context:summary:c1", "summaries");
-        let a = message("a", "one");
         let note = |content: &str| message("ephemeral:runtime-note", content);
-        let first = tracker.advance("s", &[summary.clone(), a.clone(), note("jobs: 1")]);
-        // A changing trailing note keeps the epoch.
-        let b = message("b", "two");
-        let second = tracker.advance(
-            "s",
-            &[summary.clone(), a.clone(), b.clone(), note("jobs: 2")],
+        let s1 = tracker.advance("eph", &[summary.clone(), a.clone(), note("jobs: 1")]);
+        assert_eq!(
+            tracker.advance(
+                "eph",
+                &[summary.clone(), a.clone(), b.clone(), note("jobs: 2")]
+            ),
+            s1
         );
-        assert_eq!(second, first);
-        // An ephemeral message in the middle, or none at all, changes nothing either.
-        let third = tracker.advance("s", &[summary.clone(), note("x"), a.clone(), b.clone()]);
-        assert_eq!(third, first);
-        // A rewrite never names an ephemeral message.
-        let mut edited = b.clone();
-        edited.content = text_blocks("two, edited");
-        let rewrite = tracker.advance("s", &[summary.clone(), a.clone(), note("y"), edited]);
-        assert_ne!(rewrite.epoch, first.epoch);
-        assert_eq!(rewrite.rewritten_from.as_deref(), Some("b"));
+        assert_eq!(
+            tracker.advance("eph", &[summary.clone(), note("x"), a.clone(), b.clone()]),
+            s1
+        );
+        let mut edited_b = b.clone();
+        edited_b.content = text_blocks("two, edited");
+        let eph_rewrite = tracker.advance("eph", &[summary.clone(), a, note("y"), edited_b]);
+        assert_ne!(eph_rewrite.epoch, s1.epoch);
+        assert_eq!(eph_rewrite.rewritten_from.as_deref(), Some("b"));
         assert!(is_ephemeral(&note("z")));
         assert!(!is_ephemeral(&summary));
-    }
 
-    #[test]
-    fn a_stable_summary_block_keeps_the_epoch_and_a_new_one_rewrites() {
-        let tracker = HistoryTracker::default();
-        let summary = message("context:summary:c1", "summary 1");
-        let a = message("a", "one");
-        let b = message("b", "two");
-        let first = tracker.advance("s", &[summary.clone(), a.clone()]);
-        let next = tracker.advance("s", &[summary.clone(), a.clone(), b.clone()]);
-        assert_eq!(next, first);
-        // A new summary changes the block's id: a rewrite from the front.
-        let newer = tracker.advance("s", &[message("context:summary:c2", "summaries 1-2"), b]);
-        assert_ne!(newer.epoch, first.epoch);
+        let newer = tracker.advance("eph", &[message("context:summary:c2", "summaries 1-2"), b]);
+        assert_ne!(newer.epoch, eph_rewrite.epoch);
         assert_eq!(newer.rewritten_from, None);
-    }
 
-    #[test]
-    fn resets_alias_the_harness_epoch_until_it_changes() {
+        // CursorResets aliases until epoch changes.
         let resets = CursorResets::new();
         let mut cursor = HistoryCursor {
             epoch: "e1".into(),
@@ -361,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn serde_shapes_match_the_spec() {
+    fn provider_error_retryability_and_wire_shapes() {
         assert_eq!(
             serde_json::to_value(Capabilities {
                 context_window: Some(10),
@@ -402,10 +384,7 @@ mod tests {
         .unwrap();
         assert_eq!(request.history, HistoryCursor::default());
         assert!(request.session_id.is_empty());
-    }
 
-    #[test]
-    fn retryability_requires_a_retryable_kind_and_no_published_output() {
         for kind in [
             ProviderErrorKind::Transient,
             ProviderErrorKind::RateLimit { resets_at: None },

@@ -1,15 +1,9 @@
 //! MCP through the real runner and a deterministic provider: no live models or servers.
 use anyhow::{Result, ensure};
-use bubblepaw_core::{
-    ApprovalMode, Harness, HarnessConfig, Role, RunOptions, Store, ToolCall, ToolRegistry,
-};
-use bubblepaw_mcp::{McpHost, McpSettings};
-use bubblepaw_runner::provider::{ScriptedProvider, ScriptedStep};
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command, sync::Arc, time::Duration};
+use std::{fs, path::Path, process::Command};
 
 const SECRET: &str = "synthetic-mcp-test-secret";
-const TOOL: &str = "mcp__fixture__echo";
 const CODE: &str = "const listed = await tools.$list(); if (!listed.some(t => t.name === 'mcp__fixture__echo')) throw new Error('MCP tool missing'); try { const value = await tools.mcp__fixture__echo({text:'MCP accepted'}); text(JSON.stringify(value)); } catch (e) { text(e.message); }";
 
 struct Fixture(tempfile::TempDir, std::path::PathBuf);
@@ -130,57 +124,5 @@ fn config_redacts_secrets_and_cli_runs_respect_approval() -> Result<()> {
             && !dtext.contains(SECRET)
     );
     assert_eq!(f2.call_count()?, 0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn scripted_provider_calls_mcp_through_js_and_keeps_the_effect_boundary() -> Result<()> {
-    let f = Fixture::new()?;
-    let mut mcp = toml::from_str::<toml::Value>(&fs::read_to_string(&f.1)?)?["mcp"].clone();
-    mcp["servers"]["fixture"]
-        .as_table_mut()
-        .unwrap()
-        .remove("env_from");
-    let host = McpHost::start(&mcp.try_into::<McpSettings>()?, f.path()).await;
-    ensure!(host.warnings().is_empty(), "{:?}", host.warnings());
-    let mut tools = ToolRegistry::new();
-    for tool in host.tools() {
-        tools.register_host(tool)?;
-    }
-    let repl = crate::test_support::codemode(f.path(), &mut tools, &Store::in_memory()?);
-    assert!(tools.definitions()[0].description.contains(TOOL));
-    let calls = vec![ToolCall {
-        id: "s".into(),
-        name: "js".into(),
-        arguments: json!({"code":CODE}),
-    }];
-    let prov = Arc::new(ScriptedProvider::with_steps(
-        vec![ScriptedStep::Calls { calls }],
-        "finished",
-    ));
-    let data = f.path().join("scripted-data");
-    let store = Store::open_data_dir(&data)?;
-    let session = store.create_session("MCP scripted")?;
-    let mut cfg = HarnessConfig {
-        execution_mode: bubblepaw_core::ExecutionMode::Js,
-        ..Default::default()
-    };
-    cfg.approval.confirm = ApprovalMode::Allow;
-    let harness = Harness::new(store.clone(), prov, tools, cfg);
-    let run = harness
-        .prompt(&session.id, "call MCP", RunOptions::default())
-        .await?;
-    ensure!(run.status == "completed", "{run:?}");
-    assert!(
-        store
-            .messages(&session.id)?
-            .iter()
-            .any(|m| m.role == Role::Tool && m.text().contains("MCP accepted"))
-    );
-    assert!(store.pending_effects(&session.id)?.is_empty());
-    assert_eq!(Fixture::effects(&data)?, ["completed", "completed"]);
-    harness.shutdown(Duration::from_secs(2)).await?;
-    repl.shutdown().await;
-    host.shutdown(Duration::from_secs(2)).await;
     Ok(())
 }

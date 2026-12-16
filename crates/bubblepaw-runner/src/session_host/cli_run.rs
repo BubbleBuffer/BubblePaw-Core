@@ -114,7 +114,3 @@ pub(super) async fn run_session(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "cli_run_tests.rs"]
-mod tests;

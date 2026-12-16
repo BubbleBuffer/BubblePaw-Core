@@ -2,12 +2,18 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, Harness, HarnessConfig, Message, ModelRequest, ModelResponse, Provider,
-    Role, Store, StreamCallback, ToolRegistry,
+    Approval, CancellationToken, Harness, HarnessConfig, Message, ModelRequest, ModelResponse,
+    ObservationRecord, ObservationSink, Provider, Role, Store, StreamCallback, StreamEvent, Tool,
+    ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
+use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub fn sql_chat_path(path: &Path, session: &str) -> Result<PathBuf> {
@@ -37,6 +43,127 @@ impl Provider for FixedProvider {
     }
 }
 
+/// A scripted provider that records requests and yields queued replies.
+pub struct ScriptProvider {
+    responses: Mutex<VecDeque<ModelResponse>>,
+    pub requests: Mutex<Vec<ModelRequest>>,
+    fallback: Option<ModelResponse>,
+}
+
+impl ScriptProvider {
+    pub fn new(responses: impl IntoIterator<Item = ModelResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            responses: Mutex::new(responses.into_iter().collect()),
+            requests: Mutex::default(),
+            fallback: None,
+        })
+    }
+
+    pub fn or_done(responses: impl IntoIterator<Item = ModelResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            responses: Mutex::new(responses.into_iter().collect()),
+            requests: Mutex::default(),
+            fallback: Some(reply("done")),
+        })
+    }
+
+    pub fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Provider for ScriptProvider {
+    async fn generate(
+        &self,
+        request: ModelRequest,
+        callback: StreamCallback,
+        _: CancellationToken,
+    ) -> Result<ModelResponse> {
+        self.requests.lock().unwrap().push(request);
+        let response = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .or_else(|| self.fallback.clone())
+            .expect("script exhausted");
+        if !response.text.is_empty() {
+            callback(StreamEvent::TextDelta(&response.text));
+        }
+        Ok(response)
+    }
+}
+
+/// A fake tool that counts invocations and returns static text.
+pub struct CounterTool {
+    pub name: String,
+    pub read_only: bool,
+    pub approval: Approval,
+    pub schema: Value,
+    pub output: String,
+    pub calls: Arc<AtomicUsize>,
+}
+
+impl CounterTool {
+    pub fn new(name: &str, read_only: bool) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            read_only,
+            approval: Approval::default(),
+            schema: json!({"type": "object"}),
+            output: "ok".into(),
+            calls: Arc::default(),
+        })
+    }
+
+    pub fn with_schema(mut self, schema: Value) -> Self {
+        self.schema = schema;
+        self
+    }
+
+    pub fn with_output(mut self, output: &str) -> Self {
+        self.output = output.into();
+        self
+    }
+
+    pub fn with_approval(mut self, approval: Approval) -> Self {
+        self.approval = approval;
+        self
+    }
+
+    pub fn count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Tool for CounterTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            approval: self.approval,
+            name: self.name.clone(),
+            description: format!("{} test tool", self.name),
+            input_schema: self.schema.clone(),
+            read_only: self.read_only,
+        }
+    }
+
+    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolResult::text(&self.output))
+    }
+}
+
+#[derive(Default)]
+pub struct RecordedObservations(pub Mutex<Vec<ObservationRecord>>);
+
+impl ObservationSink for RecordedObservations {
+    fn record(&self, record: ObservationRecord) {
+        self.0.lock().unwrap().push(record);
+    }
+}
+
 /// A harness over `store` whose provider is `FixedProvider`.
 pub fn harness(store: &Store) -> Harness {
     Harness::new(
@@ -47,10 +174,29 @@ pub fn harness(store: &Store) -> Harness {
     )
 }
 
+pub fn test_harness(store: &Store, provider: Arc<dyn Provider>, tools: ToolRegistry) -> Harness {
+    Harness::new(store.clone(), provider, tools, HarnessConfig::default())
+}
+
 /// A model reply that carries `text` and no tool calls.
 pub fn reply(text: &str) -> ModelResponse {
     ModelResponse {
         text: text.into(),
+        ..Default::default()
+    }
+}
+
+pub fn call(id: &str, name: &str, arguments: Value) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments,
+    }
+}
+
+pub fn calls_reply(tool_calls: Vec<ToolCall>) -> ModelResponse {
+    ModelResponse {
+        tool_calls,
         ..Default::default()
     }
 }

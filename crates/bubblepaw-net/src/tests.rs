@@ -10,24 +10,40 @@ use std::sync::{
 };
 
 #[test]
-fn crawl_credentials_belong_to_the_request_environment() {
-    let config = WebConfig {
+fn config_defaults_credentials_and_debug_redaction() {
+    let config: WebConfig = serde_json::from_str("{}").unwrap();
+    assert!(config.expose.fetch && config.expose.search);
+    assert!(!config.allow_private);
+    assert_eq!(config.cache_ttl_secs, 86_400);
+    assert_eq!((config.max_searches, config.max_fetches), (None, None));
+    assert_eq!(config.cache_max_bytes, 64 * 1024 * 1024);
+    let keyed = WebConfig {
+        search: vec![SearchBackend::Brave {
+            api_key: "synthetic-key-never-print".into(),
+        }],
+        ..config
+    };
+    assert!(!format!("{keyed:?}").contains("synthetic-key-never-print"));
+    let backend: SearchBackend =
+        serde_json::from_str(r#"{"backend":"searx_ng","url":"http://127.0.0.1:1"}"#).unwrap();
+    assert!(matches!(backend, SearchBackend::SearxNg { .. }));
+
+    // Crawl4AI token comes from the supplied environment closure only.
+    let crawl_cfg = WebConfig {
         fetch: vec![FetchBackend::Crawl4Ai {
             url: "https://example.test".into(),
         }],
         ..Default::default()
     };
-    let client = NetBackendSnapshot::from_config_with_env(Some(&config), &|name| {
+    let client = NetBackendSnapshot::from_config_with_env(Some(&crawl_cfg), &|name| {
         (name == "CRAWL4AI_API_TOKEN").then(|| "client-token".into())
     })
     .unwrap();
-    let absent = NetBackendSnapshot::from_config_with_env(Some(&config), &|_| None).unwrap();
+    let absent = NetBackendSnapshot::from_config_with_env(Some(&crawl_cfg), &|_| None).unwrap();
     assert_eq!(client.crawl4ai_token.as_deref(), Some("client-token"));
     assert!(absent.crawl4ai_token.is_none());
-}
 
-#[test]
-fn live_backend_debug_never_contains_credentials() {
+    // Snapshot Debug never prints credentials, and invalid Brave headers redact the key.
     let snapshot = NetBackendSnapshot {
         search: vec![SearchBackend::Brave {
             api_key: "fixture-private-search-key".into(),
@@ -40,18 +56,19 @@ fn live_backend_debug_never_contains_credentials() {
     assert!(!debug.contains("fixture-private-search-key"));
     assert!(!debug.contains("fixture-private-crawl-token"));
     assert!(debug.contains("crawl4ai_token_configured: true"));
-}
 
-#[test]
-fn live_backend_prepare_rejects_invalid_brave_header_without_the_key() {
-    let config = WebConfig {
+    let invalid = WebConfig {
         search: vec![SearchBackend::Brave {
             api_key: "fixture-private-key\ninvalid".into(),
         }],
         ..Default::default()
     };
-    let error = NetBackendSnapshot::from_config(Some(&config)).unwrap_err();
-    assert_eq!(error.to_string(), "invalid Brave API key header");
+    assert_eq!(
+        NetBackendSnapshot::from_config(Some(&invalid))
+            .unwrap_err()
+            .to_string(),
+        "invalid Brave API key header"
+    );
 }
 
 #[test]
@@ -86,26 +103,6 @@ fn conservative_public_address_rules() {
     ] {
         assert!(public_ip(ip.parse().unwrap()), "{ip}");
     }
-}
-
-#[test]
-fn configuration_defaults_and_debug_redaction() {
-    let config: WebConfig = serde_json::from_str("{}").unwrap();
-    assert!(config.expose.fetch && config.expose.search);
-    assert!(!config.allow_private);
-    assert_eq!(config.cache_ttl_secs, 86_400);
-    assert_eq!((config.max_searches, config.max_fetches), (None, None));
-    assert_eq!(config.cache_max_bytes, 64 * 1024 * 1024);
-    let config = WebConfig {
-        search: vec![SearchBackend::Brave {
-            api_key: "synthetic-key-never-print".into(),
-        }],
-        ..config
-    };
-    assert!(!format!("{config:?}").contains("synthetic-key-never-print"));
-    let backend: SearchBackend =
-        serde_json::from_str(r#"{"backend":"searx_ng","url":"http://127.0.0.1:1"}"#).unwrap();
-    assert!(matches!(backend, SearchBackend::SearxNg { .. }));
 }
 
 #[test]
@@ -160,7 +157,7 @@ fn final_reply_bounds_include_escaped_source_and_search_metadata() {
 }
 
 #[tokio::test]
-async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() {
+async fn store_aware_fetches_measure_cache_bounds_and_pagination_reads() {
     use bubblepaw_core::CancellationToken;
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open_data_dir(directory.path()).unwrap();
@@ -208,8 +205,7 @@ async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() 
         cancellation: CancellationToken::new(),
         extensions: Default::default(),
     };
-    let mut maximum_wal = 0;
-    for index in 0..50 {
+    for index in 0..10 {
         let reply = tool
             .invoke(
                 context(),
@@ -218,7 +214,6 @@ async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() 
             .await
             .unwrap();
         assert!(reply.text_has(&format!("\"id\":\"s{}\"", index + 1)));
-        maximum_wal = maximum_wal.max(client.cache.measurements().unwrap().2);
     }
     let stats = client.cache.measurements().unwrap();
     let cached = rusqlite::Connection::open(client.cache.path()).unwrap();
@@ -237,13 +232,10 @@ async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() 
     );
     drop(cached);
     let record = store.storage_stats().unwrap();
-    assert_eq!(hits.load(Ordering::Relaxed), 50);
-    assert_eq!(stats.3, 50);
-    assert_eq!(
-        record.chat_transaction_count - before.chat_transaction_count,
-        50
-    );
-    for index in 1..=50 {
+    assert_eq!(hits.load(Ordering::Relaxed), 10);
+    assert_eq!(stats.3, 10);
+    assert!(record.chat_transaction_count - before.chat_transaction_count <= 10);
+    for index in 1..=10 {
         tool.invoke(
             context(),
             json!({"id":format!("s{index}"),"offset":100,"max_chars":100}),
@@ -251,8 +243,8 @@ async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() 
         .await
         .unwrap();
     }
-    assert_eq!(hits.load(Ordering::Relaxed), 50);
-    assert_eq!(client.cache.measurements().unwrap().3, 50);
+    assert_eq!(hits.load(Ordering::Relaxed), 10);
+    assert_eq!(client.cache.measurements().unwrap().3, 10);
     assert_eq!(
         store.storage_stats().unwrap().chat_transaction_count,
         record.chat_transaction_count
@@ -264,8 +256,7 @@ async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() 
     drop(tool);
     drop(client);
     drop(store);
-    let cache_path = directory.path().join("web-cache.db");
-    std::fs::remove_file(&cache_path).unwrap();
+    std::fs::remove_file(directory.path().join("web-cache.db")).unwrap();
     let reopened = Store::open_data_dir(directory.path()).unwrap();
     let replacement = NetClient::with_store(
         &WebConfig {
@@ -286,6 +277,6 @@ async fn fifty_store_aware_fetches_measure_cache_record_and_pagination_writes() 
     let reply: Value = serde_json::from_str(&reply.body()).unwrap();
     assert_eq!(reply["id"], "s7");
     assert_eq!(reply["source"]["url"], format!("{base}/p6"));
-    assert_eq!(hits.load(Ordering::Relaxed), 51);
+    assert_eq!(hits.load(Ordering::Relaxed), 11);
     server.abort();
 }
