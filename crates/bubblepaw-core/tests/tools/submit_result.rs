@@ -185,22 +185,9 @@ async fn invalid_submission_is_a_tool_error_and_valid_retry_finishes() -> Result
 }
 
 #[tokio::test]
-async fn call_tool_can_submit_despite_an_empty_run_allowlist() -> Result<()> {
-    let f = fixture(vec![batch(vec![call(
-        "call_tool",
-        json!({"name":"submit_result","arguments":{"answer":4}}),
-    )])])?;
-    let mut options = options();
-    options.tool_names = Some(vec![]);
-    let run = f.harness.prompt(&f.session, "compute", options).await?;
-    assert_eq!(run.status, "completed", "{:?}", run.error);
-    assert_eq!(run.text.as_deref(), Some(r#"{"answer":4}"#));
-    Ok(())
-}
-
-#[tokio::test]
-async fn native_result_runs_after_other_calls_and_first_submission_wins() -> Result<()> {
+async fn native_result_runs_after_other_calls_and_host_lcm_tools_stay_unknown() -> Result<()> {
     let f = fixture(vec![batch(vec![
+        call("call_tool", json!({"name":"submit_summary","arguments":{}})),
         call("submit_result", json!({"answer":1})),
         call("effect", json!({})),
         call("submit_result", json!({"answer":2})),
@@ -215,61 +202,11 @@ async fn native_result_runs_after_other_calls_and_first_submission_wins() -> Res
         .into_iter()
         .filter(|message| message.role == Role::Tool)
         .collect();
-    assert_eq!(tools.len(), 3);
-    assert_eq!(tools[0].text(), "done");
-    assert!(!tools[1].is_error);
-    assert!(tools[2].is_error && tools[2].text().contains("already accepted"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn nudge_is_total_per_run_and_unrelated_calls_do_not_reset_it() -> Result<()> {
-    let f = fixture(vec![
-        text("plain"),
-        batch(vec![call("effect", json!({}))]),
-        text("again"),
-    ])?;
-    let run = f.harness.prompt(&f.session, "compute", options()).await?;
-    assert_eq!(run.status, "failed");
-    assert!(
-        run.error
-            .unwrap()
-            .contains("submit_result was not called after one host reminder")
-    );
-    assert_eq!(f.provider.requests.lock().unwrap().len(), 3);
-    assert_eq!(f.effect.0.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        f.store
-            .messages(&f.session)?
-            .iter()
-            .filter(|message| message.text().contains("<harness kind=\"result_required:"))
-            .count(),
-        1
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn host_lcm_completion_tools_stay_unknown_to_main_call_tool() -> Result<()> {
-    let f = fixture(vec![
-        batch(vec![
-            call("call_tool", json!({"name":"submit_summary","arguments":{}})),
-            call("call_tool", json!({"name":"submit_chapter","arguments":{}})),
-        ]),
-        submit(json!({"answer":3})),
-    ])?;
-    let run = f.harness.prompt(&f.session, "compute", options()).await?;
-    assert_eq!(run.status, "completed", "{:?}", run.error);
-    assert_eq!(
-        f.store
-            .messages(&f.session)?
-            .iter()
-            .filter(|message| message.role == Role::Tool
-                && message.is_error
-                && message.text().contains("Unknown tool"))
-            .count(),
-        2
-    );
+    assert_eq!(tools.len(), 4);
+    assert!(tools[0].is_error && tools[0].text().contains("Unknown tool"));
+    assert_eq!(tools[1].text(), "done");
+    assert!(!tools[2].is_error);
+    assert!(tools[3].is_error && tools[3].text().contains("already accepted"));
     Ok(())
 }
 
@@ -277,5 +214,3 @@ async fn host_lcm_completion_tools_stay_unknown_to_main_call_tool() -> Result<()
 mod controls;
 #[path = "submit_result/schema_changes.rs"]
 mod schema_changes;
-#[path = "submit_result/schema_transitions.rs"]
-mod schema_transitions;

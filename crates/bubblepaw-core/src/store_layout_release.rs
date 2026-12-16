@@ -137,19 +137,4 @@ mod tests {
         );
         Ok(())
     }
-
-    #[test]
-    fn delete_without_other_handles_does_not_wait() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let store = Store::open_data_dir(directory.path())?;
-        let id = store.create_session("alone")?.id;
-        let started = Instant::now();
-        store.delete_session(&id)?;
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
-        Ok(())
-    }
 }

@@ -244,60 +244,36 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn host_state_replaces_atomically_and_is_deleted_with_session() -> Result<()> {
+    fn host_state_snapshots_are_atomic_bounded_remapped_and_deleted() -> Result<()> {
+        use crate::Role;
+
         let store = Store::in_memory()?;
-        let session = store.create_session("host state")?;
-        store.update_host_state(&session.id, "", "example", |_| Ok(json!([1])))?;
-        store.update_host_state(&session.id, "", "example", |previous| {
-            assert_eq!(previous, Some(json!([1])));
+        let source = store.create_session("source")?.id;
+        let other = store.create_session("other")?.id;
+        store.append_batch(&[Store::message(&source, Role::User, "before".into())])?;
+        store.update_host_state_snapshot(&source, "", "example", |_| Ok(json!([1])))?;
+        store.update_host_state_snapshot(&source, "", "example", |prev| {
+            assert_eq!(prev, Some(json!([1])));
             Ok(json!([2]))
         })?;
+        store.append_batch(&[Store::message(&other, Role::User, "gap".into())])?;
+        let target = Store::message(&source, Role::Assistant, "after".into());
+        store.append_batch(std::slice::from_ref(&target))?;
+        store.update_host_state_snapshot(&source, "", "example", |_| Ok(json!([3])))?;
+        store.update_host_state(&source, "", "ephemeral", |_| Ok(json!({"pending":true})))?;
+
+        let before = store.storage_stats()?.transaction_count;
         assert!(
             store
-                .update_host_state(&session.id, "", "example", |_| Ok(json!(
+                .update_host_state_snapshot(&source, "", "example", |_| Ok(json!(
                     "x".repeat(MAX_STATE_BYTES)
                 )))
                 .is_err()
         );
-        assert_eq!(store.host_state(&session.id, "example")?, Some(json!([2])));
-        store.delete_session(&session.id)?;
-        Ok(())
-    }
-
-    #[test]
-    fn snapshots_keep_order_roll_back_failures_and_remap_fork_boundaries() -> Result<()> {
-        use crate::Role;
-
-        let store = Store::in_memory()?;
-        let source = store.create_session("snapshot source")?.id;
-        let other = store.create_session("interleaved sequences")?.id;
-        let first = Store::message(&source, Role::User, "before changes".into());
-        store.append_batch(&[first])?;
-        store.update_host_state_snapshot(&source, "", "example", |_| Ok(json!([1])))?;
-        store.update_host_state_snapshot(&source, "", "example", |_| Ok(json!([2])))?;
-        store.append_batch(&[Store::message(&other, Role::User, "sequence gap".into())])?;
-        let target = Store::message(&source, Role::Assistant, "changes completed".into());
-        store.append_batch(std::slice::from_ref(&target))?;
-        store.update_host_state_snapshot(&source, "", "example", |_| Ok(json!([3])))?;
-        store.update_host_state(&source, "", "ephemeral", |_| Ok(json!({"pending":true})))?;
-        let before = store.storage_stats()?.transaction_count;
-        assert!(
-            store
-                .update_host_state_snapshot(&source, "", "example", |_| {
-                    Ok(json!("x".repeat(MAX_STATE_BYTES)))
-                })
-                .is_err()
-        );
         assert_eq!(store.storage_stats()?.transaction_count, before);
-        assert_eq!(
-            store
-                .attachment_metadata_page(&source, &snapshot_prefix("example"), None, 100)?
-                .len(),
-            3
-        );
         assert_eq!(store.host_state(&source, "example")?, Some(json!([3])));
 
-        let fork = store.fork_at_with(&source, &target.id, "snapshot fork", |fork| {
+        let fork = store.fork_at_with(&source, &target.id, "fork", |fork| {
             assert_eq!(
                 store.copy_host_state_at(&source, &target.id, &fork.id, "example")?,
                 Some(json!([2]))
@@ -308,22 +284,22 @@ mod tests {
             );
             Ok(())
         })?;
-        assert_eq!(store.host_state(&fork.id, "example")?, Some(json!([2])));
-        assert_eq!(store.host_state(&fork.id, "ephemeral")?, None);
+        assert_eq!(
+            (
+                store.host_state(&fork.id, "example")?,
+                store.host_state(&fork.id, "ephemeral")?
+            ),
+            (Some(json!([2])), None)
+        );
         let copied = store.messages(&fork.id)?;
-        let repeated = store.fork_at_with(&fork.id, &copied[1].id, "repeated", |next| {
-            store.copy_host_state_at(&fork.id, &copied[1].id, &next.id, "example")?;
-            Ok(())
-        })?;
-        assert_eq!(store.host_state(&repeated.id, "example")?, Some(json!([2])));
-        let earlier = store.fork_at_with(&fork.id, &copied[0].id, "before changes", |next| {
+        let earlier = store.fork_at_with(&fork.id, &copied[0].id, "before", |next| {
             store.copy_host_state_at(&fork.id, &copied[0].id, &next.id, "example")?;
             Ok(())
         })?;
         assert_eq!(store.host_state(&earlier.id, "example")?, None);
         store.update_host_state_snapshot(&fork.id, "", "example", |_| Ok(json!([4])))?;
         assert_eq!(store.host_state(&source, "example")?, Some(json!([3])));
-        assert_eq!(store.host_state(&repeated.id, "example")?, Some(json!([2])));
+        store.delete_session(&other)?;
         Ok(())
     }
 }

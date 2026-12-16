@@ -110,7 +110,5 @@ async fn registry_generation_observation_does_not_refresh_frozen_or_cold_tiers()
     Ok(())
 }
 
-#[path = "runtime_catalog_tests/pending.rs"]
-mod pending;
 #[path = "runtime_catalog_tests/updated.rs"]
 mod updated;

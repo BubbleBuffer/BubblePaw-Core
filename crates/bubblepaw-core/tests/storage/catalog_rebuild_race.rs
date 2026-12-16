@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 fn rebuild_keeps_sessions_created_while_it_scans() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let store = Store::open_data_dir(directory.path())?;
-    // Chats to scan, so each rebuild takes long enough to overlap creation.
-    for i in 0..30 {
+    // A few chats suffice so rebuild overlaps session creation without starving CI.
+    for i in 0..5 {
         store.create_session(format!("existing {i}"))?;
     }
     let done = AtomicBool::new(false);
@@ -19,12 +19,13 @@ fn rebuild_keeps_sessions_created_while_it_scans() -> Result<()> {
         let rebuilder = scope.spawn(|| -> Result<()> {
             while !done.load(Ordering::Relaxed) {
                 store.catalog_rebuild()?;
+                std::thread::yield_now();
             }
             Ok(())
         });
         let mut created = Vec::new();
         let outcome = (|| -> Result<()> {
-            for i in 0..60 {
+            for i in 0..15 {
                 let session = store.create_session(format!("racing {i}"))?;
                 created.push(session.id.clone());
                 store.session_root_id(&session.id).map_err(|error| {

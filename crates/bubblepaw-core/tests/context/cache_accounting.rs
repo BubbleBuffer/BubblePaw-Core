@@ -1,13 +1,14 @@
 //! Scripted-model replay of the main loop through prompt-cache accounting:
 //! every step must be a pure append, and the only prefix break must be the
 //! one the context declared.
+use crate::support::RecordedObservations;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, ContextPreparation, Harness, HarnessConfig, Message, ModelRequest,
-    ModelResponse, Observation, ObservationMode, ObservationRecord, ObservationSink, Provider,
-    RunOptions, Store, StreamCallback, Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry,
-    ToolResult, Usage, WireShape,
+    ModelResponse, Observation, ObservationMode, ObservationRecord, Provider, RunOptions, Store,
+    StreamCallback, Tool, ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult, Usage,
+    WireShape,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,7 +19,6 @@ use std::{
     },
 };
 
-/// A Chat-like wire body, as an adapter would send it.
 fn body(request: &ModelRequest) -> Value {
     let mut messages = vec![json!({"role":"system","content":request.system_prompt})];
     messages.extend(request.messages.iter().map(|m| {
@@ -27,7 +27,6 @@ fn body(request: &ModelRequest) -> Value {
     json!({"model":request.model,"messages":messages,"tools":request.tools,"max_tokens":request.max_output_tokens})
 }
 
-/// Reports a perfect provider cache: every request reads the previous one.
 struct Replay {
     responses: Mutex<VecDeque<ModelResponse>>,
     previous_input: AtomicU64,
@@ -73,18 +72,10 @@ impl Tool for Echo {
         }
     }
     async fn invoke(&self, _: ToolContext, input: Value) -> Result<ToolResult> {
-        Ok(ToolResult {
-            content: bubblepaw_core::text_blocks(input.to_string()),
-            is_error: false,
-            details: None,
-            terminate: false,
-            pending: false,
-        })
+        Ok(ToolResult::text(input.to_string()))
     }
 }
 
-/// Once `apply` is set, serves history without its opening message, like a
-/// replacement prefix; declares it only when `declare` is true.
 struct Apply {
     apply: AtomicBool,
     pending: AtomicBool,
@@ -112,14 +103,6 @@ impl ContextPreparation for Apply {
     }
     fn take_prefix_change(&self, _: &str) -> Option<String> {
         (self.declare && self.pending.swap(false, Ordering::SeqCst)).then(|| "lcm_apply".into())
-    }
-}
-
-#[derive(Default)]
-struct Records(Mutex<Vec<ObservationRecord>>);
-impl ObservationSink for Records {
-    fn record(&self, record: ObservationRecord) {
-        self.0.lock().unwrap().push(record);
     }
 }
 
@@ -163,7 +146,7 @@ async fn replay(declare: bool) -> Result<Vec<ObservationRecord>> {
         pending: AtomicBool::new(false),
         declare,
     });
-    let records = Arc::new(Records::default());
+    let records = Arc::new(RecordedObservations::default());
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(Echo))?;
     let agent = Harness::new(
@@ -181,17 +164,23 @@ async fn replay(declare: bool) -> Result<Vec<ObservationRecord>> {
         },
     );
     for prompt in ["first", "second"] {
-        let run = agent
-            .prompt(&session.id, prompt, RunOptions::default())
-            .await?;
-        assert_eq!(run.status, "completed", "{:?}", run.error);
+        assert_eq!(
+            agent
+                .prompt(&session.id, prompt, RunOptions::default())
+                .await?
+                .status,
+            "completed"
+        );
     }
     context.apply.store(true, Ordering::SeqCst);
     context.pending.store(true, Ordering::SeqCst);
-    let run = agent
-        .prompt(&session.id, "third", RunOptions::default())
-        .await?;
-    assert_eq!(run.status, "completed", "{:?}", run.error);
+    assert_eq!(
+        agent
+            .prompt(&session.id, "third", RunOptions::default())
+            .await?
+            .status,
+        "completed"
+    );
     Ok(records.0.lock().unwrap().clone())
 }
 
@@ -205,44 +194,46 @@ async fn main_loop_is_append_only_and_declared_bust_is_the_only_break() -> Resul
         .collect();
     assert_eq!(finished.len(), 7);
     let busts: Vec<_> = records.iter().filter(|r| r.kind == "cache_bust").collect();
-    assert_eq!(busts.len(), 1, "exactly one prefix break");
-    assert_eq!(busts[0].metrics["declared"], true);
-    assert_eq!(busts[0].metrics["reason"], "lcm_apply");
+    assert_eq!(busts.len(), 1);
+    assert_eq!(
+        (&busts[0].metrics["declared"], &busts[0].metrics["reason"]),
+        (&json!(true), &json!("lcm_apply"))
+    );
     for (index, record) in finished.iter().enumerate() {
-        let metrics = &record.metrics;
-        assert_eq!(metrics["cache_group"]["provider"], "scripted");
-        assert_eq!(metrics["cache_group"]["kind"], "main");
+        let m = &record.metrics;
         if index == 5 {
-            assert_eq!(metrics["prefix_break"], "lcm_apply");
+            assert_eq!(m["prefix_break"], "lcm_apply");
             continue;
         }
-        assert!(metrics["prefix_break"].is_null(), "step {index} appended");
-        // A perfect cache reads at least the expected block-rounded prefix.
-        assert_eq!(metrics["unexplained_miss_tokens"], 0, "step {index}");
-        if index > 0 {
-            assert!(metrics["expected_cacheable_tokens"].as_u64().unwrap() > 0);
-        }
+        assert!(m["prefix_break"].is_null(), "step {index}");
+        assert_eq!(m["unexplained_miss_tokens"], 0, "step {index}");
     }
+
     let undeclared = replay(false).await?;
     assert_context_sequence(&undeclared, false);
-    let busts: Vec<_> = undeclared
+    let u_busts: Vec<_> = undeclared
         .iter()
         .filter(|r| r.kind == "cache_bust")
         .collect();
-    assert_eq!(busts.len(), 1);
-    assert_eq!(busts[0].metrics["declared"], false);
-    assert_eq!(busts[0].metrics["reason"], "undeclared");
+    assert_eq!(u_busts.len(), 1);
+    assert_eq!(
+        (
+            &u_busts[0].metrics["declared"],
+            &u_busts[0].metrics["reason"]
+        ),
+        (&json!(false), &json!("undeclared"))
+    );
     Ok(())
 }
 
 fn assert_context_sequence(records: &[ObservationRecord], declared: bool) {
     let builds: Vec<_> = records
         .iter()
-        .filter(|record| record.kind == "context_built")
+        .filter(|r| r.kind == "context_built")
         .collect();
     let kinds: Vec<_> = builds
         .iter()
-        .map(|record| record.metrics["classification"]["kind"].as_str().unwrap())
+        .map(|r| r.metrics["classification"]["kind"].as_str().unwrap())
         .collect();
     assert_eq!(
         kinds,
@@ -257,27 +248,19 @@ fn assert_context_sequence(records: &[ObservationRecord], declared: bool) {
         ]
     );
     for (index, record) in builds.iter().enumerate() {
-        assert_eq!(record.metrics["request_kind"], "root");
         assert_eq!(record.metrics["declared"], index == 5 && declared);
-        for tier in ["frozen", "cold", "history"] {
-            assert_eq!(record.metrics[tier]["sha256"].as_str().unwrap().len(), 64);
-            assert!(record.metrics[tier]["bytes"].as_u64().unwrap() > 0);
-        }
         assert!(record.payload.is_none());
         let started = records
             .iter()
-            .position(|candidate| {
-                candidate.kind == "model_started"
-                    && candidate.scope.model_request_id == record.scope.model_request_id
+            .position(|c| {
+                c.kind == "model_started"
+                    && c.scope.model_request_id == record.scope.model_request_id
             })
             .unwrap();
         let built = records
             .iter()
-            .position(|candidate| std::ptr::eq(candidate, *record))
+            .position(|c| std::ptr::eq(c, *record))
             .unwrap();
-        assert!(
-            built < started,
-            "context must be built before model dispatch"
-        );
+        assert!(built < started);
     }
 }

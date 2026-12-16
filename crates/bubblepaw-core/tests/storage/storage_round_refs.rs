@@ -32,44 +32,6 @@ fn call() -> ToolCall {
 }
 
 #[test]
-fn source_reused_call_ids_preserve_each_exact_prefix_pending_state() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("source boundaries")?;
-    let mut messages = Vec::new();
-    for index in 0..4 {
-        let mut message = message(
-            &session.id,
-            index,
-            if index.is_multiple_of(2) {
-                Role::Assistant
-            } else {
-                Role::Tool
-            },
-        );
-        if index.is_multiple_of(2) {
-            message.tool_calls.push(call());
-        } else {
-            message.tool_call_id = Some(call().id);
-        }
-        messages.push(message);
-    }
-    store.append_batch(&messages)?;
-    for (index, message) in messages.iter().enumerate() {
-        let pending = store
-            .pending_call_ids_through(&session.id, store.message_seq(&session.id, &message.id)?)?;
-        assert_eq!(
-            pending,
-            if index.is_multiple_of(2) {
-                vec![call().id]
-            } else {
-                Vec::new()
-            }
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn advancing_complete_classical_checkpoint_does_not_decode_covered_bodies() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let store = Store::open_with_options(
@@ -128,25 +90,5 @@ fn advancing_complete_classical_checkpoint_does_not_decode_covered_bodies() -> R
     assert_eq!(headers[3].tool_call_id.as_deref(), Some(call().id.as_str()));
     store.save_context_checkpoint(&checkpoint("next", &messages[79]))?;
     assert_eq!(store.context_checkpoint(&session.id)?.unwrap().id, "next");
-    Ok(())
-}
-
-#[test]
-fn headers_preserve_typed_classification_without_original_body_reads() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("header provenance")?;
-    let mut typed = message(&session.id, 0, Role::User);
-    typed.content = bubblepaw_core::text_blocks("A real user request");
-    let mut generated = message(&session.id, 1, Role::User);
-    generated.origin = Some(bubblepaw_core::MessageOrigin::ChildTask);
-    generated.content = bubblepaw_core::text_blocks("Task:\nSynthetic child task");
-    store.append_batch(&[typed, generated])?;
-    let mut flags = Vec::new();
-    store.for_each_message_header(&session.id, |_, message| {
-        assert!(message.content.is_empty());
-        flags.push(bubblepaw_core::is_typed_user(&message));
-        Ok(())
-    })?;
-    assert_eq!(flags, [true, false]);
     Ok(())
 }

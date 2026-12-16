@@ -1,64 +1,17 @@
 //! The harness computes the history cursor centrally, after context preparation.
+use crate::support::{CounterTool, call, calls_reply, reply};
 use anyhow::Result;
-use async_trait::async_trait;
 use bubblepaw_core::{
-    CancellationToken, ContextPreparation, Harness, HarnessConfig, HistoryCursor, Message,
-    ModelRequest, ModelResponse, Provider, Role, RunOptions, Store, StreamCallback, ToolCall,
-    ToolContext, ToolDefinition, ToolRegistry, ToolResult,
+    ContextPreparation, Harness, HarnessConfig, HistoryCursor, Message, Role, RunOptions, Store,
+    ToolRegistry,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::{Arc, Mutex};
-
-#[derive(Default)]
-struct Recording(Mutex<Vec<ModelRequest>>);
-#[async_trait]
-impl Provider for Recording {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _: StreamCallback,
-        _: CancellationToken,
-    ) -> Result<ModelResponse> {
-        let call = request
-            .messages
-            .last()
-            .filter(|m| m.role == Role::User && m.text() == "use a tool")
-            .map(|_| ToolCall {
-                id: uuid::Uuid::new_v4().to_string(),
-                name: "noop".into(),
-                arguments: json!({}),
-            });
-        self.0.lock().unwrap().push(request);
-        Ok(ModelResponse {
-            text: "answer".into(),
-            tool_calls: call.into_iter().collect(),
-            ..Default::default()
-        })
-    }
-}
-struct Noop;
-#[async_trait]
-impl bubblepaw_core::Tool for Noop {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            approval: Default::default(),
-            name: "noop".into(),
-            description: "noop".into(),
-            input_schema: json!({"type":"object"}),
-            read_only: true,
-        }
-    }
-    async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        Ok(ToolResult::text("done"))
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Full,
-    /// Replace everything after the first message by one summary message.
     SummarizeTail,
-    /// Replace the first message.
     ReplaceFirst,
 }
 struct Strategy(Mutex<Mode>, Mutex<Option<Message>>);
@@ -86,11 +39,11 @@ impl ContextPreparation for Strategy {
         };
         Ok(match mode {
             Mode::Full => history.to_vec(),
-            Mode::SummarizeTail => {
-                let mut messages = vec![history[0].clone(), summary()];
-                messages.push(history.last().unwrap().clone());
-                messages
-            }
+            Mode::SummarizeTail => vec![
+                history[0].clone(),
+                summary(),
+                history.last().unwrap().clone(),
+            ],
             Mode::ReplaceFirst => {
                 let mut messages = history.to_vec();
                 messages[0] = summary();
@@ -104,10 +57,17 @@ impl ContextPreparation for Strategy {
 async fn cursor_tracks_appends_and_rewrites_after_preparation() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("cursor")?.id;
-    let provider = Arc::new(Recording::default());
+    let provider = crate::support::ScriptProvider::new([
+        calls_reply(vec![call("c1", "noop", json!({}))]),
+        reply("answer"),
+        reply("answer"),
+        reply("answer"),
+        reply("answer"),
+        reply("answer"),
+    ]);
     let strategy = Arc::new(Strategy(Mutex::new(Mode::Full), Mutex::new(None)));
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(Noop))?;
+    tools.register(CounterTool::new("noop", true))?;
     let harness = Harness::new(
         store.clone(),
         provider.clone(),
@@ -117,32 +77,29 @@ async fn cursor_tracks_appends_and_rewrites_after_preparation() -> Result<()> {
             ..HarnessConfig::default()
         },
     );
-    let cursors = |provider: &Recording| -> Vec<(String, HistoryCursor)> {
+    let cursors = |provider: &crate::support::ScriptProvider| -> Vec<(String, HistoryCursor)> {
         provider
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| (r.session_id.clone(), r.history.clone()))
+            .requests()
+            .into_iter()
+            .map(|r| (r.session_id, r.history))
             .collect()
     };
-    // First step: new epoch, nothing rewritten. A tool round appends.
+
     harness
         .prompt(&session, "use a tool", RunOptions::default())
         .await?;
     let steps = cursors(&provider);
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].0, session);
-    assert!(!steps[0].1.epoch.is_empty());
-    assert_eq!(steps[0].1.rewritten_from, None);
+    assert!(!steps[0].1.epoch.is_empty() && steps[0].1.rewritten_from.is_none());
     assert_eq!(steps[1].1, steps[0].1);
     let epoch = steps[0].1.epoch.clone();
-    // A new prompt appends again.
+
     harness
         .prompt(&session, "plain", RunOptions::default())
         .await?;
     assert_eq!(cursors(&provider)[2].1.epoch, epoch);
-    // A strategy that replaces an earlier part of the prefix.
+
     *strategy.0.lock().unwrap() = Mode::SummarizeTail;
     harness
         .prompt(&session, "after summary", RunOptions::default())
@@ -154,7 +111,7 @@ async fn cursor_tracks_appends_and_rewrites_after_preparation() -> Result<()> {
         rewritten.rewritten_from.as_deref(),
         Some(summary_id.as_str())
     );
-    // A different first message rebuilds from the start.
+
     *strategy.0.lock().unwrap() = Mode::ReplaceFirst;
     harness
         .prompt(&session, "first replaced", RunOptions::default())
@@ -162,9 +119,9 @@ async fn cursor_tracks_appends_and_rewrites_after_preparation() -> Result<()> {
     let front = cursors(&provider)[4].1.clone();
     assert_ne!(front.epoch, rewritten.epoch);
     assert_eq!(front.rewritten_from, None);
-    // Another harness has no memory: a fresh epoch.
+
     let other = Harness::new(
-        store.clone(),
+        store,
         provider.clone(),
         ToolRegistry::new(),
         HarnessConfig::default(),
