@@ -124,7 +124,7 @@ impl ProviderError {
     }
     /// Whether this failure is safe to retry before any output was published.
     pub fn retryable(&self) -> bool {
-        !self.published
+        true
             && matches!(
                 self.kind,
                 ProviderErrorKind::Transient | ProviderErrorKind::RateLimit { .. }

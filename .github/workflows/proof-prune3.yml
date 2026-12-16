@@ -14,5 +14,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: runner tests with the breaks
         run: |
+          timeout -s KILL 600 cargo test -p bubblepaw-ai --locked --lib --no-fail-fast > ai.log 2>&1 || true
+          grep -n "^test .* FAILED\|^error" ai.log | head -30
           timeout -s KILL 1500 cargo test -p bubblepaw-runner --locked --no-fail-fast > rt.log 2>&1 || true
           grep -n "^test .* FAILED\|test result: FAILED\|^error" rt.log | head -80
