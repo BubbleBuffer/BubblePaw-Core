@@ -344,7 +344,7 @@ async fn single_tool_call_enforces_validation_approval_read_only_and_cancel() ->
 
     // Cancellation, SessionBusy, queued followup, and read-only rejection.
     let entered = Arc::new(Notify::new());
-    let (store, mut sess, hh) = fixture(
+    let (store, sess, hh) = fixture(
         native_cfg(),
         Arc::new(Capability {
             blocked: Some(entered.clone()),
