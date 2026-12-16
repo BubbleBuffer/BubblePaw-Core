@@ -68,8 +68,16 @@ fn age_tree(path: &Path) -> Result<()> {
     )
 }
 
+/// A spawned child inherits open lock descriptors until it execs, so tests that open
+/// workspace leases must not overlap the one that spawns a lease-holding process.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn workspace_lease_refresh_recent_content_and_cleanup_retention() -> Result<()> {
+    let _serial = serial();
     let (data, workspace) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let first = ScratchpadStore::new(data.path())?;
     let lease = first.lease_workspace(workspace.path())?;
@@ -121,6 +129,7 @@ fn workspace_lease_refresh_recent_content_and_cleanup_retention() -> Result<()> 
 }
 
 fn old_scratch_with_outside_link(link: impl Fn(&Path, &Path)) -> Result<()> {
+    let _serial = serial();
     let (data, workspace, outside) = (
         tempfile::tempdir()?,
         tempfile::tempdir()?,
@@ -184,6 +193,7 @@ impl Drop for ChildGuard {
 
 #[test]
 fn workspace_leases_exclude_sweeping_across_processes() -> Result<()> {
+    let _serial = serial();
     let (data, workspace) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let ready = data.path().join("lease-ready");
     let mut child = ChildGuard(
