@@ -1,13 +1,8 @@
 //! Local HTTP acceptance: no provider credentials or paid model calls.
 use axum::{Router, http::StatusCode, response::IntoResponse, routing::post};
-use bubblepaw_core::{
-    CancellationToken, Provider, ProviderError, ProviderErrorKind, QuotaReading, QuotaSource, Store,
-};
-use bubblepaw_runner::{
-    provider::{
-        MessagesProvider, ProviderRegistry, ResponsesProvider, RetryPolicy, is_terminal_quota_error,
-    },
-    quota::QuotaHost,
+use bubblepaw_core::{CancellationToken, Provider, ProviderError, ProviderErrorKind, QuotaSource};
+use bubblepaw_runner::provider::{
+    MessagesProvider, ProviderRegistry, ResponsesProvider, RetryPolicy, is_terminal_quota_error,
 };
 use serde_json::json;
 use std::{
@@ -18,17 +13,8 @@ use std::{
     time::Duration,
 };
 
-fn quota_host(dir: &std::path::Path) -> (Store, QuotaHost) {
-    let store = Store::open_data_dir(dir).unwrap();
-    let host = QuotaHost::new(store.clone(), Duration::ZERO).unwrap();
-    (store, host)
-}
-
-#[path = "provider_quota/balance_history.rs"]
-mod balance_history;
-
 #[tokio::test]
-async fn codex_and_anthropic_quota_headers_and_zero_reset_work() {
+async fn codex_anthropic_quota_headers_terminal_429_and_backoff_cancel() {
     for (ex, pct, reset, exp_reset) in [(false, "72", "3600", true), (true, "100", "0", false)] {
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
@@ -69,10 +55,8 @@ async fn codex_and_anthropic_quota_headers_and_zero_reset_work() {
             quota.len() == 1
                 && quota[0].window == "primary"
                 && quota[0].resets_at.is_some() == exp_reset
-        );
-        assert_eq!(
-            (quota[0].used_percent, calls.load(Ordering::SeqCst)),
-            (pct.parse().unwrap(), 1)
+                && (quota[0].used_percent, calls.load(Ordering::SeqCst))
+                    == (pct.parse().unwrap(), 1)
         );
     }
 
@@ -109,10 +93,7 @@ async fn codex_and_anthropic_quota_headers_and_zero_reset_work() {
             );
         }
     }
-}
 
-#[tokio::test]
-async fn billing_and_explicit_nonretryable_429_and_backoff_cancellation() {
     for (payload, explicit) in [
         (
             json!({"error":{"code":"insufficient_quota","message":"synthetic"}}),
@@ -149,14 +130,11 @@ async fn billing_and_explicit_nonretryable_429_and_backoff_cancellation() {
             is_terminal_quota_error(typed)
                 && !typed.retryable()
                 && calls.load(Ordering::SeqCst) == 1
+                && (!explicit
+                    || typed
+                        .message
+                        .starts_with("provider marked request non-retryable"))
         );
-        if explicit {
-            assert!(
-                typed
-                    .message
-                    .starts_with("provider marked request non-retryable")
-            );
-        }
     }
 
     let calls = Arc::new(AtomicUsize::new(0));

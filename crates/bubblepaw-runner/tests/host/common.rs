@@ -1,5 +1,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
+#[cfg(unix)]
 use axum::Router;
 use bubblepaw_core::*;
 use bubblepaw_mcp::McpHost;
@@ -16,19 +17,19 @@ use bubblepaw_runner::{
     tools::ProcessTools,
 };
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::process::Command;
 use std::{
-    collections::HashSet,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
-    task::JoinHandle,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::{net::TcpListener, task::JoinHandle};
 
+#[cfg(unix)]
 pub(crate) fn clean_std_command(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
     for (k, _) in std::env::vars_os() {
@@ -38,52 +39,6 @@ pub(crate) fn clean_std_command(bin: &str) -> Command {
         }
     }
     cmd
-}
-
-pub(crate) fn isolated_cmd(bin: &str, home: &Path, ws: &Path) -> Command {
-    let mut cmd = clean_std_command(bin);
-    for (k, v) in [
-        ("HOME", home),
-        ("USERPROFILE", home),
-        ("LOCALAPPDATA", &home.join("local")),
-        ("APPDATA", &home.join("roaming")),
-        ("XDG_DATA_HOME", &home.join("data")),
-        ("CODEX_HOME", &home.join("codex")),
-    ] {
-        cmd.env(k, v);
-    }
-    cmd.current_dir(ws);
-    cmd
-}
-
-pub(crate) fn stdio_bin(ws: &Path, data: &Path, extra: &[&str], env: &[(&str, &str)]) -> StdioHost {
-    let mut cmd = tokio::process::Command::from(clean_std_command(env!("CARGO_BIN_EXE_bubblepaw")));
-    cmd.arg("--workspace")
-        .arg(ws)
-        .arg("--data-dir")
-        .arg(data)
-        .args(extra)
-        .envs(env.iter().copied())
-        .arg("stdio");
-    StdioHost::spawn(cmd)
-}
-
-pub(crate) fn ok_stdout(output: Output) -> Vec<u8> {
-    assert!(
-        output.status.success(),
-        "out:{}\nerr:{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-pub(crate) fn result_record(stdout: &str) -> Value {
-    stdout
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .rfind(|r| r["type"] == "result")
-        .unwrap()
 }
 
 pub(crate) fn write_file(path: impl AsRef<Path>, text: &str) {
@@ -226,10 +181,12 @@ impl Provider for DoneProvider {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct HttpServer {
     pub(crate) base: String,
     task: JoinHandle<()>,
 }
+#[cfg(unix)]
 impl HttpServer {
     pub(crate) async fn spawn(app: Router) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -242,6 +199,7 @@ impl HttpServer {
         }
     }
 }
+#[cfg(unix)]
 impl Drop for HttpServer {
     fn drop(&mut self) {
         self.task.abort();
@@ -254,7 +212,6 @@ pub(crate) struct StdioHost {
     output: BufReader<tokio::process::ChildStdout>,
     next: u64,
     pub(crate) notifications: Vec<Value>,
-    pub(crate) settled: HashSet<String>,
 }
 
 impl StdioHost {
@@ -272,7 +229,6 @@ impl StdioHost {
             child,
             next: 1,
             notifications: Vec::new(),
-            settled: HashSet::new(),
         }
     }
     async fn read_msg(&mut self) -> Value {
@@ -282,22 +238,12 @@ impl StdioHost {
             "closed"
         );
         let msg: Value = serde_json::from_str(&line).unwrap();
-        if msg["params"]["type"] == "session_settled"
-            && let Some(s) = msg["params"]["session_id"].as_str()
-        {
-            self.settled.insert(s.into());
-        }
         if msg.get("method").is_some() {
             self.notifications.push(msg.clone());
         }
         msg
     }
     pub(crate) async fn call(&mut self, method: &str, params: Value) -> Value {
-        if method == "run.start"
-            && let Some(s) = params["session_id"].as_str()
-        {
-            self.settled.remove(s);
-        }
         let id = self.next;
         self.next += 1;
         let payload = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
@@ -328,13 +274,17 @@ impl StdioHost {
             .unwrap()
             .into()
     }
-    async fn poll_state(&mut self, session: &str, done: impl Fn(&Self, &Value) -> bool) -> Value {
+    pub(crate) async fn state_until(
+        &mut self,
+        session: &str,
+        pred: impl Fn(&Value) -> bool,
+    ) -> Value {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 let st = self
                     .ok("session.state", json!({"session_id": session}))
                     .await;
-                if done(self, &st) {
+                if pred(&st) {
                     return st;
                 }
                 tokio::time::sleep(Duration::from_millis(12)).await;
@@ -342,23 +292,6 @@ impl StdioHost {
         })
         .await
         .unwrap()
-    }
-    pub(crate) async fn state_until(
-        &mut self,
-        session: &str,
-        pred: impl Fn(&Value) -> bool,
-    ) -> Value {
-        self.poll_state(session, |_, st| pred(st)).await
-    }
-    pub(crate) async fn wait_run(&mut self, session: &str) -> Value {
-        self.poll_state(session, |h, st| {
-            st["runs"]
-                .as_array()
-                .and_then(|r| r.last())
-                .is_some_and(|r| r["status"] != "running")
-                && h.settled.contains(session)
-        })
-        .await
     }
     pub(crate) async fn wait_notification(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
         tokio::time::timeout(Duration::from_secs(20), async {
@@ -387,7 +320,6 @@ impl StdioHost {
 
 #[cfg(unix)]
 pub(crate) mod unix_proc {
-    pub(crate) use crate::common::result_record;
     use serde_json::Value;
     use std::{
         fs::File,
@@ -396,6 +328,14 @@ pub(crate) mod unix_proc {
         time::{Duration, Instant},
     };
     use tokio::process::{Child, Command};
+
+    pub(crate) fn result_record(stdout: &str) -> Value {
+        stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .rfind(|r| r["type"] == "result")
+            .unwrap()
+    }
 
     pub(crate) const WAIT: Duration = Duration::from_secs(30);
     pub(crate) fn host_json(data: &Path) -> Option<Value> {

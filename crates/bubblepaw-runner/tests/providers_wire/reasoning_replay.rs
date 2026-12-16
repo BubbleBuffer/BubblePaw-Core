@@ -1,93 +1,93 @@
-//! Replay policy for stored reasoning: chat's per-model `reasoning_replay`
-//! setting, and foreign reasoning returning to its origin provider. Loopback
-//! HTTP with synthetic data only.
+use crate::{chat_messages::fixture_message, http_server};
 use axum::{
-    Json, Router,
+    Router,
     extract::State,
     http::header,
     response::{IntoResponse, Response},
     routing::post,
 };
 use bubblepaw_core::{
-    CancellationToken, Message, ModelRequest, Provider, ReasoningReplay, Role, StreamCallback,
-    StreamEvent, ToolDefinition,
+    CancellationToken, EventKind, Harness, HarnessConfig, IncompleteReason, Message, MessageOrigin,
+    ModelRequest, ModelResponse, PROVIDER_STATE_ORIGIN_FIELD, Provider, ProviderError,
+    ProviderErrorKind, ReasoningReplay, Role, RunOptions, Store, StreamCallback, StreamEvent,
+    ToolDefinition, ToolRegistry,
 };
-use bubblepaw_runner::provider::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider};
+use bubblepaw_runner::{
+    config::{EffectiveConfig, LoadOptions},
+    provider::{
+        ChatCompletionsProvider, LiveProviderConfig, MessagesProvider, ProviderRegistry,
+        ResponsesProvider, RetryPolicy,
+    },
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 #[derive(Clone, Default)]
-pub(super) struct Mock {
+struct Mock {
     replies: Arc<Mutex<VecDeque<String>>>,
-    pub(super) requests: Arc<Mutex<Vec<Value>>>,
+    requests: Arc<Mutex<Vec<Value>>>,
+    raw: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
-async fn handle(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
-    mock.requests.lock().unwrap().push(body);
-    let reply = mock.replies.lock().unwrap().pop_front().unwrap_or_default();
+async fn handle(State(m): State<Mock>, body: String) -> Response {
+    m.raw.lock().unwrap().push(body.as_bytes().to_vec());
+    m.requests
+        .lock()
+        .unwrap()
+        .push(serde_json::from_str(&body).unwrap());
+    let reply = m.replies.lock().unwrap().pop_front().unwrap_or_default();
     ([(header::CONTENT_TYPE, "text/event-stream")], reply).into_response()
 }
 
-pub(super) async fn start(replies: Vec<String>) -> (String, Mock) {
+async fn start(replies: Vec<String>) -> (String, Mock, tokio::task::JoinHandle<()>) {
     let mock = Mock {
         replies: Arc::new(Mutex::new(replies.into())),
         requests: Arc::default(),
+        raw: Arc::default(),
     };
     let app = Router::new()
         .route("/messages", post(handle))
         .route("/chat/completions", post(handle))
         .route("/responses", post(handle))
         .with_state(mock.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (base, mock)
+    let (base, task) = http_server::serve(app).await;
+    (base, mock, task)
 }
 
-pub(super) fn sse(values: &[Value]) -> String {
-    values
-        .iter()
-        .map(|value| format!("data: {value}\n\n"))
-        .collect()
+fn sse(values: &[Value], chat: bool) -> String {
+    let mut s: String = values.iter().map(|v| format!("data: {v}\n\n")).collect();
+    if chat {
+        s.push_str("data: [DONE]\n\n");
+    }
+    s
 }
 
-pub(super) fn noop() -> StreamCallback {
+fn noop() -> StreamCallback {
     Arc::new(|_: StreamEvent| {})
 }
 
-pub(super) fn message(role: Role, content: &str) -> Message {
-    Message {
-        id: format!("m-{content}"),
-        session_id: "synthetic-session".into(),
-        role,
-        origin: None,
-        content: bubblepaw_core::text_blocks(content),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        provider_state: None,
-        created_at: String::new(),
-        ..Default::default()
-    }
+fn msg(role: Role, content: &str) -> Message {
+    let mut m = fixture_message(role, content);
+    m.id = format!("m-{content}");
+    m
 }
 
-pub(super) fn assistant(content: &str, state: Option<Value>) -> Message {
-    let mut message = message(Role::Assistant, content);
-    message.provider_state = state;
-    message
+fn reply_msg(r: ModelResponse) -> Message {
+    let mut m = msg(Role::Assistant, "");
+    m.provider_state = r.provider_state;
+    m.content = bubblepaw_core::reply_blocks(&r.thinking, &r.text);
+    m.tool_calls = r.tool_calls;
+    m
 }
 
-/// The assistant message the loop stores for `response`: its thinking block, then its text.
-pub(super) fn reply(response: bubblepaw_core::ModelResponse) -> Message {
-    let mut message = assistant("", response.provider_state);
-    message.content = bubblepaw_core::reply_blocks(&response.thinking, &response.text);
-    message.tool_calls = response.tool_calls;
-    message
-}
-
-pub(super) fn request(model: &str, messages: Vec<Message>) -> ModelRequest {
+fn req(model: &str, messages: Vec<Message>) -> ModelRequest {
     ModelRequest {
         model: model.into(),
         system_prompt: "test".into(),
@@ -96,360 +96,385 @@ pub(super) fn request(model: &str, messages: Vec<Message>) -> ModelRequest {
     }
 }
 
-// Chat completions.
-
-pub(super) fn chat_reply(reasoning: &str, text: &str) -> String {
-    format!(
-        "{}data: [DONE]\n\n",
-        sse(&[
-            json!({"choices":[{"index":0,"delta":{"reasoning_content":reasoning}}]}),
-            json!({"choices":[{"index":0,"delta":{"content":text}}]}),
-            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+fn chat_reply(reasoning: &str, text: &str, tool: bool) -> String {
+    let mut d = json!({"reasoning_content": reasoning, "content": text});
+    if tool {
+        d["tool_calls"] = json!([{"index":0,"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]);
+    }
+    sse(
+        &[
+            json!({"choices":[{"index":0,"delta":d,"finish_reason":if tool {"tool_calls"} else {"stop"}}]}),
             json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":5}}),
-        ])
+        ],
+        true,
     )
 }
 
-pub(super) const CHAT_MODEL: &str = "synthetic-reasoner";
-
-fn chat_tool() -> ToolDefinition {
-    ToolDefinition {
-        approval: Default::default(),
-        name: "read".into(),
-        description: "read".into(),
-        read_only: true,
-        input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
-    }
-}
-
-fn chat_tool_reply() -> String {
-    format!(
-        "{}data: [DONE]\n\n",
-        sse(&[
-            json!({"choices":[{"index":0,"delta":{"reasoning_content":"R-loop","content":"Calling"}}]}),
-            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}}]}),
-            json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
-            json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":5}}),
-        ])
+fn resp_reply(reasoning: &Value, text: &str) -> String {
+    let m = json!({"type":"message","id":"msg-r","role":"assistant","status":"completed","content":[{"type":"output_text","text":text,"annotations":[]}]});
+    sse(
+        &[
+            json!({"type":"response.output_text.delta","delta":text}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[reasoning,m],"usage":{"input_tokens":6,"output_tokens":4}}}),
+        ],
+        false,
     )
 }
 
-/// One closed turn and one unfinished tool loop, both with stored reasoning.
-async fn chat_history(with_tools: bool) -> Vec<Message> {
-    let (base, _mock) = start(vec![
-        chat_reply("R-closed", "Answer one"),
-        if with_tools {
-            chat_tool_reply()
-        } else {
-            chat_reply("R-loop", "Calling")
-        },
-    ])
-    .await;
-    let provider = ChatCompletionsProvider::api_key("synthetic-key", base).unwrap();
-    let mut responses = Vec::new();
-    for index in 0..2 {
-        let mut input = request(CHAT_MODEL, vec![message(Role::User, "q")]);
-        if with_tools && index == 1 {
-            input.tools = vec![chat_tool()];
-        }
-        let response = provider
-            .generate(input, noop(), CancellationToken::new())
-            .await
-            .unwrap();
-        responses.push(response);
-    }
-    let response = responses.pop().unwrap();
-    let call = reply(response);
-    let mut result = message(Role::Tool, "file a");
-    result.tool_call_id = Some("call-1".into());
-    let first = responses.pop().unwrap();
-    let mut history = vec![
-        message(Role::User, "first"),
-        reply(first),
-        message(Role::User, "second"),
-        call,
-    ];
-    if with_tools {
-        history.push(result);
-    }
-    history
-}
-
-async fn chat_body(policy: Option<ReasoningReplay>, model: &str, with_tools: bool) -> Value {
-    let history = chat_history(with_tools).await;
-    let (base, mock) = start(vec![chat_reply("R-next", "done")]).await;
-    let mut provider = ChatCompletionsProvider::api_key("synthetic-key", base).unwrap();
-    if let Some(policy) = policy {
-        provider = provider
-            .with_reasoning_replay(BTreeMap::from([(CHAT_MODEL.to_owned(), policy)]))
-            .unwrap();
-    }
-    provider
-        .generate(request(model, history), noop(), CancellationToken::new())
-        .await
-        .unwrap();
-    mock.requests.lock().unwrap().remove(0)
-}
-
-#[tokio::test]
-async fn chat_stores_reasoning_in_every_reply_and_in_the_thinking_block() {
-    let history = chat_history(true).await;
-    for (index, thinking) in [(1, "R-closed"), (3, "R-loop")] {
-        assert_eq!(history[index].thinking(), thinking);
-        let fields = &history[index].provider_state.as_ref().unwrap()["message_fields"];
-        assert_eq!(fields["reasoning_content"], thinking);
-    }
-}
-
-#[tokio::test]
-async fn chat_replay_none_keeps_the_historical_wire_messages() {
-    let legacy = json!([
-        {"role":"system","content":"test"},
-        {"role":"user","content":"first"},
-        {"role":"assistant","content":"Answer one"},
-        {"role":"user","content":"second"},
-        {"role":"assistant","content":"Calling"},
-    ]);
-    for policy in [None, Some(ReasoningReplay::None)] {
-        assert_eq!(
-            chat_body(policy, CHAT_MODEL, false).await["messages"],
-            legacy
-        );
-    }
-    // A setting for another model leaves a completed turn without replay.
-    assert_eq!(
-        chat_body(Some(ReasoningReplay::All), "other-model", false).await["messages"],
-        legacy
-    );
-}
-
-#[tokio::test]
-async fn chat_replay_tool_loop_sends_only_the_open_loop() {
-    for policy in [None, Some(ReasoningReplay::ToolLoop)] {
-        let body = chat_body(policy, CHAT_MODEL, true).await;
-        let messages = &body["messages"];
-        assert_eq!(
-            messages[2],
-            json!({"role":"assistant","content":"Answer one"})
-        );
-        assert_eq!(
-            messages[4],
-            json!({"role":"assistant","content":"Calling","reasoning_content":"R-loop","tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]})
-        );
-    }
-}
-
-#[tokio::test]
-async fn generated_host_notice_keeps_current_chat_tool_loop_reasoning() {
-    let mut history = chat_history(true).await;
-    let mut notice = message(Role::User, "[host notice]\nSynthetic job completed.");
-    notice.origin = Some(bubblepaw_core::MessageOrigin::Generated);
-    history.push(notice);
-    let (base, mock) = start(vec![chat_reply("R-next", "done")]).await;
-    ChatCompletionsProvider::api_key("synthetic-key", base)
-        .unwrap()
-        .generate(
-            request(CHAT_MODEL, history),
-            noop(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    let body = mock.requests.lock().unwrap().remove(0);
-    assert_eq!(body["messages"][4]["reasoning_content"], "R-loop");
-    assert!(body["messages"][2].get("reasoning_content").is_none());
-}
-
-#[tokio::test]
-async fn chat_replay_all_sends_every_stored_reasoning() {
-    let body = chat_body(Some(ReasoningReplay::All), CHAT_MODEL, true).await;
-    let messages = &body["messages"];
-    assert_eq!(
-        messages[2],
-        json!({"role":"assistant","content":"Answer one","reasoning_content":"R-closed"})
-    );
-    assert_eq!(
-        messages[4],
-        json!({"role":"assistant","content":"Calling","reasoning_content":"R-loop","tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]})
-    );
-}
-
-// Cross-provider: foreign reasoning stays stored and returns to its origin.
-
-pub(super) const RESPONSES_MODEL: &str = "gpt-6-luna";
-pub(super) const MESSAGES_MODEL: &str = "claude-haiku-5-5";
-
-pub(super) fn responses_reply(reasoning: &Value, text: &str) -> String {
-    let message = json!({"type":"message","id":"msg-r","role":"assistant","status":"completed","content":[{"type":"output_text","text":text,"annotations":[]}]});
-    sse(&[
-        json!({"type":"response.output_text.delta","delta":text}),
-        json!({"type":"response.completed","response":{"status":"completed","output":[reasoning, message],"usage":{"input_tokens":6,"output_tokens":4}}}),
-    ])
-}
-
-pub(super) fn messages_reply(thinking: &Value, text: &str) -> String {
+fn msg_reply(thinking: &Value, text: &str, tool: bool) -> String {
     let mut start = thinking.clone();
     start["thinking"] = json!("");
     start["signature"] = json!("");
-    sse(&[
+    let mut ev = vec![
         json!({"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}),
         json!({"type":"content_block_start","index":0,"content_block":start}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":thinking["thinking"]}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":thinking["signature"]}}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":text}}),
+        json!({"type":"content_block_start","index":1,"content_block":if tool {json!({"type":"tool_use","id":"call-1","name":"echo","input":{}})} else {json!({"type":"text","text":""})}}),
+    ];
+    if !tool {
+        ev.push(json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":text}}));
+    }
+    ev.extend([
         json!({"type":"content_block_stop","index":1}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}),
+        json!({"type":"message_delta","delta":{"stop_reason":if tool {"tool_use"} else {"end_turn"}},"usage":{"output_tokens":5}}),
         json!({"type":"message_stop"}),
-    ])
+    ]);
+    sse(&ev, false)
 }
 
 #[tokio::test]
-async fn foreign_reasoning_is_kept_and_replayed_when_the_session_returns_to_its_origin() {
-    let reasoning = json!({"type":"reasoning","id":"rs-origin","encrypted_content":"enc-origin+/==猫","summary":[]});
-    let thinking = json!({"type":"thinking","thinking":"Plan","signature":"sig-origin+/==猫"});
-    let (base, mock) = start(vec![
-        responses_reply(&reasoning, "R one"),
-        messages_reply(&thinking, "M two"),
-        responses_reply(
-            &json!({"type":"reasoning","id":"rs-3","encrypted_content":"enc-3","summary":[]}),
-            "R three",
-        ),
-        messages_reply(
-            &json!({"type":"thinking","thinking":"x","signature":"sig-4"}),
-            "M four",
-        ),
+async fn chat_policies_openrouter_details_and_host_notice() {
+    let (base, mock, srv) = start(vec![
+        chat_reply("R-closed", "Answer one", false),
+        chat_reply("R-loop", "Calling", true),
+        chat_reply("R-next", "done", false),
+        chat_reply("R-next", "done", false),
+        chat_reply("R-next", "done", false),
     ])
     .await;
-    let responses = ResponsesProvider::api_key("synthetic-key", base.clone()).unwrap();
-    let messages = MessagesProvider::api_key("synthetic-key", base).unwrap();
-    let mut history = vec![message(Role::User, "one")];
-    let first = responses
+    let p_default = ChatCompletionsProvider::api_key("synthetic-key", &base).unwrap();
+    let r1 = p_default
         .generate(
-            request(RESPONSES_MODEL, history.clone()),
+            req("m", vec![msg(Role::User, "q")]),
             noop(),
             CancellationToken::new(),
         )
         .await
         .unwrap();
-    history.push(reply(first));
-    history.push(message(Role::User, "two"));
-    let second = messages
+    let mut req2 = req("m", vec![msg(Role::User, "q")]);
+    req2.tools = vec![ToolDefinition {
+        approval: Default::default(),
+        name: "read".into(),
+        description: "read".into(),
+        read_only: true,
+        input_schema: json!({"type":"object"}),
+    }];
+    let r2 = p_default
+        .generate(req2, noop(), CancellationToken::new())
+        .await
+        .unwrap();
+    let mut tc = msg(Role::Tool, "file a");
+    tc.tool_call_id = Some("call-1".into());
+    let mut notice = msg(Role::User, "[host notice]");
+    notice.origin = Some(MessageOrigin::Generated);
+    let history = vec![
+        msg(Role::User, "1"),
+        reply_msg(r1),
+        msg(Role::User, "2"),
+        reply_msg(r2),
+        tc,
+        notice,
+    ];
+
+    for policy in [
+        Some(ReasoningReplay::None),
+        Some(ReasoningReplay::ToolLoop),
+        Some(ReasoningReplay::All),
+    ] {
+        let p = ChatCompletionsProvider::api_key("synthetic-key", &base)
+            .unwrap()
+            .with_reasoning_replay(BTreeMap::from([("m".into(), policy.unwrap())]))
+            .unwrap();
+        p.generate(req("m", history.clone()), noop(), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    {
+        let reqs = mock.requests.lock().unwrap();
+        assert!(reqs[2]["messages"][2].get("reasoning_content").is_none());
+        assert!(reqs[2]["messages"][4].get("reasoning_content").is_none());
+        assert!(reqs[3]["messages"][2].get("reasoning_content").is_none());
+        assert_eq!(reqs[3]["messages"][4]["reasoning_content"], "R-loop");
+        assert_eq!(reqs[4]["messages"][2]["reasoning_content"], "R-closed");
+        assert_eq!(reqs[4]["messages"][4]["reasoning_content"], "R-loop");
+    }
+    srv.abort();
+
+    let details = vec![
+        json!({"type":"reasoning.text","text":"Think ","signature":null,"id":"rt-1","format":"anthropic-claude-v1","index":0}),
+        json!({"type":"reasoning.encrypted","data":"cipher+/==猫","id":"enc-1","format":"openai-responses-v1","index":1}),
+    ];
+    let or_sse = sse(
+        &[
+            json!({"choices":[{"delta":{"reasoning":"Think ","reasoning_details":[details[0].clone()]}}]}),
+            json!({"choices":[{"delta":{"reasoning_details":[details[1].clone()],"content":"A"},"finish_reason":"stop"}]}),
+        ],
+        true,
+    );
+    let (base, mock, srv) = start(vec![
+        or_sse,
+        chat_reply("", "next", false),
+        chat_reply("", "foreign", false),
+    ])
+    .await;
+    let p = ChatCompletionsProvider::api_key("synthetic-key", base)
+        .unwrap()
+        .with_reasoning_replay(BTreeMap::from([("m".into(), ReasoningReplay::All)]))
+        .unwrap();
+    let res = p
         .generate(
-            request(MESSAGES_MODEL, history.clone()),
+            req("m", vec![msg(Role::User, "q")]),
             noop(),
             CancellationToken::new(),
         )
         .await
         .unwrap();
-    history.push(reply(second));
-    history.push(message(Role::User, "three"));
-    let stored = serde_json::to_string(&history).unwrap();
-    assert!(stored.contains("enc-origin+/==猫") && stored.contains("sig-origin+/==猫"));
-    responses
-        .generate(
-            request(RESPONSES_MODEL, history.clone()),
-            noop(),
-            CancellationToken::new(),
-        )
+    let mut next = req(
+        "m",
+        vec![
+            msg(Role::User, "q"),
+            reply_msg(res),
+            msg(Role::User, "next"),
+        ],
+    );
+    p.generate(next.clone(), noop(), CancellationToken::new())
         .await
         .unwrap();
-    messages
-        .generate(
-            request(MESSAGES_MODEL, history),
-            noop(),
-            CancellationToken::new(),
-        )
+    next.model = "other".into();
+    p.generate(next, noop(), CancellationToken::new())
         .await
         .unwrap();
-    let requests = mock.requests.lock().unwrap();
-    // While on Messages, the Responses reasoning is omitted.
-    assert!(!requests[1].to_string().contains("enc-origin"));
-    // Back on Responses: its own item returns unchanged; the Messages signature does not.
-    assert_eq!(requests[2]["input"][1], reasoning);
-    assert!(!requests[2].to_string().contains("sig-origin"));
-    // Back on Messages: its own thinking block returns unchanged.
-    assert_eq!(requests[3]["messages"][3]["content"][0], thinking);
-    assert!(!requests[3].to_string().contains("enc-origin"));
+    {
+        let reqs = mock.requests.lock().unwrap();
+        assert_eq!(reqs[1]["messages"][2]["reasoning_details"], json!(details));
+        assert!(reqs[2]["messages"][2].get("reasoning_details").is_none());
+    }
+    srv.abort();
 }
 
 #[tokio::test]
-async fn chat_all_replay_sends_reasoning_only_to_its_origin_provider_and_model() {
-    let reasoning = json!({"type":"reasoning","id":"rs-foreign-chat","encrypted_content":"enc-foreign-chat+/==猫","summary":[]});
-    let (base, mock) = start(vec![
-        responses_reply(&reasoning, "foreign answer"),
-        chat_reply("R-chat-origin+/==猫", "chat answer"),
-        chat_reply("R-mismatch", "other answer"),
-        chat_reply("R-return", "origin answer"),
-        responses_reply(&json!({"type":"reasoning","id":"rs-return","encrypted_content":"enc-return","summary":[]}), "back"),
-    ]).await;
-    let responses = ResponsesProvider::api_key("synthetic-key", base.clone()).unwrap();
-    let chat = ChatCompletionsProvider::api_key("synthetic-key", base)
+async fn cross_adapter_origin_scoping_incomplete_replies_and_thinking_events() {
+    let r_item = json!({"type":"reasoning","id":"rs-origin","encrypted_content":"enc-origin+/==猫","summary":[]});
+    let m_think = json!({"type":"thinking","thinking":"Plan","signature":"sig-origin+/==猫"});
+    let (base, mock, srv) = start(vec![
+        resp_reply(&r_item, "R1"),
+        msg_reply(&m_think, "M2", false),
+        chat_reply("C3", "t3", false),
+        resp_reply(&r_item, "R4"),
+        msg_reply(&m_think, "M5", false),
+        chat_reply("C6", "C6", false),
+    ])
+    .await;
+    let resp = ResponsesProvider::api_key("synthetic-key", &base).unwrap();
+    let msgs = MessagesProvider::api_key("synthetic-key", &base).unwrap();
+    let chat = ChatCompletionsProvider::api_key("synthetic-key", &base)
         .unwrap()
-        .with_reasoning_replay(BTreeMap::from([
-            (CHAT_MODEL.into(), ReasoningReplay::All),
-            ("other-chat-model".into(), ReasoningReplay::All),
-        ]))
+        .with_reasoning_replay(BTreeMap::from([("chat-m".into(), ReasoningReplay::All)]))
         .unwrap();
-    let mut history = vec![message(Role::User, "one")];
-    let first = responses
-        .generate(
-            request(RESPONSES_MODEL, history.clone()),
+
+    let mut history = vec![msg(Role::User, "1")];
+    history.push(reply_msg(
+        resp.generate(
+            req("resp-m", history.clone()),
             noop(),
             CancellationToken::new(),
         )
         .await
-        .unwrap();
-    history.push(reply(first));
-    history.push(message(Role::User, "two"));
-    let second = chat
-        .generate(
-            request(CHAT_MODEL, history.clone()),
+        .unwrap(),
+    ));
+    history.push(msg(Role::User, "2"));
+    history.push(reply_msg(
+        msgs.generate(
+            req("msg-m", history.clone()),
             noop(),
             CancellationToken::new(),
         )
         .await
-        .unwrap();
-    history.push(reply(second));
-    history.push(message(Role::User, "three"));
-    let stored = serde_json::to_vec(&history).unwrap();
-    chat.generate(
-        request("other-chat-model", history.clone()),
+        .unwrap(),
+    ));
+    history.push(msg(Role::User, "3"));
+    history.push(reply_msg(
+        chat.generate(
+            req("chat-m", history.clone()),
+            noop(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap(),
+    ));
+    history.push(msg(Role::User, "4"));
+    let snapshot = serde_json::to_vec(&history).unwrap();
+    resp.generate(
+        req("resp-m", history.clone()),
+        noop(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    msgs.generate(
+        req("msg-m", history.clone()),
         noop(),
         CancellationToken::new(),
     )
     .await
     .unwrap();
     chat.generate(
-        request(CHAT_MODEL, history.clone()),
+        req("chat-m", history.clone()),
         noop(),
         CancellationToken::new(),
     )
     .await
     .unwrap();
-    responses
+    assert_eq!(serde_json::to_vec(&history).unwrap(), snapshot);
+    {
+        let reqs = mock.requests.lock().unwrap();
+        assert!(!reqs[1].to_string().contains("enc-origin"));
+        assert_eq!(reqs[3]["input"][1], r_item);
+        assert!(!reqs[3].to_string().contains("sig-origin") && !reqs[3].to_string().contains("C3"));
+        assert_eq!(reqs[4]["messages"][3]["content"][0], m_think);
+        assert!(!reqs[4].to_string().contains("enc-origin"));
+        assert_eq!(reqs[5]["messages"][6]["reasoning_content"], "C3");
+        assert!(
+            !reqs[5].to_string().contains("enc-origin")
+                && !reqs[5].to_string().contains("sig-origin")
+        );
+    }
+    srv.abort();
+
+    // Incomplete assistant reply re-sent as plain assistant text across all 3 adapters.
+    let (base, mock, srv) = start(vec![
+        chat_reply("", "ok", false),
+        msg_reply(&m_think, "ok", false),
+        resp_reply(&r_item, "ok"),
+    ])
+    .await;
+    let mut cut = msg(Role::Assistant, "");
+    cut.content = bubblepaw_core::reply_blocks("why", "Hel");
+    cut.incomplete = Some(IncompleteReason::Error);
+    let h = vec![msg(Role::User, "q"), cut, msg(Role::User, "next")];
+    ChatCompletionsProvider::api_key("k", &base)
+        .unwrap()
+        .generate(req("c", h.clone()), noop(), CancellationToken::new())
+        .await
+        .unwrap();
+    MessagesProvider::api_key("k", &base)
+        .unwrap()
+        .generate(req("m", h.clone()), noop(), CancellationToken::new())
+        .await
+        .unwrap();
+    ResponsesProvider::api_key("k", &base)
+        .unwrap()
+        .generate(req("r", h), noop(), CancellationToken::new())
+        .await
+        .unwrap();
+    {
+        let reqs = mock.requests.lock().unwrap();
+        assert_eq!(
+            reqs[0]["messages"][2],
+            json!({"role":"assistant","content":"Hel"})
+        );
+        assert_eq!(reqs[1]["messages"][1]["content"][0]["text"], "Hel");
+        assert_eq!(reqs[2]["input"][1]["content"][0]["text"], "Hel");
+        assert!(reqs.iter().all(|b| !b.to_string().contains("incomplete")));
+    }
+    srv.abort();
+
+    // ThinkingDelta ordering before TextDelta + ThinkingDiscarded on abandoned retry.
+    let (base, _, srv) = start(vec![msg_reply(&m_think, "Answer", false)]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    MessagesProvider::api_key("k", base)
+        .unwrap()
         .generate(
-            request(RESPONSES_MODEL, history.clone()),
-            noop(),
+            req("m", vec![msg(Role::User, "q")]),
+            Arc::new(move |e| match e {
+                StreamEvent::ThinkingDelta(t) => s2.lock().unwrap().push(format!("thinking:{t}")),
+                StreamEvent::TextDelta(t) => s2.lock().unwrap().push(format!("text:{t}")),
+                _ => {}
+            }),
             CancellationToken::new(),
         )
         .await
         .unwrap();
     assert_eq!(
-        serde_json::to_vec(&history).unwrap(),
-        stored,
-        "wire filtering keeps canonical data"
+        seen.lock().unwrap().as_slice(),
+        ["thinking:Plan", "text:Answer"]
     );
-    let requests = mock.requests.lock().unwrap();
-    assert!(!requests[1].to_string().contains("enc-foreign-chat"));
-    assert!(!requests[2].to_string().contains("R-chat-origin"));
-    assert!(!requests[2].to_string().contains("enc-foreign-chat"));
+    srv.abort();
+
+    struct Flaky(AtomicUsize);
+    #[async_trait::async_trait]
+    impl Provider for Flaky {
+        async fn generate(
+            &self,
+            _: ModelRequest,
+            ev: StreamCallback,
+            _: CancellationToken,
+        ) -> anyhow::Result<ModelResponse> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                ev(StreamEvent::ThinkingDelta("failed"));
+                return Err(ProviderError::new(ProviderErrorKind::Transient, "drop").into());
+            }
+            ev(StreamEvent::ThinkingDelta("good"));
+            ev(StreamEvent::TextDelta("Answer"));
+            Ok(ModelResponse {
+                text: "Answer".into(),
+                thinking: "good".into(),
+                ..Default::default()
+            })
+        }
+    }
+    let reg = ProviderRegistry::new("p", Arc::new(Flaky(AtomicUsize::new(0)))).with_retry_policy(
+        RetryPolicy {
+            max_attempts: 2,
+            initial_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+            yield_rate_limits: false,
+        },
+    );
+    let store = Store::in_memory().unwrap();
+    let sess = store.create_session("retry").unwrap();
+    let harness = Harness::new(
+        store.clone(),
+        Arc::new(reg),
+        ToolRegistry::new(),
+        HarnessConfig {
+            model: "p/m".into(),
+            ..Default::default()
+        },
+    );
+    let mut rx = harness.subscribe();
+    harness
+        .prompt(&sess.id, "q", RunOptions::default())
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        match ev.kind {
+            EventKind::ThinkingDelta { text } => events.push(format!("t:{text}")),
+            EventKind::ThinkingDiscarded {} => events.push("discarded".into()),
+            EventKind::TextDelta { text } => events.push(format!("x:{text}")),
+            _ => {}
+        }
+    }
+    assert_eq!(events, ["t:failed", "discarded", "t:good", "x:Answer"]);
     assert_eq!(
-        requests[3]["messages"][4]["reasoning_content"],
-        "R-chat-origin+/==猫"
+        store.messages(&sess.id).unwrap().last().unwrap().thinking(),
+        "good"
     );
-    assert!(!requests[3].to_string().contains("enc-foreign-chat"));
-    assert_eq!(requests[4]["input"][1], reasoning);
-    assert!(!requests[4].to_string().contains("R-chat-origin"));
 }
+
+#[path = "reasoning_replay/signed_guard.rs"]
+mod signed_guard;

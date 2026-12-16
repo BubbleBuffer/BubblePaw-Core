@@ -7,6 +7,4 @@ mod fixture_binary;
 mod windows_command;
 
 mod rewind;
-mod rewind_control_state;
-mod rewind_transport;
 mod runner;

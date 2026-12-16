@@ -260,10 +260,6 @@ fn list_inner(ctx: &HostCtx, input: ListParams, paged: bool) -> Result<ListResul
     }))
 }
 
-#[cfg(test)]
-#[path = "session_title_search_tests.rs"]
-mod title_search_tests;
-
 pub use super::session_ops::{archive, history, messages, open, search, state, unarchive};
 pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
     match method {

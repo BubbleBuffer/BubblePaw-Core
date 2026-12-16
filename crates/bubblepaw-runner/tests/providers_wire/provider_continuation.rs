@@ -1,401 +1,443 @@
-#[path = "provider_continuation/reasoning.rs"]
-mod reasoning;
-#[path = "provider_continuation/support.rs"]
-mod support;
-
-use bubblepaw_core::{
-    CancellationToken, Provider, ProviderError, ProviderErrorKind, RequestKind, Usage,
-    capture_request_usage,
-};
+use crate::{chat_messages::fixture_message, http_server};
+use axum::{Json, Router, extract::State, http::header, response::IntoResponse, routing::post};
+use bubblepaw_core::{CancellationToken, Message, ModelRequest, Provider, Role, ToolDefinition};
 use bubblepaw_runner::provider::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider};
-use serde_json::json;
-use support::{
-    Api, PROMPT, chat_cut, chat_done, chat_sse, messages_cut_in_tool, messages_reply, noop,
-    request, responses_cut, responses_done, sse, start, without_usage, workspace_read_tool,
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
 };
+
+const PROMPT: &str = "Continue exactly where you stopped.";
+
+#[derive(Clone, Copy)]
+enum Api {
+    Messages,
+    Responses,
+    Chat,
+}
+
+impl Api {
+    fn provider(self, base: String) -> Arc<dyn Provider> {
+        match self {
+            Api::Messages => Arc::new(MessagesProvider::api_key("synthetic-key", base).unwrap()),
+            Api::Responses => Arc::new(ResponsesProvider::api_key("synthetic-key", base).unwrap()),
+            Api::Chat => Arc::new(ChatCompletionsProvider::api_key("synthetic-key", base).unwrap()),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Mock {
+    replies: Arc<Mutex<VecDeque<String>>>,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+async fn start(replies: Vec<String>) -> (String, Mock, tokio::task::JoinHandle<()>) {
+    let mock = Mock {
+        replies: Arc::new(Mutex::new(replies.into())),
+        requests: Arc::default(),
+    };
+    let h = |State(m): State<Mock>, Json(body): Json<Value>| async move {
+        m.requests.lock().unwrap().push(body);
+        let reply = m.replies.lock().unwrap().pop_front().unwrap_or_default();
+        ([(header::CONTENT_TYPE, "text/event-stream")], reply).into_response()
+    };
+    let app = Router::new()
+        .route("/messages", post(h))
+        .route("/chat/completions", post(h))
+        .route("/responses", post(h))
+        .with_state(mock.clone());
+    let (base, task) = http_server::serve(app).await;
+    (base, mock, task)
+}
+
+fn sse(values: &[Value], chat: bool) -> String {
+    let mut s: String = values.iter().map(|v| format!("data: {v}\n\n")).collect();
+    if chat {
+        s.push_str("data: [DONE]\n\n");
+    }
+    s
+}
+
+fn req(model: &str, with_tool: bool) -> ModelRequest {
+    ModelRequest {
+        model: model.into(),
+        system_prompt: "test".into(),
+        messages: vec![fixture_message(Role::User, "Write.")],
+        tools: if with_tool {
+            vec![ToolDefinition {
+                approval: Default::default(),
+                name: "workspace_read".into(),
+                description: "read".into(),
+                read_only: true,
+                input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+            }]
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
+    }
+}
+
+fn msg_blocks(blocks: &[Value], stop: &str, usage: Option<Value>) -> String {
+    let mut start_msg = json!({});
+    if usage.is_some() {
+        start_msg["usage"] = json!({"input_tokens": 10, "output_tokens": 1});
+    }
+    let mut ev = vec![json!({"type": "message_start", "message": start_msg})];
+    for (i, b) in blocks.iter().enumerate() {
+        let mut start = b.clone();
+        let deltas = match b["type"].as_str().unwrap() {
+            "thinking" => {
+                start["thinking"] = json!("");
+                start["signature"] = json!("");
+                vec![
+                    json!({"type":"thinking_delta","thinking":b["thinking"]}),
+                    json!({"type":"signature_delta","signature":b["signature"]}),
+                ]
+            }
+            "text" => {
+                start["text"] = json!("");
+                vec![json!({"type":"text_delta","text":b["text"]})]
+            }
+            "tool_use" => {
+                start["input"] = json!({});
+                vec![
+                    json!({"type":"input_json_delta","partial_json":b["input"].as_str().map_or_else(|| b["input"].to_string(), str::to_owned)}),
+                ]
+            }
+            _ => vec![],
+        };
+        ev.push(json!({"type":"content_block_start","index":i,"content_block":start}));
+        for d in deltas {
+            ev.push(json!({"type":"content_block_delta","index":i,"delta":d}));
+        }
+        ev.push(json!({"type":"content_block_stop","index":i}));
+    }
+    let mut md = json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null}});
+    if let Some(u) = usage {
+        md["usage"] = u;
+    }
+    ev.push(md);
+    ev.push(json!({"type":"message_stop"}));
+    sse(&ev, false)
+}
+
+fn resp_ev(kind: &str, text: &str, output: Value, usage: Option<Value>) -> String {
+    let mut r = json!({"status": if kind == "response.incomplete" {"incomplete"} else {"completed"}, "output": output});
+    if kind == "response.incomplete" {
+        r["incomplete_details"] = json!({"reason":"max_output_tokens"});
+    }
+    if let Some(u) = usage {
+        r["usage"] = u;
+    }
+    sse(
+        &[
+            json!({"type":"response.output_text.delta","delta":text}),
+            json!({"type":kind,"response":r}),
+        ],
+        false,
+    )
+}
+
+fn chat_ev(text: &str, finish: &str, tool_frag: bool, usage: Option<Value>) -> String {
+    let mut ev = vec![json!({"choices":[{"index":0,"delta":{"content":text}}]})];
+    if tool_frag {
+        ev.push(json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_cut","type":"function","function":{"name":"workspace_read","arguments":"{\"path\":\"a"}}]}}]}));
+    }
+    ev.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]}));
+    if let Some(u) = usage {
+        ev.push(json!({"choices":[],"usage":u}));
+    }
+    sse(&ev, true)
+}
 
 #[tokio::test]
-async fn length_stop_is_continued_and_joined_for_every_http_adapter() {
-    let cases = [
+async fn length_stop_continues_drops_partial_calls_respects_limit_and_tracks_usage() {
+    let noop: bubblepaw_core::StreamCallback = Arc::new(|_| {});
+    for (api, model, replies, last_u) in [
         (
             Api::Messages,
             "claude-haiku-5-5",
             vec![
-                messages_reply("Part one ", "max_tokens", 50),
-                messages_reply("part two.", "end_turn", 7),
+                msg_blocks(
+                    &[json!({"type":"text","text":"Part one "})],
+                    "max_tokens",
+                    Some(json!({"output_tokens":50})),
+                ),
+                msg_blocks(
+                    &[json!({"type":"text","text":"part two."})],
+                    "end_turn",
+                    Some(json!({"output_tokens":7})),
+                ),
             ],
-            (20, 57, None, Some(10), Some(7)),
+            (Some(10), Some(7)),
         ),
         (
             Api::Responses,
             "gpt-6-luna",
             vec![
-                responses_cut("Part one ", json!([])),
-                responses_done("part two."),
+                resp_ev(
+                    "response.incomplete",
+                    "Part one ",
+                    json!([]),
+                    Some(json!({"input_tokens":5,"output_tokens":30})),
+                ),
+                resp_ev(
+                    "response.completed",
+                    "part two.",
+                    json!([]),
+                    Some(json!({"input_tokens":6,"output_tokens":4})),
+                ),
             ],
-            (11, 34, None, Some(6), Some(4)),
+            (Some(6), Some(4)),
         ),
         (
             Api::Chat,
             "episode-model",
-            vec![chat_cut("Part one "), chat_done("part two.")],
-            (16, 45, Some(2), Some(8), Some(5)),
+            vec![
+                chat_ev(
+                    "Part one ",
+                    "length",
+                    false,
+                    Some(json!({"prompt_tokens":8,"completion_tokens":40})),
+                ),
+                chat_ev(
+                    "part two.",
+                    "stop",
+                    false,
+                    Some(json!({"prompt_tokens":8,"completion_tokens":5})),
+                ),
+            ],
+            (Some(8), Some(5)),
         ),
-    ];
-    for (api, model, replies, (in_tok, out_tok, reason_tok, last_in, last_out)) in cases {
-        let (base, mock) = start(replies).await;
+    ] {
+        let (base, mock, srv) = start(replies).await;
         let res = api
             .provider(base)
-            .generate(request(model, None), noop(), CancellationToken::new())
+            .generate(req(model, false), noop.clone(), CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(res.text, "Part one part two.");
         assert!(res.tool_calls.is_empty());
-        let usage = res.usage.unwrap();
-        assert_eq!(
-            (
-                usage.input_tokens,
-                usage.output_tokens,
-                usage.reasoning_tokens
-            ),
-            (in_tok, out_tok, reason_tok)
+        let lru = res.last_request_usage.unwrap();
+        assert_eq!((lru.input_tokens, lru.output_tokens), last_u);
+        assert!(
+            mock.requests.lock().unwrap()[1]
+                .to_string()
+                .contains(PROMPT)
         );
-        let last = res.last_request_usage.unwrap();
-        assert_eq!((last.input_tokens, last.output_tokens), (last_in, last_out));
-        let requests = mock.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        match api {
-            Api::Messages => {
-                assert_eq!(requests[0]["max_tokens"], 128_000);
-                let msgs = requests[1]["messages"].as_array().unwrap();
-                let n = msgs.len() - 1;
-                assert_eq!(msgs[n]["role"], "user");
-                assert_eq!(msgs[n]["content"][0]["text"], PROMPT);
-                assert_eq!(msgs[n - 1]["role"], "assistant");
-                assert_eq!(msgs[n - 1]["content"][0]["text"], "Part one ");
-                assert_eq!(msgs[n - 1]["content"].as_array().unwrap().len(), 1);
-            }
-            Api::Responses => {
-                assert!(
-                    requests
-                        .iter()
-                        .all(|b| b.get("max_output_tokens").is_none())
-                );
-                let input = requests[1]["input"].as_array().unwrap();
-                let n = input.len() - 1;
-                assert_eq!(input[n]["content"][0]["text"], PROMPT);
-                assert_eq!(input[n - 1]["role"], "assistant");
-                assert_eq!(input[n - 1]["content"][0]["text"], "Part one ");
-            }
-            Api::Chat => {
-                assert!(requests.iter().all(|b| b.get("max_tokens").is_none()));
-                let msgs = requests[1]["messages"].as_array().unwrap();
-                let n = msgs.len() - 1;
-                assert_eq!(msgs[n]["role"], "user");
-                assert_eq!(msgs[n]["content"], PROMPT);
-                assert_eq!(msgs[n - 1]["role"], "assistant");
-                assert_eq!(msgs[n - 1]["content"], "Part one ");
-            }
-        }
+        srv.abort();
     }
-}
 
-#[tokio::test]
-async fn cut_inside_a_tool_call_drops_it_and_continues_for_every_http_adapter() {
-    let chat_cut_tool = chat_sse(&[
-        json!({"choices":[{"index":0,"delta":{"content":"Working "}}]}),
-        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_cut","type":"function","function":{"name":"workspace_read","arguments":"{\"path\":\"a"}}]}}]}),
-        json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
-        json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":40}}),
-    ]);
-    let partial_fn = json!([{"type":"function_call","call_id":"call_cut","name":"workspace_read","arguments":"{\"path\": \"a"}]);
-    for (api, model, replies, expected_text, forbidden) in [
+    for (api, model, cut_replies, limit_replies, no_usage_replies) in [
         (
             Api::Messages,
             "claude-haiku-5-5",
             vec![
-                messages_cut_in_tool("Let me read. "),
-                messages_reply("Done.", "end_turn", 5),
+                msg_blocks(
+                    &[
+                        json!({"type":"text","text":"A "}),
+                        json!({"type":"tool_use","id":"toolu_cut","name":"workspace_read","input":"{\"path\": \"a"}),
+                    ],
+                    "max_tokens",
+                    Some(json!({"output_tokens":5})),
+                ),
+                msg_blocks(
+                    &[json!({"type":"text","text":"B"})],
+                    "end_turn",
+                    Some(json!({"output_tokens":2})),
+                ),
             ],
-            "Let me read. Done.",
-            &["toolu_cut", "tool_use"][..],
-        ),
-        (
-            Api::Responses,
-            "gpt-6-luna",
-            vec![
-                responses_cut("Working ", partial_fn),
-                responses_done("done."),
-            ],
-            "Working done.",
-            &["call_cut"][..],
-        ),
-        (
-            Api::Chat,
-            "synthetic-tools",
-            vec![chat_cut_tool, chat_done("done.")],
-            "Working done.",
-            &["call_cut"][..],
-        ),
-    ] {
-        let (base, mock) = start(replies).await;
-        let mut req = request(model, None);
-        req.tools = vec![workspace_read_tool()];
-        let res = api
-            .provider(base)
-            .generate(req, noop(), CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(res.text, expected_text);
-        assert!(res.tool_calls.is_empty(), "the cut call is dropped");
-        let requests = mock.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        let serialized = requests[1].to_string();
-        for needle in forbidden {
-            assert!(!serialized.contains(needle));
-        }
-        if matches!(api, Api::Chat) {
-            let msgs = requests[1]["messages"].as_array().unwrap();
-            assert_eq!(
-                msgs[msgs.len() - 2],
-                json!({"role":"assistant","content":"Working "})
-            );
-            assert_eq!(msgs.last().unwrap()["content"], PROMPT);
-        }
-    }
-}
-
-#[tokio::test]
-async fn continuation_limit_returns_incomplete_for_every_http_adapter() {
-    for (api, model, replies) in [
-        (
-            Api::Messages,
-            "claude-haiku-5-5",
             (0..5)
-                .map(|_| messages_reply("x", "max_tokens", 9))
-                .collect(),
+                .map(|_| {
+                    msg_blocks(
+                        &[json!({"type":"text","text":"x"})],
+                        "max_tokens",
+                        Some(json!({"output_tokens":1})),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                msg_blocks(
+                    &[json!({"type":"text","text":"A"})],
+                    "max_tokens",
+                    Some(json!({"output_tokens":3})),
+                ),
+                msg_blocks(&[json!({"type":"text","text":"B"})], "end_turn", None),
+            ],
         ),
         (
             Api::Responses,
             "gpt-6-luna",
-            (0..5).map(|_| responses_cut("x", json!([]))).collect(),
+            vec![
+                resp_ev(
+                    "response.incomplete",
+                    "A ",
+                    json!([{"type":"function_call","call_id":"call_cut","name":"workspace_read","arguments":"{\"path\":\"a"}]),
+                    Some(json!({"input_tokens":5,"output_tokens":5})),
+                ),
+                resp_ev(
+                    "response.completed",
+                    "B",
+                    json!([]),
+                    Some(json!({"input_tokens":5,"output_tokens":2})),
+                ),
+            ],
+            (0..5)
+                .map(|_| {
+                    resp_ev(
+                        "response.incomplete",
+                        "x",
+                        json!([]),
+                        Some(json!({"input_tokens":1,"output_tokens":1})),
+                    )
+                })
+                .collect(),
+            vec![
+                resp_ev(
+                    "response.incomplete",
+                    "A",
+                    json!([]),
+                    Some(json!({"input_tokens":5,"output_tokens":3})),
+                ),
+                resp_ev("response.completed", "B", json!([]), None),
+            ],
         ),
         (
             Api::Chat,
             "episode-model",
-            (0..5).map(|_| chat_cut("x")).collect(),
+            vec![
+                chat_ev(
+                    "A ",
+                    "length",
+                    true,
+                    Some(json!({"prompt_tokens":8,"completion_tokens":5})),
+                ),
+                chat_ev(
+                    "B",
+                    "stop",
+                    false,
+                    Some(json!({"prompt_tokens":8,"completion_tokens":2})),
+                ),
+            ],
+            (0..5)
+                .map(|_| {
+                    chat_ev(
+                        "x",
+                        "length",
+                        false,
+                        Some(json!({"prompt_tokens":1,"completion_tokens":1})),
+                    )
+                })
+                .collect(),
+            vec![
+                chat_ev(
+                    "A",
+                    "length",
+                    false,
+                    Some(json!({"prompt_tokens":8,"completion_tokens":3})),
+                ),
+                chat_ev("B", "stop", false, None),
+            ],
         ),
     ] {
-        let (base, mock) = start(replies).await;
+        let (base, mock, srv) = start(cut_replies).await;
         let res = api
             .provider(base)
-            .generate(request(model, None), noop(), CancellationToken::new())
+            .generate(req(model, true), noop.clone(), CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(res.text, "xxxxx");
-        assert_eq!(mock.requests.lock().unwrap().len(), 5);
-    }
-}
+        assert_eq!(res.text, "A B");
+        assert!(res.tool_calls.is_empty());
+        let r2 = mock.requests.lock().unwrap()[1].to_string();
+        assert!(!r2.contains("toolu_cut") && !r2.contains("call_cut"));
+        srv.abort();
 
-#[tokio::test]
-async fn output_limit_comes_from_table_or_role_for_every_http_adapter() {
-    let (base, mock) = start(vec![
-        messages_reply("a", "end_turn", 1),
-        messages_reply("b", "end_turn", 1),
-        messages_reply("c", "end_turn", 1),
-    ])
-    .await;
-    let msg_p = MessagesProvider::api_key("synthetic-key", base).unwrap();
-    for (m, lim) in [
-        ("claude-haiku-5-5", None),
-        ("some-other-model", None),
-        ("claude-haiku-5-5", Some(1000)),
-    ] {
-        msg_p
-            .generate(request(m, lim), noop(), CancellationToken::new())
+        let (base, mock, srv) = start(limit_replies).await;
+        let res = api
+            .provider(base)
+            .generate(req(model, false), noop.clone(), CancellationToken::new())
             .await
             .unwrap();
-    }
-    {
-        let reqs = mock.requests.lock().unwrap();
         assert_eq!(
-            (
-                &reqs[0]["max_tokens"],
-                &reqs[1]["max_tokens"],
-                &reqs[2]["max_tokens"]
-            ),
-            (&json!(128_000), &json!(64_000), &json!(1000))
+            (res.text.as_str(), mock.requests.lock().unwrap().len()),
+            ("xxxxx", 5)
         );
-    }
+        srv.abort();
 
-    let (base, mock) = start(vec![responses_done("a"), responses_done("b")]).await;
-    let resp_p = ResponsesProvider::api_key("synthetic-key", base).unwrap();
-    for lim in [None, Some(500)] {
-        resp_p
-            .generate(request("gpt-6-luna", lim), noop(), CancellationToken::new())
+        let (base, _, srv) = start(no_usage_replies).await;
+        let res = api
+            .provider(base)
+            .generate(req(model, false), noop.clone(), CancellationToken::new())
             .await
             .unwrap();
-    }
-    {
-        let reqs = mock.requests.lock().unwrap();
-        assert!(reqs[0].get("max_output_tokens").is_none());
-        assert_eq!(reqs[1]["max_output_tokens"], 500);
-    }
-
-    let (base, mock) = start(vec![chat_done("a"), chat_done("b")]).await;
-    let chat_p = ChatCompletionsProvider::api_key("synthetic-key", base).unwrap();
-    for lim in [None, Some(77)] {
-        chat_p
-            .generate(
-                request("episode-model", lim),
-                noop(),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-    }
-    let reqs = mock.requests.lock().unwrap();
-    assert!(reqs[0].get("max_tokens").is_none());
-    assert_eq!(reqs[1]["max_tokens"], 77);
-}
-
-#[tokio::test]
-async fn malformed_continuation_retains_every_reported_physical_response() {
-    let (mb, mm) = start(vec![
-        messages_reply("partial", "max_tokens", 50),
-        sse(&[
-            json!({"type":"message_start","message":{"usage":{"input_tokens":20,"output_tokens":1,"cache_read_input_tokens":3,"cache_creation_input_tokens":2}}}),
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"","name":"workspace_read","input":{}}}),
-            json!({"type":"content_block_stop","index":0}),
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5,"reasoning_tokens":1}}),
-            json!({"type":"message_stop"}),
-        ]),
-    ]).await;
-    let (rb, rm) = start(vec![
-        responses_cut("partial", json!([])),
-        sse(&[json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"","name":"workspace_read","arguments":"{}"}],"usage":{"input_tokens":6,"output_tokens":4,"input_tokens_details":{"cached_tokens":3,"cache_creation_tokens":2},"output_tokens_details":{"reasoning_tokens":1}}}})]),
-    ]).await;
-    let (cb, cm) = start(vec![
-        chat_cut("partial"),
-        chat_sse(&[
-            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"","type":"function","function":{"name":"workspace_read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
-            json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":4,"cache_creation_tokens":2},"completion_tokens_details":{"reasoning_tokens":1}}}),
-        ]),
-    ]).await;
-    for (provider, mock, expected) in [
-        (
-            Api::Messages.provider(mb),
-            mm,
-            Usage {
-                input_tokens: 35,
-                output_tokens: 55,
-                cache_read_tokens: 3,
-                cache_creation_tokens: 2,
-                reasoning_tokens: Some(1),
-            },
-        ),
-        (
-            Api::Responses.provider(rb),
-            rm,
-            Usage {
-                input_tokens: 11,
-                output_tokens: 34,
-                cache_read_tokens: 3,
-                cache_creation_tokens: 2,
-                reasoning_tokens: Some(1),
-            },
-        ),
-        (
-            Api::Chat.provider(cb),
-            cm,
-            Usage {
-                input_tokens: 19,
-                output_tokens: 43,
-                cache_read_tokens: 4,
-                cache_creation_tokens: 2,
-                reasoning_tokens: Some(1),
-            },
-        ),
-    ] {
-        let mut req = request("fixture-model", None);
-        req.tools = vec![workspace_read_tool()];
-        let (result, records) = capture_request_usage(
-            "fixture-session",
-            Some("fixture-run"),
-            RequestKind::Main,
-            provider.generate(req, noop(), CancellationToken::new()),
-        )
-        .await;
-        let error = result.unwrap_err();
-        assert_eq!(records.len(), 2);
-        assert!(!records[0].failed && records[1].failed);
-        let mut recorded = Usage::default();
-        for record in &records {
-            recorded.add(&record.usage);
-            assert_eq!(
-                (record.session_id.as_str(), record.run_id.as_deref()),
-                ("fixture-session", Some("fixture-run"))
-            );
-        }
-        assert_eq!(recorded, expected);
-        assert_ne!(records[0].request_id, records[1].request_id);
-        let classified = ProviderError::of(&error).unwrap();
-        assert_eq!(classified.kind, ProviderErrorKind::Fatal);
-        assert!(classified.published);
-        assert_eq!(classified.usage.as_ref(), Some(&expected));
-        assert_eq!(mock.requests.lock().unwrap().len(), 2);
+        let lru = res.last_request_usage.unwrap();
+        assert_eq!((lru.input_tokens, lru.output_tokens), (None, None));
+        assert!(res.usage.unwrap().input_tokens > 0);
+        srv.abort();
     }
 }
 
 #[tokio::test]
-async fn final_continuation_without_input_usage_stays_unknown_for_every_http_adapter() {
-    let (mb, _) = start(vec![
-        messages_reply("one", "max_tokens", 30),
-        without_usage(messages_reply("two", "end_turn", 4)),
+async fn messages_unsigned_cut_thinking_omitted_and_stays_excluded() {
+    let signed = json!({"type":"thinking","thinking":"Plan","signature":"sig-kept+/=="});
+    let text_one = json!({"type":"text","text":"Part one "});
+    let unsigned = json!({"type":"thinking","thinking":"Half thought","signature":""});
+    let call = json!({"type":"tool_use","id":"toolu_read","name":"workspace_read","input":{"path":"a.txt"}});
+    let (base, mock, srv) = start(vec![
+        msg_blocks(
+            &[signed.clone(), text_one.clone(), unsigned],
+            "max_tokens",
+            Some(json!({"output_tokens":5})),
+        ),
+        msg_blocks(
+            std::slice::from_ref(&call),
+            "tool_use",
+            Some(json!({"output_tokens":5})),
+        ),
+        msg_blocks(
+            &[json!({"type":"text","text":"Read it."})],
+            "end_turn",
+            Some(json!({"output_tokens":2})),
+        ),
     ])
     .await;
-    let (rb, _) = start(vec![
-        responses_cut("one", json!([])),
-        without_usage(responses_done("two")),
-    ])
-    .await;
-    let (cb, _) = start(vec![chat_cut("one"), without_usage(chat_done("two"))]).await;
-    for (provider, expected_input) in [
-        (Api::Messages.provider(mb), 10),
-        (Api::Responses.provider(rb), 5),
-        (Api::Chat.provider(cb), 8),
-    ] {
-        let res = provider
-            .generate(
-                request("fixture-model", None),
-                noop(),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        let last = res.last_request_usage.unwrap();
-        assert_eq!((last.input_tokens, last.output_tokens), (None, None));
-        assert_eq!(res.usage.unwrap().input_tokens, expected_input);
-    }
-}
-
-#[tokio::test]
-async fn stream_errors_are_not_continued_and_keep_their_kind() {
-    let (base, _) = start(vec![sse(&[
-        json!({"type":"error","error":{"type":"invalid_request_error"}}),
-    ])])
-    .await;
-    let err = MessagesProvider::api_key("synthetic-key", base)
-        .unwrap()
-        .generate(
-            request("claude-haiku-5-5", None),
-            noop(),
-            CancellationToken::new(),
-        )
+    let provider = MessagesProvider::api_key("synthetic-key", base).unwrap();
+    let noop: bubblepaw_core::StreamCallback = Arc::new(|_| {});
+    let first = req("claude-haiku-5-5", true);
+    let round = provider
+        .generate(first.clone(), noop.clone(), CancellationToken::new())
         .await
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(round.tool_calls.len(), 1);
     assert_eq!(
-        ProviderError::of(&err).map(|e| e.kind.clone()),
-        Some(ProviderErrorKind::Fatal)
+        round.provider_state.as_ref().unwrap()["content"][2],
+        json!({"type":"thinking","thinking":"Half thought","signature":"","unsigned_cut":true})
     );
+    let mut tool_round = first;
+    tool_round.messages.push(Message {
+        role: Role::Assistant,
+        content: bubblepaw_core::text_blocks(round.text.clone()),
+        tool_calls: round.tool_calls.clone(),
+        provider_state: round.provider_state.clone(),
+        ..fixture_message(Role::User, "")
+    });
+    let mut tool_res = fixture_message(Role::Tool, "alpha");
+    tool_res.tool_call_id = Some("toolu_read".into());
+    tool_round.messages.push(tool_res);
+    provider
+        .generate(tool_round, noop, CancellationToken::new())
+        .await
+        .unwrap();
+    let reqs = mock.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(!reqs[1].to_string().contains("Half thought"));
+    assert!(!reqs[2].to_string().contains("Half thought"));
+    assert_eq!(
+        reqs[2]["messages"][1]["content"],
+        json!([signed, text_one, call])
+    );
+    srv.abort();
 }

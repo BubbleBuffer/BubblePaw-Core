@@ -1,8 +1,12 @@
 use super::*;
 use crate::config::Override;
-use bubblepaw_core::{CancellationToken, ProviderError, ProviderErrorKind, ToolDefinition};
+use bubblepaw_core::{CancellationToken, ToolDefinition};
 use serde_json::json;
 use std::path::Path;
+
+fn noop() -> bubblepaw_core::StreamCallback {
+    Arc::new(|_| {})
+}
 
 fn scripted_config(workspace: &Path, provider: &str, model: &str) -> EffectiveConfig {
     let providers: toml::Value =
@@ -27,8 +31,8 @@ fn scripted_request(model: &str) -> ModelRequest {
         model: model.to_owned(),
         tools: vec![ToolDefinition {
             name: "js".into(),
-            description: "Synthetic code surface; calls are never executed".into(),
-            input_schema: json!({"type":"object"}),
+            description: "Synthetic tool".into(),
+            input_schema: json!({"type": "object"}),
             read_only: true,
             approval: Default::default(),
         }],
@@ -36,112 +40,107 @@ fn scripted_request(model: &str) -> ModelRequest {
     }
 }
 
+fn apply(live: &LiveProviderConfig, next: EffectiveConfig) {
+    let _u = live.lock_update().unwrap();
+    live.apply_prepared(live.prepare(next).unwrap());
+}
+
 #[tokio::test]
-async fn retained_request_binding_keeps_its_model_and_provider_generation() {
-    let directory = tempfile::tempdir().unwrap();
-    let initial = scripted_config(directory.path(), "demo", "first");
-    let live = Arc::new(LiveProviderConfig::new(initial).unwrap());
-    let (old_model, old_provider) = live.request_binding();
+async fn retained_request_binding_and_account_reload_preserve_generation_and_attribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let live =
+        Arc::new(LiveProviderConfig::new(scripted_config(dir.path(), "demo", "first")).unwrap());
+    let (old_model, old_p) = live.request_binding();
     assert_eq!(old_model, "demo/first");
 
-    let next = scripted_config(directory.path(), "replacement", "second");
-    {
-        let _update = live.lock_update().unwrap();
-        live.apply_prepared(live.prepare(next).unwrap());
-    }
-    let (new_model, new_provider) = live.request_binding();
+    apply(&live, scripted_config(dir.path(), "replacement", "second"));
+    let (new_model, new_p) = live.request_binding();
     assert_eq!(new_model, "replacement/second");
-    assert_eq!(old_provider.models()[0].id, "demo/scripted");
-    assert_eq!(new_provider.models()[0].id, "replacement/scripted");
+    assert_eq!(
+        (old_p.models()[0].id.as_str(), new_p.models()[0].id.as_str()),
+        ("demo/scripted", "replacement/scripted")
+    );
 
-    // Context preparation may finish after the old route is removed. The
-    // retained binding still dispatches using its own matching registry.
-    let reply = old_provider
+    assert_eq!(
+        old_p
+            .generate(
+                scripted_request(&old_model),
+                noop(),
+                CancellationToken::new()
+            )
+            .await
+            .unwrap()
+            .tool_calls
+            .len(),
+        1
+    );
+    let err = live
         .generate(
             scripted_request(&old_model),
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(reply.tool_calls.len(), 1);
-    let error = live
-        .generate(
-            scripted_request(&old_model),
-            Arc::new(|_| {}),
+            noop(),
             CancellationToken::new(),
         )
         .await
         .unwrap_err();
     assert_eq!(
-        ProviderError::of(&error).map(|error| &error.kind),
+        ProviderError::of(&err).map(|e| &e.kind),
         Some(&ProviderErrorKind::Fatal)
     );
-    let reply = new_provider
-        .generate(
-            scripted_request(&new_model),
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(reply.tool_calls.len(), 1);
-}
+    assert_eq!(
+        new_p
+            .generate(
+                scripted_request(&new_model),
+                noop(),
+                CancellationToken::new()
+            )
+            .await
+            .unwrap()
+            .tool_calls
+            .len(),
+        1
+    );
 
-#[tokio::test]
-async fn account_reload_preserves_the_inflight_generation_attribution() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut options = scripted_config(directory.path(), "demo", "model").load_options();
-    options
-        .cli
+    let mut opts = scripted_config(dir.path(), "demo", "model").load_options();
+    opts.cli
         .push(Override::set("providers.demo.account=original").unwrap());
     let live =
-        Arc::new(LiveProviderConfig::new(EffectiveConfig::load(options.clone()).unwrap()).unwrap());
+        Arc::new(LiveProviderConfig::new(EffectiveConfig::load(opts.clone()).unwrap()).unwrap());
     let (model, old) = live.request_binding();
-    options
-        .cli
+    opts.cli
         .push(Override::set("providers.demo.account=replacement").unwrap());
-    {
-        let _update = live.lock_update().unwrap();
-        live.apply_prepared(
-            live.prepare(EffectiveConfig::load(options).unwrap())
-                .unwrap(),
-        );
-    }
+    apply(&live, EffectiveConfig::load(opts).unwrap());
     let (_, new) = live.request_binding();
-    let (result, rows) = bubblepaw_core::capture_request_usage(
+    let (res, rows) = bubblepaw_core::capture_request_usage(
         "session",
         None,
         bubblepaw_core::RequestKind::Main,
         async {
-            old.generate(
-                scripted_request(&model),
-                Arc::new(|_| {}),
-                CancellationToken::new(),
-            )
-            .await?;
-            new.generate(
-                scripted_request(&model),
-                Arc::new(|_| {}),
-                CancellationToken::new(),
-            )
-            .await?;
+            old.generate(scripted_request(&model), noop(), CancellationToken::new())
+                .await?;
+            new.generate(scripted_request(&model), noop(), CancellationToken::new())
+                .await?;
             Ok::<_, anyhow::Error>(())
         },
     )
     .await;
-    result.unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].account, "original");
-    assert_eq!(rows[1].account, "replacement");
-    assert!(rows.iter().all(|row| row.provider == "demo"));
+    res.unwrap();
+    assert_eq!(
+        (
+            rows.len(),
+            rows[0].account.as_str(),
+            rows[1].account.as_str()
+        ),
+        (2, "original", "replacement")
+    );
+    assert!(rows.iter().all(|r| r.provider == "demo"));
 }
 
 #[tokio::test]
-async fn initial_vendor_namespace_uses_default_and_canonical_role_references() {
-    let directory = tempfile::tempdir().unwrap();
-    let config = scripted_config(directory.path(), "demo", "vendor/model");
-    let live = Arc::new(LiveProviderConfig::new(config).unwrap());
+async fn vendor_namespace_canonicalization_and_removed_main_route_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = Arc::new(
+        LiveProviderConfig::new(scripted_config(dir.path(), "demo", "vendor/model")).unwrap(),
+    );
     let (model, provider) = live.request_binding();
     assert_eq!(model, "demo/vendor/model");
     assert!(
@@ -152,22 +151,16 @@ async fn initial_vendor_namespace_uses_default_and_canonical_role_references() {
             .models
             .contains(&model)
     );
-    // No built-in approver: it stays empty until configured.
     assert!(live.snapshot().settings.roles.approver.models.is_empty());
     provider
-        .generate(
-            scripted_request(&model),
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        )
+        .generate(scripted_request(&model), noop(), CancellationToken::new())
         .await
         .unwrap();
 
-    let next = scripted_config(directory.path(), "replacement", "vendor/next");
-    {
-        let _update = live.lock_update().unwrap();
-        live.apply_prepared(live.prepare(next).unwrap());
-    }
+    apply(
+        &live,
+        scripted_config(dir.path(), "replacement", "vendor/next"),
+    );
     let (model, provider) = live.request_binding();
     assert_eq!(model, "replacement/vendor/next");
     assert!(
@@ -179,61 +172,36 @@ async fn initial_vendor_namespace_uses_default_and_canonical_role_references() {
             .contains(&model)
     );
     provider
-        .generate(
-            scripted_request(&model),
-            Arc::new(|_| {}),
-            CancellationToken::new(),
-        )
+        .generate(scripted_request(&model), noop(), CancellationToken::new())
         .await
         .unwrap();
-    let error = live
+    let err = live
         .generate(
             scripted_request("vendor/next"),
-            Arc::new(|_| {}),
+            noop(),
             CancellationToken::new(),
         )
         .await
         .unwrap_err();
     assert_eq!(
-        ProviderError::of(&error).map(|error| &error.kind),
+        ProviderError::of(&err).map(|e| &e.kind),
         Some(&ProviderErrorKind::Fatal)
     );
-}
 
-#[test]
-fn removed_main_route_cannot_become_a_vendor_namespace_on_later_reload() {
-    let directory = tempfile::tempdir().unwrap();
-    let initial = scripted_config(directory.path(), "demo", "first");
-    let live = LiveProviderConfig::new(initial).unwrap();
-    {
-        let _update = live.lock_update().unwrap();
-        live.apply_prepared(
-            live.prepare(scripted_config(directory.path(), "replacement", "second"))
-                .unwrap(),
-        );
-    }
-    let removed_main = scripted_config(directory.path(), "replacement", "demo/first");
+    let live = LiveProviderConfig::new(scripted_config(dir.path(), "demo", "first")).unwrap();
+    apply(&live, scripted_config(dir.path(), "replacement", "second"));
+    let removed_main = scripted_config(dir.path(), "replacement", "demo/first");
     let serving = live.snapshot();
-    let error = live
-        .prepare(removed_main.clone())
-        .err()
-        .expect("removed route must reject");
+    let err = live.prepare(removed_main.clone()).err().unwrap();
     assert_eq!(
-        ProviderError::of(&error).map(|error| &error.kind),
+        ProviderError::of(&err).map(|e| &e.kind),
         Some(&ProviderErrorKind::Fatal)
     );
-    assert!(error.to_string().contains("route demo"));
-    assert!(Arc::ptr_eq(&serving, &live.snapshot()));
-    {
-        let _update = live.lock_update().unwrap();
-        live.apply_prepared(
-            live.prepare(scripted_config(directory.path(), "replacement", "third"))
-                .unwrap(),
-        );
-    }
+    assert!(err.to_string().contains("route demo") && Arc::ptr_eq(&serving, &live.snapshot()));
+    apply(&live, scripted_config(dir.path(), "replacement", "third"));
     assert!(live.prepare(removed_main).is_err());
     assert!(
-        live.prepare(scripted_config(directory.path(), "demo", "first"))
+        live.prepare(scripted_config(dir.path(), "demo", "first"))
             .is_ok()
     );
 }

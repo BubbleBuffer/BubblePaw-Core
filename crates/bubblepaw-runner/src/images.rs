@@ -293,22 +293,19 @@ mod projection_tests {
             )?,
         );
         let wrapper = ImageProvider::new(chat.clone(), store.clone());
-        let message = Message {
+        let assistant = Message {
             id: "assistant".into(),
             session_id: session.clone(),
             role: Role::Assistant,
-            origin: None,
-            content: bubblepaw_core::text_blocks("Reading the image."),
+            content: text_blocks("Reading the image."),
             tool_calls: vec![ToolCall {
                 id: "read-image".into(),
                 name: "read".into(),
                 arguments: json!({"path":"image.png"}),
             }],
-            tool_call_id: None,
             provider_state: Some(
                 json!({"adapter":"chat-completions","message_fields":{"reasoning_content":"native reasoning"}}),
             ),
-            is_error: false,
             created_at: "2026-10-18T00:00:00Z".into(),
             ..Default::default()
         };
@@ -318,12 +315,12 @@ mod projection_tests {
                 Message {
                     id: "user".into(),
                     role: Role::User,
-                    content: bubblepaw_core::text_blocks("Inspect image.png"),
+                    content: text_blocks("Inspect image.png"),
                     tool_calls: vec![],
                     provider_state: None,
-                    ..message.clone()
+                    ..assistant.clone()
                 },
-                message.clone(),
+                assistant.clone(),
                 Message {
                     id: "image-result".into(),
                     role: Role::Tool,
@@ -331,7 +328,7 @@ mod projection_tests {
                     tool_call_id: Some("read-image".into()),
                     provider_state: None,
                     content: blocks_with_images("image read".into(), &[image]),
-                    ..message
+                    ..assistant
                 },
             ],
             ..Default::default()
@@ -346,10 +343,12 @@ mod projection_tests {
         })?;
         assert_eq!(
             wrapper.estimate_input_tokens(&request, &|input| {
-                assert_eq!(input, &*expected.borrow());
                 let wire = input.to_string();
-                assert!(wire.contains("native reasoning"));
-                assert!(wire.contains("data:image/png;base64,"));
+                assert!(
+                    input == &*expected.borrow()
+                        && wire.contains("native reasoning")
+                        && wire.contains("data:image/png;base64,")
+                );
                 123
             })?,
             Some(123)

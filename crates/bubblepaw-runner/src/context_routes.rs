@@ -265,14 +265,14 @@ mod tests {
     }
     fn observed() -> (ContextRoute, Arc<Sink>) {
         let sink = Arc::new(Sink::default());
-        let observation = Observation {
+        let obs = Observation {
             sink: sink.clone(),
             mode: ObservationMode::Contents,
             max_payload_bytes: usize::MAX,
         };
         (
             ContextRoute {
-                observation: Arc::new(Mutex::new(Some(observation))),
+                observation: Arc::new(Mutex::new(Some(obs))),
                 ..Default::default()
             },
             sink,
@@ -285,51 +285,68 @@ mod tests {
                 role: Role::User,
                 content: bubblepaw_core::text_blocks("history-secret"),
                 provider_state: Some(serde_json::json!({"signature":"native-secret"})),
-                id: String::new(),
-                session_id: String::new(),
-                origin: None,
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                is_error: false,
-                created_at: String::new(),
                 ..Default::default()
             }],
             ..Default::default()
         }
     }
 
-    #[tokio::test]
-    async fn route_builds_once_and_keeps_child_and_operation_lineages_separate() {
-        let (parent, sink) = observed();
-        let request = request();
-        let before = serde_json::to_vec(&request).unwrap();
-        let built = parent.build_side(request.clone(), "root", "approver", None);
-        assert_eq!(serde_json::to_vec(&built).unwrap(), before);
-        parent.build_side(request.clone(), "root", "approver", None);
-        parent.build_side(request.clone(), "child", "approver", None);
-        parent.build_side(request.clone(), "root", "summary", None);
-        let records = sink.0.lock().unwrap();
-        assert_eq!(records.len(), 4);
-        assert!(
-            records
-                .iter()
-                .all(|r| r.kind == "context_built" && r.payload.is_none())
-        );
-        assert_eq!(records[0].metrics["classification"]["kind"], "first");
-        assert_eq!(records[1].metrics["classification"]["kind"], "append");
-        assert_eq!(records[2].metrics["classification"]["kind"], "first");
-        assert_eq!(records[3].metrics["classification"]["kind"], "first");
-        let serialized = serde_json::to_string(&*records).unwrap();
-        assert!(!serialized.contains("secret"));
-    }
-
     #[test]
-    fn untraced_side_calls_are_logged_with_their_usage() {
+    fn route_lineages_redaction_forks_and_untraced_usage() {
+        let (parent, sink) = observed();
+        let req = request();
+        let before = serde_json::to_vec(&req).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&parent.build_side(req.clone(), "root", "approver", None)).unwrap(),
+            before
+        );
+        parent.build_side(req.clone(), "root", "approver", None);
+        parent.build_side(req.clone(), "child", "approver", None);
+        parent.build_side(req.clone(), "root", "summary", None);
+        let second = ContextRoute {
+            ledger: parent.ledger.clone(),
+            observation: parent.observation.clone(),
+            ..Default::default()
+        };
+        assert!(
+            parent
+                .build(req.clone(), "", "decider:approve", &[])
+                .session_id
+                .is_empty()
+        );
+        second.build(req.clone(), "", "decider:approve", &[]);
+        {
+            let records = sink.0.lock().unwrap();
+            let kinds: Vec<_> = records
+                .iter()
+                .map(|r| r.metrics["classification"]["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                kinds,
+                ["first", "append", "first", "first", "first", "first"]
+            );
+            assert!(
+                records
+                    .iter()
+                    .all(|r| r.kind == "context_built" && r.payload.is_none())
+            );
+            assert_ne!(records[4].scope.session_id, records[5].scope.session_id);
+            assert!(!serde_json::to_string(&*records).unwrap().contains("secret"));
+        }
+        parent.record_fork("root", &req, &[0]);
+        let mut changed = req.clone();
+        changed.messages[0].set_text("changed");
+        assert!(
+            parent.fork_cold("root", &req) == [0]
+                && parent.fork_cold("child", &req).is_empty()
+                && parent.fork_cold("root", &changed).is_empty()
+        );
+
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_data_dir(dir.path()).unwrap();
         let route = ContextRoute::default();
         route.attach_store(&store);
-        route.build_side(request(), "s", "decider:choice", None);
+        route.build_side(req, "s", "decider:choice", None);
         let response = ModelResponse {
             usage: Some(Usage {
                 input_tokens: 40,
@@ -341,42 +358,12 @@ mod tests {
         };
         route.finish_response("s", "decider:choice", "m", &response);
         let rows = store.model_requests("s").unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].lineage, "decider:choice");
-        assert_eq!(rows[0].provider, "go");
-        assert_eq!(rows[0].cached_tokens, Some(30));
-        assert_eq!(rows[0].uncached_tokens, Some(10));
-    }
-
-    #[test]
-    fn immutable_fork_annotations_follow_exact_capture() {
-        let route = ContextRoute::default();
-        let request = request();
-        route.record_fork("root", &request, &[0]);
-        assert_eq!(route.fork_cold("root", &request), [0]);
-        assert!(route.fork_cold("child", &request).is_empty());
-        let mut changed = request.clone();
-        let text = changed.messages[0].text().into_owned() + " next capture";
-        changed.messages[0].set_text(text);
-        assert!(route.fork_cold("root", &changed).is_empty());
-    }
-    #[test]
-    fn sessionless_adapter_instances_have_separate_diagnostic_lineage() {
-        let (first, sink) = observed();
-        let second = ContextRoute {
-            ledger: first.ledger.clone(),
-            observation: first.observation.clone(),
-            ..Default::default()
-        };
-        let result = first.build(request(), "", "decider:approve", &[]);
-        assert!(result.session_id.is_empty());
-        second.build(request(), "", "decider:approve", &[]);
-        let records = sink.0.lock().unwrap();
-        assert_ne!(records[0].scope.session_id, records[1].scope.session_id);
         assert!(
-            records
-                .iter()
-                .all(|r| r.metrics["classification"]["kind"] == "first")
+            rows.len() == 1
+                && rows[0].lineage == "decider:choice"
+                && rows[0].provider == "go"
+                && rows[0].cached_tokens == Some(30)
+                && rows[0].uncached_tokens == Some(10)
         );
     }
 }

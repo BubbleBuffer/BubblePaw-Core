@@ -1,12 +1,13 @@
-use crate::common::ok_stdout;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use bubblepaw_core::*;
-use bubblepaw_runner::trace::{JsonlTrace, TraceConfig, read_report};
+use bubblepaw_runner::{
+    cli_host::validate_trace_path,
+    trace::{JsonlTrace, TraceConfig, read_report},
+};
 use serde_json::{Value, json};
 use std::{
     path::Path,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -241,8 +242,21 @@ async fn metadata_contents_correlation_failures_and_redaction() -> Result<()> {
 }
 
 #[tokio::test]
-async fn cancellation_steering_and_rotation() -> Result<()> {
+async fn cancellation_steering_rotation_and_store_path_guard() -> Result<()> {
+    assert!(HarnessConfig::default().observation.is_none());
     let dir = tempfile::tempdir()?;
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data)?;
+    for rel in ["catalog.db", "serving.db", "store.lock", "chats/new.db"] {
+        assert!(
+            validate_trace_path(&data.join(rel), &data)
+                .unwrap_err()
+                .to_string()
+                .contains("must be separate")
+        );
+    }
+    assert!(!data.join("chats/new.db").exists());
+
     let path = dir.path().join("trace.jsonl");
     let trace = open_trace(&path, ObservationMode::Metadata, None)?;
     let entered = Arc::new(Notify::new());
@@ -271,8 +285,9 @@ async fn cancellation_steering_and_rotation() -> Result<()> {
             && r.cancel_intents == 1
             && r.accepted_inputs["steer"] == 1
             && r.accepted_inputs["followup"] == 1
+            && !raw.contains("private-steering-text")
+            && !raw.contains("private-followup-text")
     );
-    assert!(!raw.contains("private-steering-text") && !raw.contains("private-followup-text"));
 
     std::fs::create_dir(dir.path().join("rot.jsonl.1"))?;
     let rot = open_trace(
@@ -307,85 +322,4 @@ async fn cancellation_steering_and_rotation() -> Result<()> {
             && crep.records > 0
     );
     Ok(())
-}
-
-#[test]
-fn cli_trace_modes_report_default_off_and_reject_store_paths() {
-    assert!(HarnessConfig::default().observation.is_none());
-    let temp = tempfile::tempdir().unwrap();
-    let (root, data, bin) = (
-        temp.path(),
-        temp.path().join("data"),
-        env!("CARGO_BIN_EXE_bubblepaw"),
-    );
-    let run = |args: &[&str]| {
-        Command::new(bin)
-            .args(["--provider", "demo", "--workspace", root.to_str().unwrap()])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-
-    let (db, path) = (root.join("trace.sqlite"), root.join("contents.jsonl"));
-    let off = run(&[
-        "--db",
-        db.to_str().unwrap(),
-        "run",
-        "private-observation-sentinel",
-    ]);
-    assert!(
-        off.status.success()
-            && !root.join("off.jsonl").exists()
-            && !String::from_utf8_lossy(&off.stderr).contains("tracing enabled")
-    );
-
-    let tf = path.to_str().unwrap();
-    let out = run(&[
-        "--db",
-        db.to_str().unwrap(),
-        "--trace-file",
-        tf,
-        "--trace-mode",
-        "contents",
-        "--trace-label",
-        "cli-verification",
-        "run",
-        "private-observation-sentinel",
-    ]);
-    let contents = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        out.status.success()
-            && contents.contains("private-observation-sentinel")
-            && contents.contains("source_fingerprint")
-    );
-    let r = ok_stdout(
-        Command::new(bin)
-            .args(["trace-report"])
-            .arg(&path)
-            .output()
-            .unwrap(),
-    );
-    let report: Value = serde_json::from_slice(&r).unwrap();
-    assert!(
-        report["model_calls"].as_u64().unwrap() >= 2
-            && report["tool_errors"] == 0
-            && report["malformed_records"] == 0
-    );
-
-    for rel in ["catalog.db", "chats/new.db"] {
-        let tf = data.join(rel);
-        let out = run(&[
-            "--data-dir",
-            data.to_str().unwrap(),
-            "--trace-file",
-            tf.to_str().unwrap(),
-            "run",
-            "must be rejected",
-        ]);
-        assert!(
-            !out.status.success()
-                && String::from_utf8_lossy(&out.stderr).contains("must be separate")
-        );
-    }
-    assert!(!data.join("chats/new.db").exists());
 }

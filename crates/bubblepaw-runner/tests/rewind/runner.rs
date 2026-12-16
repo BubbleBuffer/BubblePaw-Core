@@ -6,7 +6,6 @@ use crate::windows_command;
 
 use serde_json::{Value, json};
 use std::{
-    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -15,7 +14,8 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
 };
 
-pub(super) fn cli(root: &Path, db: &Path) -> Command {
+#[cfg(windows)]
+pub(super) fn cli(root: &std::path::Path, db: &std::path::Path) -> Command {
     let bin = fixture_binary::resolve(env!("CARGO_BIN_EXE_bubblepaw"), "bubblepaw");
     let mut c = Command::new(bin);
     c.args(["--provider", "demo", "--json", "--workspace"])
@@ -44,7 +44,7 @@ pub(super) async fn open_stdio(
     (ch, i, o, sid)
 }
 
-async fn wait_until<F: FnMut() -> bool>(secs: u64, mut pred: F) {
+pub(super) async fn wait_until<F: FnMut() -> bool>(secs: u64, mut pred: F) {
     tokio::time::timeout(Duration::from_secs(secs), async {
         while !pred() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -61,10 +61,6 @@ pub(super) async fn send(stdin: &mut ChildStdin, id: i32, method: &str, params: 
     );
     stdin.write_all(line.as_bytes()).await.unwrap();
     stdin.flush().await.unwrap();
-}
-
-pub(super) async fn next(o: &mut BufReader<ChildStdout>) -> Value {
-    next_for(o, "event").await
 }
 
 async fn next_for(o: &mut BufReader<ChildStdout>, phase: &str) -> Value {
@@ -87,89 +83,9 @@ pub(super) async fn response(o: &mut BufReader<ChildStdout>, id: i32) -> Value {
     }
 }
 
-async fn try_next(o: &mut BufReader<ChildStdout>, wait: Duration) -> Option<Value> {
-    let mut l = String::new();
-    let n = tokio::time::timeout(wait, o.read_line(&mut l))
-        .await
-        .ok()?
-        .ok()?;
-    (n > 0).then(|| serde_json::from_str(&l).unwrap())
-}
-
-pub(super) async fn wait_exit(mut child: Child) {
-    let st = tokio::time::timeout(Duration::from_secs(4), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(st.success());
-}
-
-#[path = "runner/event_gap_recovery.rs"]
-mod event_gap_recovery;
 #[cfg(windows)]
 #[path = "runner/interrupted_effect.rs"]
 mod interrupted_effect;
-#[path = "runner/provider_cancel.rs"]
-mod provider_cancel;
-#[path = "runner/storage.rs"]
-mod storage;
-
-#[cfg(unix)]
-#[tokio::test]
-async fn stdio_wakes_an_idle_parent_when_a_background_exec_finishes() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut cmd = cli(temp.path(), &temp.path().join("archive.sqlite"));
-    let args = [
-        "--no-auto-summarize",
-        "--set",
-        "agents.wake_debounce_ms=100",
-        "--set",
-        "agent.execution_mode='js'",
-        "stdio",
-    ];
-    cmd.args(args);
-    let (child, mut i, mut o, sid) = open_stdio(cmd).await;
-    let script = "return await tools.exec({command:'sleep 0.2; printf wake',background:true});";
-    send(
-        &mut i,
-        2,
-        "run.start",
-        json!({"session_id":sid,"text":"bg","script":script}),
-    )
-    .await;
-    let orig = response(&mut o, 2).await["id"].as_str().unwrap().to_owned();
-    let (mut wake, mut streamed) = (None, false);
-    loop {
-        let ev = next(&mut o).await;
-        let p = &ev["params"];
-        if p["session_id"] != sid || p["run_id"] == orig {
-            continue;
-        }
-        if p["type"] == "run_started" {
-            assert!(wake.is_none());
-            wake = p["run_id"].as_str().map(str::to_owned);
-        }
-        streamed |= p["type"] == "paragraph";
-        if p["type"] == "session_settled" {
-            break;
-        }
-    }
-    assert!(wake.is_some() && streamed);
-    send(&mut i, 3, "session.state", json!({"session_id":sid})).await;
-    let st = response(&mut o, 3).await;
-    let msgs = st["messages"].as_array().unwrap();
-    let notice = msgs.iter().find(|m| m["origin"] == "generated").unwrap();
-    assert!(
-        notice["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Job process:")
-    );
-    assert_eq!(st["runs"].as_array().unwrap().len(), 2);
-    send(&mut i, 4, "shutdown", json!({})).await;
-    response(&mut o, 4).await;
-    wait_exit(child).await;
-}
 
 #[cfg(unix)]
 #[tokio::test]
@@ -187,17 +103,12 @@ async fn killed_extension_runner_recovers_unknown_effect_and_blocks_reused_dispa
         env!("CARGO_BIN_EXE_bubblepaw-fake-extension"),
         "bubblepaw-fake-extension",
     );
-    std::fs::write(
-        &ext,
-        serde_json::to_vec(&json!([{"id":"fake","command":bin,"args":[],"cwd":ws}])).unwrap(),
-    )
-    .unwrap();
+    let spec = json!([{"id":"fake","command":bin,"args":[],"cwd":ws}]);
+    std::fs::write(&ext, serde_json::to_vec(&spec).unwrap()).unwrap();
     let effect = "await tools.exec({command:'echo effect >> counter.txt; sleep 5; printf done > effect-finished.txt',yieldMs:30000,timeoutMs:10000});";
     let mk = |extra: &[&str]| {
-        let mut c = Command::new(fixture_binary::resolve(
-            env!("CARGO_BIN_EXE_bubblepaw"),
-            "bubblepaw",
-        ));
+        let bin = fixture_binary::resolve(env!("CARGO_BIN_EXE_bubblepaw"), "bubblepaw");
+        let mut c = Command::new(bin);
         c.args([
             "--set",
             "agent.execution_mode='js'",

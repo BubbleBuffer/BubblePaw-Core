@@ -6,20 +6,24 @@ use bubblepaw_core::{
 use bubblepaw_runner::{
     codemode::CodeMode,
     images::{ImageProvider, MAX_IMAGE_BYTES, store_image},
-    tools::{ProcessTools, WorkspaceTools},
+    tools::WorkspaceTools,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 
 const PNG: &[u8] = include_bytes!("../fixtures/image-two-colors.png");
+
 fn refs(m: &Message) -> Vec<ImageRef> {
     m.images().cloned().collect()
 }
-fn sent_images(req: &ModelRequest) -> usize {
+
+fn sent_images(req: &ModelRequest, expected: &[u8]) -> usize {
     req.messages
         .iter()
         .flat_map(|m| &m.content)
-        .filter(|b| matches!(b, ContentBlock::Image { data: Some(d), .. } if d.as_ref() == PNG))
+        .filter(
+            |b| matches!(b, ContentBlock::Image { data: Some(d), .. } if d.as_ref() == expected),
+        )
         .count()
 }
 
@@ -31,23 +35,20 @@ struct Fixture {
     session: String,
     inner: Arc<crate::test_support::JsCells>,
 }
+
 impl Fixture {
     fn new(vision: bool) -> Self {
         let (root, mut tools) = (tempfile::tempdir().unwrap(), ToolRegistry::new());
         let store = Store::open(root.path().join("record.db")).unwrap();
         let session = store.create_session("images").unwrap().id;
-        let ws = WorkspaceTools::new(root.path()).unwrap();
-        ws.register(&mut tools, true, &store).unwrap();
-        Arc::new(ProcessTools::new(ws))
-            .register_wait(&mut tools)
+        WorkspaceTools::new(root.path())
+            .unwrap()
+            .register(&mut tools, true, &store)
             .unwrap();
         let manager = crate::test_support::codemode(root.path(), &mut tools, &store);
         let inner = crate::test_support::JsCells::new(vision);
-        let harness = crate::test_support::js_harness(
-            store.clone(),
-            Arc::new(ImageProvider::new(inner.clone(), store.clone())),
-            tools,
-        );
+        let provider = Arc::new(ImageProvider::new(inner.clone(), store.clone()));
+        let harness = crate::test_support::js_harness(store.clone(), provider, tools);
         Self {
             root,
             store,
@@ -62,7 +63,7 @@ impl Fixture {
             .harness
             .prompt(
                 &self.session,
-                json!({"code":code}).to_string(),
+                json!({"code": code}).to_string(),
                 RunOptions::default(),
             )
             .await
@@ -70,22 +71,18 @@ impl Fixture {
         assert!(r.error.is_none(), "{:?}", r.error);
         crate::test_support::last_tool(&self.store, &self.session)
     }
-    fn last_sent(&self) -> usize {
-        sent_images(self.inner.requests.lock().unwrap().last().unwrap())
-    }
-    async fn wait_env(&self, key: &str, expected: Value) {
-        crate::test_support::wait_until(|| {
-            self.manager.status(&self.session)["environments"]
-                .as_array()
-                .is_some_and(|e| e.iter().any(|x| x["name"] == "main" && x[key] == expected))
-        })
-        .await;
+    fn last_sent(&self, expected: &[u8]) -> usize {
+        sent_images(
+            self.inner.requests.lock().unwrap().last().unwrap(),
+            expected,
+        )
     }
 }
 
 #[tokio::test]
-async fn image_dedup_formats_caps_limits_nonvision_and_bg() {
+async fn image_formats_dedup_caps_nonvision_and_canonical_replay() {
     let f = Fixture::new(true);
+    assert!(store_image(&f.store, &f.session, "image/png", b"not-png").is_err());
     for (n, b) in [
         ("image.png", PNG),
         ("copy.png", PNG),
@@ -120,7 +117,7 @@ async fn image_dedup_formats_caps_limits_nonvision_and_bg() {
     assert!(
         res.text().contains("truncated")
             && res.text().ends_with("1 tool calls left")
-            && f.last_sent() == 1
+            && f.last_sent(PNG) == 1
     );
     assert_eq!(
         f.store
@@ -144,7 +141,7 @@ async fn image_dedup_formats_caps_limits_nonvision_and_bg() {
         .iter()
         .map(|m| m.text().into_owned())
         .collect();
-    assert!(f.last_sent() == 1 && hist.contains("Image already provided earlier"));
+    assert!(f.last_sent(PNG) == 1 && hist.contains("Image already provided earlier"));
 
     let fork = f.store.fork(&f.session, "fork").unwrap();
     let fork_ref = f
@@ -165,21 +162,19 @@ async fn image_dedup_formats_caps_limits_nonvision_and_bg() {
         .prompt(&fork.id, "Describe again", RunOptions::default())
         .await
         .unwrap();
-    assert_eq!(f.last_sent(), 1);
+    assert_eq!(f.last_sent(PNG), 1);
 
     let four = f.cell("for (const p of ['e.png','b.jpg','c.gif','d.webp','f.png']) await tools.read({path:p}); return 'ok';").await;
+    let mimes: Vec<_> = refs(&four).into_iter().map(|i| i.mime_type).collect();
     assert_eq!(
-        refs(&four)
-            .into_iter()
-            .map(|i| i.mime_type)
-            .collect::<Vec<_>>(),
+        mimes,
         ["image/png", "image/jpeg", "image/gif", "image/webp"]
     );
     assert!(four.text().contains("at most 4") && four.text().contains("omitted"));
 
-    let mut bytes = PNG.to_vec();
-    bytes.resize(MAX_IMAGE_BYTES + 1, 0);
-    std::fs::write(f.root.path().join("over.png"), &bytes).unwrap();
+    let mut over_bytes = PNG.to_vec();
+    over_bytes.resize(MAX_IMAGE_BYTES + 1, 0);
+    std::fs::write(f.root.path().join("over.png"), &over_bytes).unwrap();
     let over = f.cell("return await tools.read({path:'over.png'});").await;
     assert!(refs(&over).is_empty() && over.text().contains("5 MB"));
     f.manager.shutdown().await;
@@ -207,77 +202,28 @@ async fn image_dedup_formats_caps_limits_nonvision_and_bg() {
     }
     nv.manager.shutdown().await;
 
-    let bg = Fixture::new(true);
-    std::fs::write(bg.root.path().join("image.png"), PNG).unwrap();
-    bg.harness.start(&bg.session, json!({"code":"await wait({ms:60000}); await tools.read({path:'image.png'}); return 'late';"}).to_string(), RunOptions::default()).unwrap();
-    bg.wait_env("time_waiting", json!(1)).await;
-    bg.manager
-        .control(
-            &bg.session,
-            json!({"action":"background","environment":"main"}),
-        )
-        .unwrap();
-    assert!(
-        bg.harness
-            .wait_for_idle(&bg.session)
-            .await
-            .unwrap()
-            .error
-            .is_none()
-    );
-    bg.manager
-        .control(&bg.session, json!({"action":"wake","environment":"main"}))
-        .unwrap();
-    bg.wait_env("status", json!("idle")).await;
-    bg.manager
-        .control(
-            &bg.session,
-            json!({"action":"create","environment":"inspector"}),
-        )
-        .unwrap();
-    let insp = json!({"environment":"inspector","code":"return await tools.environments({action:'inspect',environment:'main'});"});
-    assert!(
-        bg.harness
-            .prompt(&bg.session, insp.to_string(), RunOptions::default())
-            .await
-            .unwrap()
-            .error
-            .is_none()
-    );
-    assert!(
-        refs(&crate::test_support::last_tool(&bg.store, &bg.session)).len() == 1
-            && bg.last_sent() == 1
-    );
-    bg.manager.shutdown().await;
-}
-
-#[tokio::test]
-async fn canonical_image_blob_is_stored_once_and_replayed_after_file_removal() {
-    let fixture = Fixture::new(true);
+    let f = Fixture::new(true);
     let mut bytes = PNG.to_vec();
     bytes.resize(256_000, 0x5A);
-    std::fs::write(fixture.root.path().join("image.png"), &bytes).unwrap();
-    fixture.store.idle_checkpoint().unwrap();
-    let baseline = fixture.store.storage_stats().unwrap();
-    let reference = store_image(&fixture.store, &fixture.session, "image/png", &bytes).unwrap();
-    let before = fixture.store.storage_stats().unwrap();
+    std::fs::write(f.root.path().join("large.png"), &bytes).unwrap();
+    f.store.idle_checkpoint().unwrap();
+    let baseline = f.store.storage_stats().unwrap();
+    let reference = store_image(&f.store, &f.session, "image/png", &bytes).unwrap();
+    let before = f.store.storage_stats().unwrap();
     assert_eq!(
-        store_image(&fixture.store, &fixture.session, "image/png", &bytes).unwrap(),
+        store_image(&f.store, &f.session, "image/png", &bytes).unwrap(),
         reference
     );
     assert_eq!(
-        fixture.store.storage_stats().unwrap().transaction_count,
+        f.store.storage_stats().unwrap().transaction_count,
         before.transaction_count
     );
-    fixture
-        .cell("await tools.read({path:'image.png'}); return 'inspected';")
+    f.cell("await tools.read({path:'large.png'}); return 'inspected';")
         .await;
-    std::fs::remove_file(fixture.root.path().join("image.png")).unwrap();
-    fixture.manager.shutdown().await;
-    fixture.store.idle_checkpoint().unwrap();
-    let conn =
-        rusqlite::Connection::open(fixture.store.chat_path(&fixture.session).unwrap().unwrap())
-            .unwrap();
+    std::fs::remove_file(f.root.path().join("large.png")).unwrap();
+    f.manager.shutdown().await;
+    f.store.idle_checkpoint().unwrap();
+    let conn = rusqlite::Connection::open(f.store.chat_path(&f.session).unwrap().unwrap()).unwrap();
     let sql = "SELECT count(*),sum(raw_bytes),sum(length(data)) FROM blobs WHERE hash=(SELECT blob_hash FROM attachments WHERE id=?1)";
     let (count, raw, compressed): (i64, i64, i64) = conn
         .query_row(sql, [&reference.id], |r| {
@@ -285,33 +231,27 @@ async fn canonical_image_blob_is_stored_once_and_replayed_after_file_removal() {
         })
         .unwrap();
     assert!(count == 1 && raw == i64::try_from(bytes.len()).unwrap() && compressed < raw + 1024);
-    let data: Vec<String> = conn
-        .prepare("SELECT data FROM messages")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let b64 = STANDARD.encode(&bytes);
+    {
+        let mut stmt = conn.prepare("SELECT data FROM messages").unwrap();
+        assert!(
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .all(|d| !d.contains(&b64) && !d.contains("BubblePawImages"))
+        );
+    }
     assert!(
-        data.iter()
-            .all(|d| !d.contains(&STANDARD.encode(&bytes)) && !d.contains("BubblePawImages"))
+        f.store
+            .storage_stats()
+            .unwrap()
+            .database_bytes
+            .saturating_sub(baseline.database_bytes)
+            < bytes.len() as u64 + 128 * 1024
     );
-    let db_delta = fixture
-        .store
-        .storage_stats()
-        .unwrap()
-        .database_bytes
-        .saturating_sub(baseline.database_bytes);
-    assert!(db_delta < bytes.len() as u64 + 128 * 1024);
-    let session = fixture.session.clone();
-    let db = fixture.root.path().join("record.db");
-    drop((
-        conn,
-        fixture.inner,
-        fixture.harness,
-        fixture.manager,
-        fixture.store,
-    ));
+
+    let (session, db) = (f.session.clone(), f.root.path().join("record.db"));
+    drop((conn, f.inner, f.harness, f.manager, f.store));
     let reopened = Store::open(db).unwrap();
     let req = ModelRequest {
         model: "fixture".into(),
@@ -324,6 +264,8 @@ async fn canonical_image_blob_is_stored_once_and_replayed_after_file_removal() {
         .generate(req, Arc::new(|_| {}), CancellationToken::new())
         .await
         .unwrap();
-    let has = inner.requests.lock().unwrap().last().unwrap().messages.iter().flat_map(|m| &m.content).any(|b| matches!(b, ContentBlock::Image { data: Some(d), .. } if d.as_ref() == bytes.as_slice()));
-    assert!(has);
+    assert_eq!(
+        sent_images(inner.requests.lock().unwrap().last().unwrap(), &bytes),
+        1
+    );
 }

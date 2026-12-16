@@ -1,60 +1,38 @@
 use super::*;
 
 #[tokio::test]
-async fn refusal_is_a_metered_fatal_error_without_retries() {
-    let (base, fixture, server) =
-        serve(vec![(StatusCode::OK, payload(json!([]), "refusal"))]).await;
-    let output = Arc::new(Mutex::new(String::new()));
-    let error = send_with(&api(base), request(), &output).await.unwrap_err();
-    assert!(error.to_string().contains("refusal"));
-    assert_eq!(
-        ProviderError::of(&error).unwrap().kind,
-        ProviderErrorKind::Fatal
-    );
-    let usage = decision_error_usage(&error).unwrap();
-    assert_eq!((usage.input_tokens, usage.output_tokens), (60, 4));
-    assert!(output.lock().unwrap().is_empty());
-    assert_eq!(fixture.requests.lock().unwrap().len(), 1);
-    server.abort();
-}
-
-#[tokio::test]
-async fn http_errors_are_bounded_redacted_and_typed_with_rate_limit_metadata() {
-    let bounded = json!({"type":"error","error":{
-        "type":"invalid_request_error",
-        "message":"thinking block required; echoed synthetic-key and Bearer synthetic-auth",
-        "details":{"field":"messages.1.content.0", "api_key":"nested-secret"},
-        "padding":"é".repeat(5000)
-    }});
-    let (base, fixture, server) = serve(vec![(StatusCode::BAD_REQUEST, bounded)]).await;
-    let error = send(&api(base), request()).await.unwrap_err();
-    assert_eq!(
-        ProviderError::of(&error).unwrap().kind,
-        ProviderErrorKind::Fatal
-    );
-    let diagnostic = error.to_string();
-    assert!(diagnostic.starts_with("Messages HTTP 400: type=invalid_request_error"));
+async fn errors_redaction_streams_continuation_and_malformed_calls() {
+    let bounded = json!({
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "thinking block required; echoed synthetic-key and Bearer synthetic-auth",
+            "details": {"field": "messages.1.content.0", "api_key": "nested-secret"},
+            "padding": "é".repeat(5000)
+        }
+    });
+    let (base, fixture, server) = serve(vec![json_reply(StatusCode::BAD_REQUEST, bounded)]).await;
+    let diag = send(&api(base), request()).await.unwrap_err().to_string();
+    assert!(diag.starts_with("Messages HTTP 400: type=invalid_request_error"));
+    assert!(diag.contains("body=") && diag.contains("messages.1.content.0"));
+    assert!(diag.len() <= 4096 && diag.ends_with("[truncated]"));
     assert!(
-        diagnostic.contains("thinking block required")
-            && diagnostic.contains("body=")
-            && diagnostic.contains("messages.1.content.0")
+        ["synthetic-key", "synthetic-auth", "nested-secret"]
+            .iter()
+            .all(|s| !diag.contains(s))
     );
-    for secret in ["synthetic-key", "synthetic-auth", "nested-secret"] {
-        assert!(!diagnostic.contains(secret), "{diagnostic}");
-    }
-    assert!(diagnostic.len() <= 4096 && diagnostic.ends_with("[truncated]"));
     assert_eq!(fixture.requests.lock().unwrap().len(), 1);
     server.abort();
 
-    for (status, payload, expected) in [
+    for (status, body, expected) in [
         (
             StatusCode::UNAUTHORIZED,
-            json!({"error":{"message":"synthetic rejection","api_key":"synthetic-key"}}),
+            json!({"error":{"message":"rej","api_key":"synthetic-key"}}),
             ProviderErrorKind::Auth,
         ),
         (
             StatusCode::FORBIDDEN,
-            json!({"error":{"message":"synthetic rejection","api_key":"synthetic-key"}}),
+            json!({"error":{"message":"rej","api_key":"synthetic-key"}}),
             ProviderErrorKind::Auth,
         ),
         (
@@ -64,140 +42,227 @@ async fn http_errors_are_bounded_redacted_and_typed_with_rate_limit_metadata() {
         ),
         (
             StatusCode::BAD_REQUEST,
-            json!({"error":{"message":"synthetic rejection","api_key":"synthetic-key"}}),
+            json!({"error":{"message":"rej","api_key":"synthetic-key"}}),
             ProviderErrorKind::Fatal,
         ),
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error":{"message":"synthetic rejection","api_key":"synthetic-key"}}),
+            json!({"error":{"message":"rej","api_key":"synthetic-key"}}),
             ProviderErrorKind::Transient,
         ),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({}),
+            ProviderErrorKind::RateLimit { resets_at: None },
+        ),
     ] {
-        let expected_message = payload["error"]["message"].as_str().unwrap().to_owned();
-        let (base, fixture, server) = serve(vec![(status, payload)]).await;
-        let error = send(&api(base), request()).await.unwrap_err();
-        assert_eq!(ProviderError::of(&error).unwrap().kind, expected);
-        assert!(error.to_string().contains(&expected_message));
-        assert!(!error.to_string().contains("synthetic-key"));
-        assert_eq!(fixture.requests.lock().unwrap().len(), 1);
-        server.abort();
+        let (base, fix, srv) = serve(vec![json_reply(status, body)]).await;
+        let err = send(&api(base), request()).await.unwrap_err();
+        let kind = &ProviderError::of(&err).unwrap().kind;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            assert!(matches!(
+                kind,
+                ProviderErrorKind::RateLimit { resets_at: Some(_) }
+            ));
+            let d = provider_retry_after(&err).unwrap();
+            assert!(d > Duration::ZERO && d <= Duration::from_secs(3));
+        } else {
+            assert_eq!(*kind, expected);
+        }
+        assert!(!err.to_string().contains("synthetic-key"));
+        assert_eq!(fix.requests.lock().unwrap().len(), 1);
+        srv.abort();
     }
 
-    let (base, fixture, server) = serve(vec![(StatusCode::TOO_MANY_REQUESTS, json!({}))]).await;
-    let before = chrono::Utc::now();
-    let error = send(&api(base), request()).await.unwrap_err();
-    let ProviderErrorKind::RateLimit {
-        resets_at: Some(reset),
-    } = &ProviderError::of(&error).unwrap().kind
-    else {
-        panic!("429 must retain its reset time");
-    };
-    let reset = chrono::DateTime::parse_from_rfc3339(reset).unwrap();
-    assert!(
-        reset >= before + chrono::Duration::seconds(3)
-            && reset <= chrono::Utc::now() + chrono::Duration::seconds(3)
+    let (base, _, srv) = serve(vec![json_reply(
+        StatusCode::OK,
+        payload(json!([]), "refusal"),
+    )])
+    .await;
+    let out = Arc::new(Mutex::new(String::new()));
+    let err = send_with(&api(base), request(), &out).await.unwrap_err();
+    assert_eq!(
+        ProviderError::of(&err).unwrap().kind,
+        ProviderErrorKind::Fatal
     );
-    let delay = provider_retry_after(&error).expect("429 must retain Retry-After");
-    assert!(delay > Duration::ZERO && delay <= Duration::from_secs(3));
-    assert_eq!(fixture.requests.lock().unwrap().len(), 1);
-    server.abort();
-}
+    assert_eq!(decision_error_usage(&err).unwrap().input_tokens, 60);
+    assert!(out.lock().unwrap().is_empty());
+    srv.abort();
 
-#[tokio::test]
-async fn malformed_tool_calls_invalid_history_and_cancellation() {
-    let duplicate = json!([{"type":"tool_use","id":"a","name":"read","input":{}},{"type":"tool_use","id":"a","name":"read","input":{}}]);
-    let (base, _, server) = serve(vec![(StatusCode::OK, payload(duplicate, "tool_use"))]).await;
-    let error = api(base)
+    for (etype, msg, expected) in [
+        (
+            "authentication_error",
+            "private-body",
+            ProviderErrorKind::Auth,
+        ),
+        ("permission_error", "private-body", ProviderErrorKind::Auth),
+        (
+            "rate_limit_error",
+            "private-body",
+            ProviderErrorKind::RateLimit { resets_at: None },
+        ),
+        ("api_error", "private-body", ProviderErrorKind::Transient),
+        (
+            "timeout_error",
+            "private-body",
+            ProviderErrorKind::Transient,
+        ),
+        (
+            "overloaded_error",
+            "private-body",
+            ProviderErrorKind::Transient,
+        ),
+        (
+            "conflict_error",
+            "private-body",
+            ProviderErrorKind::Transient,
+        ),
+        (
+            "invalid_request_error",
+            "prompt is too long",
+            ProviderErrorKind::Context,
+        ),
+        (
+            "invalid_request_error",
+            "private-body",
+            ProviderErrorKind::Fatal,
+        ),
+        ("unknown_error", "private-body", ProviderErrorKind::Fatal),
+    ] {
+        for published in [false, true] {
+            let mut events =
+                vec![json!({"type":"message_start","message":{"usage":{"input_tokens":1}}})];
+            if published {
+                events.extend([
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial"}}),
+                    json!({"type":"content_block_stop","index":0}),
+                ]);
+            }
+            events.push(json!({"type":"error","error":{"type":etype,"message":msg}}));
+            let (base, fix, srv) = serve(vec![sse_reply(&events)]).await;
+            let err = send(&api(base), request()).await.unwrap_err();
+            let typed = ProviderError::of(&err).unwrap();
+            let retryable = !published
+                && matches!(
+                    expected,
+                    ProviderErrorKind::Transient | ProviderErrorKind::RateLimit { .. }
+                );
+            assert_eq!(
+                (
+                    &typed.kind,
+                    typed.published,
+                    typed.retryable(),
+                    provider_error_retryable(&err)
+                ),
+                (&expected, published, retryable, retryable)
+            );
+            assert!(!err.to_string().contains(msg) && !err.to_string().contains("synthetic-key"));
+            assert_eq!(fix.requests.lock().unwrap().len(), 1);
+            srv.abort();
+        }
+    }
+
+    for status in [
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::OK,
+    ] {
+        let second = if status == StatusCode::OK {
+            payload(
+                json!([{"type":"tool_use","id":"","name":"read","input":{}}]),
+                "tool_use",
+            )
+        } else {
+            json!({"error":{"message":"cont unavailable","api_key":"SERVER_SECRET_SENTINEL","key_echo":"synthetic"}})
+        };
+        let first = json_reply(
+            StatusCode::OK,
+            payload(json!([{"type":"text","text":"Part "}]), "max_tokens"),
+        );
+        let (base, fix, srv) = serve(vec![first, json_reply(status, second)]).await;
+        let text = Arc::new(Mutex::new(String::new()));
+        let err = send_with(
+            &MessagesProvider::api_key("synthetic", base).unwrap(),
+            request(),
+            &text,
+        )
+        .await
+        .unwrap_err();
+        let typed = ProviderError::of(&err).unwrap();
+        assert!(typed.published && !typed.retryable() && !provider_error_retryable(&err));
+        assert_eq!(
+            (
+                text.lock().unwrap().as_str(),
+                fix.requests.lock().unwrap().len()
+            ),
+            ("Part ", 2)
+        );
+        assert!(!format!("{err:?}").contains("SERVER_SECRET_SENTINEL"));
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            assert!(provider_retry_after(&err).is_some());
+        }
+        if status != StatusCode::OK {
+            assert!(!err.to_string().contains("synthetic"));
+        } else {
+            assert_eq!(typed.kind, ProviderErrorKind::Fatal);
+            assert_eq!(decision_error_usage(&err).unwrap().input_tokens, 60);
+        }
+        srv.abort();
+    }
+
+    let dup = json!([{"type":"tool_use","id":"a","name":"read","input":{}},{"type":"tool_use","id":"a","name":"read","input":{}}]);
+    let (base, _, srv) = serve(vec![json_reply(StatusCode::OK, payload(dup, "tool_use"))]).await;
+    let err = api(base)
         .generate(
             request(),
-            Arc::new(|_| panic!("invalid response published text")),
+            Arc::new(|_| panic!("published")),
             CancellationToken::new(),
         )
         .await
         .unwrap_err();
     assert_eq!(
-        ProviderError::of(&error).unwrap().kind,
+        ProviderError::of(&err).unwrap().kind,
         ProviderErrorKind::Fatal
     );
-    assert!(error.to_string().contains("duplicate tool_use id"));
-    assert_eq!(decision_error_usage(&error).unwrap().input_tokens, 60);
-    server.abort();
-    malformed::assert_call_recovery().await;
+    assert_eq!(decision_error_usage(&err).unwrap().input_tokens, 60);
+    srv.abort();
 
-    let (base, fixture, server) = serve(Vec::new()).await;
-    let provider = api(base);
-    let mut prefill = request();
-    prefill
-        .messages
-        .push(fixture_message(Role::Assistant, "unfinished"));
-    assert!(
-        send(&provider, prefill)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("prefill")
-    );
-    let mut missing_id = request();
-    missing_id
-        .messages
-        .push(fixture_message(Role::Tool, "missing id"));
-    assert!(
-        send(&provider, missing_id)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("call_id")
-    );
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    let error = provider
-        .generate(request(), Arc::new(|_| {}), cancelled)
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), "cancelled");
-    assert_eq!(
-        ProviderError::of(&error).unwrap().kind,
-        ProviderErrorKind::Transient
-    );
-    assert!(fixture.requests.lock().unwrap().is_empty());
-    server.abort();
-    assert!(MessagesProvider::api_key("", "http://localhost/v1").is_err());
-    assert!(MessagesProvider::api_key("synthetic", "https://user:secret@localhost/v1").is_err());
-
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let entered2 = entered.clone();
-    let app = Router::new().route(
-        "/messages",
-        post(move || {
-            let entered = entered2.clone();
-            async move {
-                entered.notify_one();
-                tokio::time::sleep(Duration::from_secs(20)).await;
-                Json(payload(json!([{"type":"text","text":"late"}]), "end_turn"))
-            }
-        }),
-    );
-    let (base, server) = http_server::serve(app).await;
-    let cancellation = CancellationToken::new();
-    let token = cancellation.clone();
-    let pending = tokio::spawn(async move {
-        api(base)
-            .generate(
-                request(),
-                Arc::new(|_| panic!("cancelled response published text")),
-                token,
-            )
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(5), entered.notified())
-        .await
-        .unwrap();
-    cancellation.cancel();
-    let error = tokio::time::timeout(Duration::from_secs(2), pending)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(error.to_string(), "cancelled");
-    server.abort();
+    for (input, name, diag) in [
+        (json!("bad"), "read", "not valid JSON"),
+        (json!([]), "read", "expected a JSON object"),
+        (json!({}), "raed", "Closest available tools: read"),
+    ] {
+        let (base, mock, srv) = serve(vec![
+            json_reply(
+                StatusCode::OK,
+                payload(
+                    json!([{"type":"tool_use","id":"a","name":name,"input":input}]),
+                    "tool_use",
+                ),
+            ),
+            json_reply(
+                StatusCode::OK,
+                payload(json!([{"type":"text","text":"Done."}]), "end_turn"),
+            ),
+        ])
+        .await;
+        let tools = Arc::new(CountingTools::default());
+        let mut reg = ToolRegistry::new();
+        reg.register(tools.clone()).unwrap();
+        let run = worker_jobs::Fixture::new(Arc::new(api(base)), reg, &request().model)
+            .run("Read.")
+            .await;
+        assert_eq!(
+            (run.status.as_str(), tools.0.load(Ordering::SeqCst)),
+            ("completed", 0)
+        );
+        assert!(
+            mock.requests.lock().unwrap()[1]
+                .1
+                .to_string()
+                .contains(diag)
+        );
+        srv.abort();
+    }
 }

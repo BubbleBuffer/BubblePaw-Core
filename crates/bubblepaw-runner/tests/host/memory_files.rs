@@ -1,10 +1,8 @@
 //! Scripted memory-file acceptance; no model or external transport calls.
 use crate::common::{DoneProvider, write_file};
-#[allow(unused_imports)]
-use crate::notice_fixture;
+use crate::notice_fixture::Notices;
 use bubblepaw_core::{Harness, HarnessConfig, RunOptions, Store, ToolRegistry};
 use bubblepaw_runner::memory_files::{MAX_MEMORY_BYTES, MemoryFiles};
-use notice_fixture::Notices;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -36,8 +34,8 @@ async fn persist_notices(store: &Store, memory: &MemoryFiles, session: &str) -> 
     notices
 }
 
-#[test]
-fn framing_git_order_caps_and_dedup() {
+#[tokio::test]
+async fn memory_files_order_caps_freeze_and_change_notices() {
     let root = tempfile::tempdir().unwrap();
     let (repo, user, empty) = (
         root.path().join("repo"),
@@ -115,30 +113,26 @@ fn framing_git_order_caps_and_dedup() {
             && files[1]["duplicate_of"] == files[0]["path"]
             && files[1]["content"] == ""
     );
-}
 
-#[tokio::test]
-async fn changes_add_remove_once_reopen_freeze_and_children() {
-    let root = tempfile::tempdir().unwrap();
-    let (ws, db) = (root.path().join("workspace"), root.path().join("chat.db"));
-    let path = ws.join("AGENTS.md");
+    let (dws2, db) = (root.path().join("workspace"), root.path().join("chat.db"));
+    let path = dws2.join("AGENTS.md");
     write_file(&path, "ORIGINAL");
     let store = Store::open(&db).unwrap();
-    let s = store.create_session("durable").unwrap().id;
-    let inst = mem(&store, &ws, None);
-    let frozen = inst.system_prompt(&s, "base").unwrap();
+    let s3 = store.create_session("durable").unwrap().id;
+    let inst = mem(&store, &dws2, None);
+    let frozen = inst.system_prompt(&s3, "base").unwrap();
     let before = store.storage_stats().unwrap().transaction_count;
-    inst.check(&s).unwrap();
+    inst.check(&s3).unwrap();
     assert!(
-        inst.system_prompt(&s, "base").unwrap() == frozen
-            && inst.take_changes(&s).is_empty()
+        inst.system_prompt(&s3, "base").unwrap() == frozen
+            && inst.take_changes(&s3).is_empty()
             && store.storage_stats().unwrap().transaction_count == before
     );
 
     write_file(&path, "EDITED-CONTENT");
-    write_file(ws.join("CLAUDE.md"), "ADDED");
-    inst.check(&s).unwrap();
-    let notes = persist_notices(&store, &inst, &s).await;
+    write_file(dws2.join("CLAUDE.md"), "ADDED");
+    inst.check(&s3).unwrap();
+    let notes = persist_notices(&store, &inst, &s3).await;
     assert!(
         notes.iter().any(|n| n.contains("EDITED-CONTENT"))
             && notes.iter().any(|n| n.contains("ADDED"))
@@ -146,16 +140,18 @@ async fn changes_add_remove_once_reopen_freeze_and_children() {
     drop((inst, store));
 
     let store = Store::open(&db).unwrap();
-    let inst = mem(&store, &ws, None);
-    assert!(inst.system_prompt(&s, "base").unwrap() == frozen && inst.take_changes(&s).is_empty());
+    let inst = mem(&store, &dws2, None);
+    assert!(
+        inst.system_prompt(&s3, "base").unwrap() == frozen && inst.take_changes(&s3).is_empty()
+    );
     std::fs::remove_file(&path).unwrap();
-    inst.check(&s).unwrap();
-    assert!(persist_notices(&store, &inst, &s).await[0].contains("\"content\":null"));
+    inst.check(&s3).unwrap();
+    assert!(persist_notices(&store, &inst, &s3).await[0].contains("\"content\":null"));
 
     let child_dir = root.path().join("child");
     write_file(child_dir.join("AGENTS.md"), "CHILD-CONTENT");
     let child = store
-        .create_session_with_parent("child", Default::default(), Some(&s))
+        .create_session_with_parent("child", Default::default(), Some(&s3))
         .unwrap()
         .id;
     let cm = mem(&store, &child_dir, None);
@@ -166,5 +162,5 @@ async fn changes_add_remove_once_reopen_freeze_and_children() {
     );
     write_file(child_dir.join("AGENTS.md"), "NEW-CHILD");
     cm.check(&child).unwrap();
-    assert!(cm.take_changes(&child).len() == 1 && inst.take_changes(&s).is_empty());
+    assert!(cm.take_changes(&child).len() == 1 && inst.take_changes(&s3).is_empty());
 }

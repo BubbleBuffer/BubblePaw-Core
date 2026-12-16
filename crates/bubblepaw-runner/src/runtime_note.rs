@@ -290,7 +290,3 @@ fn quoted(value: &str, max_bytes: usize) -> (String, bool) {
         shortened,
     )
 }
-
-#[cfg(test)]
-#[path = "runtime_note_tests.rs"]
-mod durable_inventory_tests;

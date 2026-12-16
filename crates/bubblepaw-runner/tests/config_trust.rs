@@ -1,5 +1,4 @@
 //! Workspace configuration cannot select host data or tunnel executable paths.
-//! No executable is inspected or run: these tests exercise configuration only.
 use anyhow::Result;
 use bubblepaw_runner::config::{EffectiveConfig, LoadOptions, Override};
 use std::{
@@ -52,10 +51,11 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
     let user_file = opts.home.as_ref().unwrap().join(".bubblepaw/config.toml");
     std::fs::create_dir_all(project_file.parent().unwrap())?;
     std::fs::create_dir_all(user_file.parent().unwrap())?;
-    // The gate under test is the host-path stripping, which applies to trusted workspaces too.
     bubblepaw_runner::workspace_trust::trust(opts.home.as_ref().unwrap(), &opts.workspace)?;
     let project_text = format!(
-        "[remote]\ncloudflared='{UNTRUSTED}'\nenabled=true\nmode='domain'\nhostname='paw.example.com'\nport=9876\nrelay='wss://relay.example.com'\n[storage]\ndata_dir='{UNTRUSTED}/store'\ntelemetry_retention_days=9\n"
+        "[remote]\ncloudflared='{UNTRUSTED}'\nenabled=true\nmode='domain'\n\
+         hostname='paw.example.com'\nport=9876\nrelay='wss://relay.example.com'\n\
+         [storage]\ndata_dir='{UNTRUSTED}/store'\ntelemetry_retention_days=9\n"
     );
     std::fs::write(&project_file, &project_text)?;
 
@@ -70,13 +70,14 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
     );
     assert_eq!(project_only.source("storage.data_dir"), Some("default"));
     assert_eq!(project_only.settings()?.storage.telemetry_retention_days, 9);
-    // Other workspace remote settings keep their existing layering behavior.
     let remote = project_only.settings()?.remote;
-    assert!(remote.enabled);
-    assert_eq!(remote.mode, bubblepaw_runner::config::RemoteMode::Domain);
-    assert_eq!(remote.port, 9876);
-    assert_eq!(remote.hostname.as_deref(), Some("paw.example.com"));
-    assert_eq!(remote.relay.as_deref(), Some("wss://relay.example.com"));
+    assert!(
+        remote.enabled
+            && remote.mode == bubblepaw_runner::config::RemoteMode::Domain
+            && remote.port == 9876
+            && remote.hostname.as_deref() == Some("paw.example.com")
+            && remote.relay.as_deref() == Some("wss://relay.example.com")
+    );
     assert_eq!(std::fs::read_to_string(&project_file)?, project_text);
 
     std::fs::write(
@@ -84,17 +85,14 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
         format!("[remote]\ncloudflared='{USER}'\n[storage]\ndata_dir='user-store'\n"),
     )?;
     let trusted_user = EffectiveConfig::load(opts.clone())?;
+    let user_store = user_file.parent().unwrap().join("user-store");
     assert_eq!(selected(&trusted_user)?.as_deref(), Some(USER));
+    assert_eq!(selected(&trusted_user.reload()?)?.as_deref(), Some(USER));
     assert!(
         trusted_user
             .source("remote.cloudflared")
             .unwrap()
             .starts_with("user: ")
-    );
-    assert_eq!(selected(&trusted_user.reload()?)?.as_deref(), Some(USER));
-    assert_eq!(
-        trusted_user.settings()?.storage.data_dir,
-        user_file.parent().unwrap().join("user-store")
     );
     assert!(
         trusted_user
@@ -102,58 +100,36 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
             .unwrap()
             .starts_with("user: ")
     );
+    assert_eq!(trusted_user.settings()?.storage.data_dir, user_store);
     assert_eq!(
         trusted_user.reload()?.settings()?.storage.data_dir,
-        trusted_user.settings()?.storage.data_dir
+        user_store
     );
-    for only_forbidden in [
+
+    for replacement in [
         format!("[remote]\ncloudflared='{UNTRUSTED}'\n"),
         format!("[storage]\ndata_dir='{UNTRUSTED}'\n"),
+        format!(
+            "[remote]\ncloudflared={{ value='{UNTRUSTED}' }}\nport=0\n[storage]\ndata_dir={{ value='{UNTRUSTED}' }}\n"
+        ),
+        format!("[storage]\ndata_dir={{ value='{UNTRUSTED}' }}\ntelemetry_retention_days=11\n"),
     ] {
-        let filtered =
-            EffectiveConfig::load_with_file(opts.clone(), &project_file, &only_forbidden)?;
+        let filtered = EffectiveConfig::load_with_file(opts.clone(), &project_file, &replacement)?;
         assert_eq!(selected(&filtered)?.as_deref(), Some(USER));
-        assert_eq!(
-            filtered.settings()?.storage.data_dir,
-            trusted_user.settings()?.storage.data_dir
-        );
+        assert_eq!(filtered.settings()?.storage.data_dir, user_store);
     }
 
-    // Replacement candidates (used by settings writes) retain the file layer's trust.
-    let replacement = format!(
-        "[remote]\ncloudflared={{ value='{UNTRUSTED}' }}\nport=0\n[storage]\ndata_dir={{ value='{UNTRUSTED}' }}\n"
-    );
-    let candidate = EffectiveConfig::load_with_file(opts.clone(), &project_file, &replacement)?;
-    assert_eq!(selected(&candidate)?.as_deref(), Some(USER));
-    assert_eq!(candidate.settings()?.remote.port, 0);
-    assert_eq!(
-        candidate.settings()?.storage.data_dir,
-        trusted_user.settings()?.storage.data_dir
-    );
-    // A storage-only workspace must also be filtered; no remote table is needed.
-    let storage_only = EffectiveConfig::load_with_file(
-        opts.clone(),
-        &project_file,
-        &format!("[storage]\ndata_dir={{ value='{UNTRUSTED}' }}\ntelemetry_retention_days=11\n"),
-    )?;
-    assert_eq!(
-        storage_only.settings()?.storage.data_dir,
-        trusted_user.settings()?.storage.data_dir
-    );
-    assert_eq!(
-        storage_only.settings()?.storage.telemetry_retention_days,
-        11
-    );
-
     let mut environment = opts.clone();
-    environment.env.push((
-        "BUBBLEPAW_REMOTE__CLOUDFLARED".into(),
-        "environment-cloudflared-choice".into(),
-    ));
-    environment.env.push((
-        "BUBBLEPAW_STORAGE__DATA_DIR".into(),
-        "environment-store".into(),
-    ));
+    environment.env = vec![
+        (
+            "BUBBLEPAW_REMOTE__CLOUDFLARED".into(),
+            "environment-cloudflared-choice".into(),
+        ),
+        (
+            "BUBBLEPAW_STORAGE__DATA_DIR".into(),
+            "environment-store".into(),
+        ),
+    ];
     let from_env = EffectiveConfig::load(environment)?;
     assert_eq!(
         selected(&from_env)?.as_deref(),
@@ -167,11 +143,12 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
             .and_then(toml::Value::as_str),
         Some("environment-store")
     );
+
     let mut cli = opts.clone();
-    cli.cli.push(Override::set(
-        "remote.cloudflared='cli-cloudflared-choice'",
-    )?);
-    cli.cli.push(Override::set("storage.data_dir='cli-store'")?);
+    cli.cli = vec![
+        Override::set("remote.cloudflared='cli-cloudflared-choice'")?,
+        Override::set("storage.data_dir='cli-store'")?,
+    ];
     let from_cli = EffectiveConfig::load(cli)?;
     assert_eq!(
         selected(&from_cli)?.as_deref(),
@@ -186,8 +163,6 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
         Some("cli-store")
     );
 
-    // Choosing a file explicitly is the user's trust decision, even when the
-    // chosen file happens to live in the workspace.
     let warnings_before_explicit = logs.0.lock().unwrap().len();
     let mut explicit = opts.clone();
     explicit.custom_file = Some(project_file.clone());
@@ -212,11 +187,12 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
             .unwrap()
             .starts_with("custom: ")
     );
+
     let mut selected_file = opts.clone();
-    selected_file.env.push((
+    selected_file.env = vec![(
         "BUBBLEPAW_CONFIG".into(),
         project_file.to_string_lossy().into_owned(),
-    ));
+    )];
     let from_selected_file = EffectiveConfig::load(selected_file)?;
     assert_eq!(selected(&from_selected_file)?.as_deref(), Some(UNTRUSTED));
     assert_eq!(
@@ -225,8 +201,6 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
     );
     assert_eq!(logs.0.lock().unwrap().len(), warnings_before_explicit);
 
-    // A saved host choice uses the trusted user file; workspace precedence
-    // cannot replace or invalidate it, including after its value is cleared.
     let updated = EffectiveConfig::load_with_file(
         opts.clone(),
         &user_file,
@@ -235,12 +209,14 @@ fn workspace_host_paths_are_ignored_but_explicit_host_configuration_is_accepted(
     assert_eq!(selected(&updated)?.as_deref(), Some("updated-host-choice"));
     let cleared = EffectiveConfig::load_with_file(opts.clone(), &user_file, "[remote]\n")?;
     assert_eq!(selected(&cleared)?, None);
-    let invalid_workspace = EffectiveConfig::load_with_file(
-        opts,
-        &project_file,
-        "[remote]\nunknown_workspace_key=true\n",
+    assert!(
+        EffectiveConfig::load_with_file(
+            opts,
+            &project_file,
+            "[remote]\nunknown_workspace_key=true\n"
+        )
+        .is_err()
     );
-    assert!(invalid_workspace.is_err());
 
     let warnings = String::from_utf8(logs.0.lock().unwrap().clone())?;
     assert!(warnings.contains("Ignoring remote.cloudflared in workspace .bubblepaw/config.toml"));

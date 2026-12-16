@@ -1,9 +1,7 @@
-//! Local transport shape checks and explicitly gated, paid vision acceptance.
-//! Live: BP_LIVE_IMAGES=1 OPENROUTER_API_KEY=<environment only>
-//! cargo test -p bubblepaw-runner --test providers_wire provider_images::live_ -- --ignored --nocapture
+use crate::http_server;
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
-use axum::{Json, Router, extract::State, routing::post};
+use axum::{Json, Router, routing::post};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bubblepaw_core::{
     CancellationToken, Capabilities, Harness, HarnessConfig, ModelRequest, ModelResponse, Provider,
@@ -12,8 +10,9 @@ use bubblepaw_core::{
 use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
+    config::{EffectiveConfig, LoadOptions},
     images::ImageProvider,
-    provider::{ChatCompletionsProvider, MessagesProvider, ResponsesProvider},
+    provider::{ChatCompletionsProvider, LiveProviderConfig, MessagesProvider, ResponsesProvider},
     tools::WorkspaceTools,
 };
 use serde_json::{Value, json};
@@ -23,6 +22,7 @@ use std::sync::{
 };
 
 const PNG: &[u8] = include_bytes!("../fixtures/image-two-colors.png");
+
 #[derive(Clone, Copy)]
 enum Kind {
     Chat,
@@ -37,6 +37,7 @@ struct Fixture {
     manager: Arc<CodeMode>,
     harness: Harness,
 }
+
 impl Fixture {
     fn new(provider: Arc<dyn Provider>, model: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -81,190 +82,166 @@ fn provider(kind: Kind, key: String, base: &str) -> Arc<dyn Provider> {
         Kind::Messages => Arc::new(MessagesProvider::api_key(key, base).unwrap()),
     }
 }
+
 fn reply(kind: Kind, first: bool) -> (&'static str, String) {
-    let arguments = json!({"code":"await tools.read({path:'diagram.png'}); await tools.read({path:'diagram.png'}); return 'image read';"});
+    let args = json!({"code":"await tools.read({path:'diagram.png'}); await tools.read({path:'diagram.png'}); return 'image read';"});
     let second = json!({"code":"return 'ordinary text result';"});
     match kind {
         Kind::Chat => ("application/json", json!({"choices":[{"message":if first {
-            json!({"role":"assistant","content":null,"tool_calls":[{"id":"image","type":"function","function":{"name":"js","arguments":arguments.to_string()}},{"id":"text","type":"function","function":{"name":"js","arguments":second.to_string()}}]})
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"image","type":"function","function":{"name":"js","arguments":args.to_string()}},{"id":"text","type":"function","function":{"name":"js","arguments":second.to_string()}}]})
         } else { json!({"role":"assistant","content":"done"}) },"finish_reason":if first {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":2,"completion_tokens":2}}).to_string()),
         Kind::Messages => ("application/json", json!({"type":"message","role":"assistant","content":if first {
-            json!([{"type":"tool_use","id":"image","name":"js","input":arguments},{"type":"tool_use","id":"text","name":"js","input":second}])
+            json!([{"type":"tool_use","id":"image","name":"js","input":args},{"type":"tool_use","id":"text","name":"js","input":second}])
         } else { json!([{"type":"text","text":"done"}]) },"stop_reason":if first {"tool_use"} else {"end_turn"},"usage":{"input_tokens":2,"output_tokens":2}}).to_string()),
         Kind::Responses => {
-            let output = if first { vec![json!({"type":"function_call","call_id":"image","name":"js","arguments":arguments.to_string()}),json!({"type":"function_call","call_id":"text","name":"js","arguments":second.to_string()})] } else { vec![json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]})] };
-            let mut events: Vec<Value> = output.iter().enumerate().map(|(index,item)| json!({"type":"response.output_item.done","output_index":index,"item":item})).collect();
-            if !first { events.insert(0,json!({"type":"response.output_text.delta","delta":"done"})); }
+            let output = if first {
+                vec![json!({"type":"function_call","call_id":"image","name":"js","arguments":args.to_string()}), json!({"type":"function_call","call_id":"text","name":"js","arguments":second.to_string()})]
+            } else {
+                vec![json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]})]
+            };
+            let mut events: Vec<Value> = output.iter().enumerate()
+                .map(|(i, item)| json!({"type":"response.output_item.done","output_index":i,"item":item}))
+                .collect();
+            if !first {
+                events.insert(0, json!({"type":"response.output_text.delta","delta":"done"}));
+            }
             events.push(json!({"type":"response.completed","response":{"status":"completed","output":output,"usage":{"input_tokens":2,"output_tokens":2}}}));
-            ("text/event-stream", events.iter().map(|event| format!("data: {event}\n\n")).collect())
+            ("text/event-stream", events.iter().map(|e| format!("data: {e}\n\n")).collect())
         }
     }
 }
-#[derive(Clone)]
-struct Server {
-    kind: Kind,
-    requests: Arc<Mutex<Vec<Value>>>,
-}
-async fn shapes(kind: Kind) {
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let state = Server {
-        kind,
-        requests: requests.clone(),
-    };
-    let route = match kind {
-        Kind::Chat => "/chat/completions",
-        Kind::Responses => "/responses",
-        Kind::Messages => "/messages",
-    };
-    let app = Router::new()
-        .route(
-            route,
-            post(
-                |State(state): State<Server>, Json(body): Json<Value>| async move {
-                    let first = {
-                        let mut requests = state.requests.lock().unwrap();
-                        requests.push(body);
-                        requests.len() == 1
-                    };
-                    let (mime, body) = reply(state.kind, first);
-                    ([("content-type", mime)], body)
-                },
-            ),
-        )
-        .with_state(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let fixture = Fixture::new(provider(kind, "synthetic-key".into(), &base), "fixture");
-    let run = fixture
-        .harness
-        .prompt(
-            &fixture.session,
-            "Inspect the diagram.",
-            RunOptions::default(),
-        )
-        .await
-        .unwrap();
-    assert!(
-        run.error.is_none(),
-        "local image run failed: {:?}",
-        run.error
-    );
-    {
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        let body = &requests[1];
-        let encoded = STANDARD.encode(PNG);
-        assert_eq!(body.to_string().matches(&encoded).count(), 1);
-        assert!(!body.to_string().contains("BubblePawImage"));
-        match kind {
-            Kind::Chat => {
-                let messages = body["messages"].as_array().unwrap();
-                let tools: Vec<_> = messages
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, message)| message["role"] == "tool")
-                    .collect();
-                assert_eq!(tools.len(), 2);
-                assert_eq!(tools[0].1["tool_call_id"], "image");
-                assert!(tools[0].1["content"].is_string());
-                assert_eq!(tools[1].1["tool_call_id"], "text");
-                assert_eq!(tools[1].0, tools[0].0 + 1);
-                let image = &messages[tools[1].0 + 1];
-                assert_eq!(image["role"], "user");
-                assert_eq!(image["content"][1]["type"], "image_url");
-                assert_eq!(
-                    image["content"][1]["image_url"]["url"],
-                    format!("data:image/png;base64,{encoded}")
-                );
-            }
-            Kind::Responses => {
-                let results: Vec<_> = body["input"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|item| item["type"] == "function_call_output")
-                    .collect();
-                assert_eq!(results.len(), 2);
-                assert_eq!(results[0]["call_id"], "image");
-                assert_eq!(results[0]["output"][0]["type"], "input_text");
-                assert_eq!(results[0]["output"][1]["type"], "input_image");
-                assert_eq!(
-                    results[0]["output"][1]["image_url"],
-                    format!("data:image/png;base64,{encoded}")
-                );
-                assert!(results[1]["output"].is_string());
-            }
-            Kind::Messages => {
-                let results: Vec<_> = body["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .flat_map(|message| message["content"].as_array().unwrap())
-                    .filter(|block| block["type"] == "tool_result")
-                    .collect();
-                assert_eq!(results.len(), 2);
-                assert_eq!(results[0]["tool_use_id"], "image");
-                assert_eq!(results[0]["content"][0]["type"], "text");
-                assert_eq!(results[0]["content"][1]["type"], "image");
-                assert_eq!(
-                    results[0]["content"][1]["source"],
-                    json!({"type":"base64","media_type":"image/png","data":encoded})
-                );
-                assert!(results[1]["content"].is_string());
-            }
-        }
-        for message in fixture.store.messages(&fixture.session).unwrap() {
-            assert!(!message.text().contains(&STANDARD.encode(PNG)));
-        }
-    }
-    fixture.manager.shutdown().await;
-    server.abort();
-}
+
 #[tokio::test]
 async fn tool_images_reach_each_adapter_natively() {
-    for (label, kind) in [
-        (
-            "chat_image_follows_complete_parallel_tool_group",
-            Kind::Chat,
-        ),
-        (
-            "responses_tool_output_contains_native_image_parts",
-            Kind::Responses,
-        ),
-        (
-            "messages_tool_result_contains_native_image_blocks",
-            Kind::Messages,
-        ),
-    ] {
-        eprintln!("case: {label}");
-        shapes(kind).await;
+    for kind in [Kind::Chat, Kind::Responses, Kind::Messages] {
+        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let r2 = requests.clone();
+        let route = match kind {
+            Kind::Chat => "/chat/completions",
+            Kind::Responses => "/responses",
+            Kind::Messages => "/messages",
+        };
+        let app = Router::new().route(
+            route,
+            post(move |Json(b): Json<Value>| {
+                let r2 = r2.clone();
+                async move {
+                    let first = {
+                        let mut v = r2.lock().unwrap();
+                        v.push(b);
+                        v.len() == 1
+                    };
+                    let (mime, body) = reply(kind, first);
+                    ([("content-type", mime)], body)
+                }
+            }),
+        );
+        let (base, srv) = http_server::serve(app).await;
+        let fixture = Fixture::new(provider(kind, "synthetic-key".into(), &base), "fixture");
+        let run = fixture
+            .harness
+            .prompt(
+                &fixture.session,
+                "Inspect the diagram.",
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(run.error.is_none(), "{:?}", run.error);
+        {
+            let reqs = requests.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            let encoded = STANDARD.encode(PNG);
+            let data_url = format!("data:image/png;base64,{encoded}");
+            assert_eq!(reqs[1].to_string().matches(&encoded).count(), 1);
+            assert!(!reqs[1].to_string().contains("BubblePawImage"));
+            match kind {
+                Kind::Chat => {
+                    let msgs = reqs[1]["messages"].as_array().unwrap();
+                    let tools: Vec<_> = msgs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| m["role"] == "tool")
+                        .collect();
+                    assert_eq!(
+                        (
+                            tools.len(),
+                            tools[0].1["tool_call_id"].as_str(),
+                            tools[1].1["tool_call_id"].as_str()
+                        ),
+                        (2, Some("image"), Some("text"))
+                    );
+                    assert_eq!(
+                        msgs[tools[1].0 + 1]["content"][1]["image_url"]["url"],
+                        data_url
+                    );
+                }
+                Kind::Responses => {
+                    let res: Vec<_> = reqs[1]["input"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|i| i["type"] == "function_call_output")
+                        .collect();
+                    assert_eq!(
+                        (
+                            res.len(),
+                            res[0]["output"][1]["type"].as_str(),
+                            res[0]["output"][1]["image_url"].as_str()
+                        ),
+                        (2, Some("input_image"), Some(data_url.as_str()))
+                    );
+                }
+                Kind::Messages => {
+                    let res: Vec<_> = reqs[1]["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|m| m["content"].as_array().unwrap())
+                        .filter(|b| b["type"] == "tool_result")
+                        .collect();
+                    assert_eq!(res.len(), 2);
+                    assert_eq!(
+                        res[0]["content"][1]["source"],
+                        json!({"type":"base64","media_type":"image/png","data":encoded})
+                    );
+                }
+            }
+            assert!(
+                fixture
+                    .store
+                    .messages(&fixture.session)
+                    .unwrap()
+                    .iter()
+                    .all(|m| !m.text().contains(&encoded))
+            );
+        }
+        fixture.manager.shutdown().await;
+        srv.abort();
     }
 }
 
 #[test]
 fn configured_image_capability_is_pinned_to_the_live_provider_generation() {
-    use bubblepaw_runner::{
-        config::{EffectiveConfig, LoadOptions},
-        provider::LiveProviderConfig,
-    };
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("config.toml");
-    let config = |enabled: bool| {
-        EffectiveConfig::load_with_file(LoadOptions { workspace:root.path().to_owned(),home:None,custom_file:Some(path.clone()),env:Vec::new(),cli:Vec::new() },&path,&format!("[model]\nprovider='demo'\nmain='demo/fixture'\n[providers.demo]\nkind='scripted'\nmodels=[{{id='fixture',image_input={enabled}}}]\n")).unwrap()
+    let cfg = |enabled: bool| {
+        EffectiveConfig::load_with_file(
+            LoadOptions { workspace: root.path().to_owned(), home: None, custom_file: Some(path.clone()), env: Vec::new(), cli: Vec::new() },
+            &path,
+            &format!("[model]\nprovider='demo'\nmain='demo/fixture'\n[providers.demo]\nkind='scripted'\nmodels=[{{id='fixture',image_input={enabled}}}]\n"),
+        ).unwrap()
     };
     let live = Arc::new(
-        LiveProviderConfig::new(config(false))
+        LiveProviderConfig::new(cfg(false))
             .unwrap()
             .with_image_store(Store::in_memory().unwrap()),
     );
     let (model, old) = live.request_binding();
     assert!(!old.capabilities(&model).image_input);
-    let prepared = live.prepare(config(true)).unwrap();
-    live.apply_prepared(prepared);
+    live.apply_prepared(live.prepare(cfg(true)).unwrap());
     let (_, new) = live.request_binding();
-    assert!(new.capabilities(&model).image_input);
-    assert!(!old.capabilities(&model).image_input);
+    assert!(new.capabilities(&model).image_input && !old.capabilities(&model).image_input);
 }
 
 struct Limited {
@@ -278,44 +255,23 @@ impl Provider for Limited {
     }
     async fn generate(
         &self,
-        mut request: ModelRequest,
+        mut req: ModelRequest,
         on_text: StreamCallback,
-        cancellation: CancellationToken,
+        cancel: CancellationToken,
     ) -> Result<ModelResponse> {
-        let step = self.calls.fetch_add(1, Ordering::SeqCst);
-        ensure!(step < 4, "live vision request limit exceeded");
-        let read_signature = request
-            .tools
-            .iter()
-            .any(|tool| tool.description.contains("tools.read({path"));
-        let encoded = STANDARD.encode(PNG);
-        let image_parts: usize = request
-            .messages
-            .iter()
-            .map(|message| message.text().matches(&encoded).count())
-            .sum();
-        request.max_output_tokens = Some(512);
-        let response = self.inner.generate(request, on_text, cancellation).await?;
-        eprintln!(
-            "live image step: step={} read_signature={read_signature} image_parts={image_parts} tools={:?} text={}",
-            step + 1,
-            response
-                .tool_calls
-                .iter()
-                .map(|call| call.name.as_str())
-                .collect::<Vec<_>>(),
-            response.text.chars().take(512).collect::<String>()
+        ensure!(
+            self.calls.fetch_add(1, Ordering::SeqCst) < 4,
+            "live limit exceeded"
         );
-        Ok(response)
+        req.max_output_tokens = Some(512);
+        self.inner.generate(req, on_text, cancel).await
     }
 }
 async fn live(kind: Kind) {
     if std::env::var("BP_LIVE_IMAGES").as_deref() != Ok("1") {
-        eprintln!("SKIP: BP_LIVE_IMAGES=1 required");
         return;
     }
     let Ok(key) = std::env::var("OPENROUTER_API_KEY") else {
-        eprintln!("SKIP: OPENROUTER_API_KEY required");
         return;
     };
     let model = std::env::var("BP_LIVE_IMAGES_MODEL").unwrap_or_else(|_| {
@@ -325,18 +281,13 @@ async fn live(kind: Kind) {
         }
         .into()
     });
-    let calls = Arc::new(AtomicUsize::new(0));
     let inner = Arc::new(Limited {
         inner: provider(kind, key, "https://openrouter.ai/api/v1"),
-        calls: calls.clone(),
+        calls: Arc::default(),
     });
     let fixture = Fixture::new(inner, &model);
-    let result=fixture.harness.prompt(&fixture.session,"Use js and tools.read({path:'diagram.png'}) to inspect diagram.png. The read tool automatically attaches the image to your js tool result; you can then see its content. State the color on its left half and the color on its right half. Do not infer colors from the filename. Keep the final answer to one short sentence.",RunOptions { max_tool_calls:Some(8),..Default::default() }).await.unwrap();
-    assert!(
-        result.error.is_none(),
-        "live image run failed: {:?}",
-        result.error
-    );
+    let result = fixture.harness.prompt(&fixture.session, "Use js and tools.read({path:'diagram.png'}) to inspect diagram.png. State the left and right half colors in one short sentence.", RunOptions { max_tool_calls: Some(8), ..Default::default() }).await.unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
     let text = result.text.unwrap_or_default().to_lowercase();
     assert!(
         fixture
@@ -344,18 +295,13 @@ async fn live(kind: Kind) {
             .messages(&fixture.session)
             .unwrap()
             .iter()
-            .any(|message| message.role == Role::Tool && message.images().next().is_some()),
-        "live model did not read the image through js; answer: {text}"
+            .any(|m| m.role == Role::Tool && m.images().next().is_some())
     );
-    let orientation = text
-        .find("left")
-        .zip(text.find("right"))
-        .zip(text.find("red").zip(text.find("blue")))
-        .is_some_and(|((left, right), (red, blue))| (left < right) == (red < blue));
-    assert!(orientation, "unexpected image orientation answer: {text}");
-    eprintln!(
-        "live image acceptance: model={model} provider_steps={} answer={text}",
-        calls.load(Ordering::SeqCst)
+    assert!(
+        text.find("left")
+            .zip(text.find("right"))
+            .zip(text.find("red").zip(text.find("blue")))
+            .is_some_and(|((l, r), (rd, b))| (l < r) == (rd < b))
     );
     fixture.manager.shutdown().await;
 }
