@@ -60,7 +60,7 @@ async fn compact_with_policy(
     models: Arc<ForkModels>,
 ) -> Result<(Arc<ForkModels>, Result<()>)> {
     let config = SummaryConfig {
-        threshold_cap: 10,
+        threshold_cap: 300,
         lcm: LcmConfig {
             summary_input,
             raw_tail_tokens: 10,
@@ -95,7 +95,7 @@ async fn compact_with_policy(
             role: Role::Assistant,
             origin: Some(MessageOrigin::Generated),
             content: bubblepaw_core::text_blocks(
-                "complete exact source with enough tokens to compact cleanly",
+                "complete exact source with enough tokens to compact cleanly ".repeat(40),
             ),
             created_at: "2026-10-18T00:00:00Z".into(),
             ..Default::default()
@@ -124,7 +124,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
     );
     let models = Arc::new(ForkModels::default());
     let config = SummaryConfig {
-        threshold_cap: 10,
+        threshold_cap: 300,
         lcm: LcmConfig {
             raw_tail_tokens: 10,
             output_reserve_tokens: 0,
@@ -137,7 +137,7 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
         f.message(Role::User, "task"),
         f.message(
             Role::Assistant,
-            "complete exact source with enough tokens to compact cleanly",
+            "complete exact source with enough tokens to compact cleanly ".repeat(40),
         ),
     ];
     f.store.append_batch(&source)?;
