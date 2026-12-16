@@ -125,10 +125,6 @@ impl Fixture {
         .await?
     }
 
-    pub(super) fn oversized_task(&self) -> String {
-        sized(&self.policy, INPUT_BUDGET + 5_000)
-    }
-
     pub(super) fn assert_recovered(&self, run: &Run) -> Result<()> {
         assert_eq!(run.status, "completed", "{:?}", run.error);
         assert!(

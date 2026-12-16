@@ -381,8 +381,8 @@ async fn old_chat_with_episodes_and_chapters_opens_continues_and_compacts() -> R
 
     // Add more turns that cross threshold -> compacts new uncovered span and appends Summary 3.
     reopened.append_batch(&[
-        assistant_msg(&session.id, "a3", &big),
-        assistant_msg(&session.id, "a4", &big),
+        assistant_msg(&session.id, "a3", &big.repeat(3)),
+        assistant_msg(&session.id, "a4", &big.repeat(3)),
         user_msg(&session.id, "u4", "latest raw turn"),
     ])?;
     let p2 = prepare_main(

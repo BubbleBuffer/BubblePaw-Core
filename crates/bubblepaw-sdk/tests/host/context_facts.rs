@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bubblepaw_sdk::harness::{CancellationToken, Harness, HarnessConfig, RunOptions};
 use bubblepaw_sdk::providers::{ModelRequest, ModelResponse, Provider, StreamCallback, Usage};
 use bubblepaw_sdk::store::{
-    ContextBlock, ContextBlockKind, ContextChapter, ContextEpisode, ContextEvent, ContextEventKind,
+    ContextBlock, ContextBlockKind, ContextEpisode, ContextEvent, ContextEventKind,
     ContextSubjectChapter, ContextTrigger, ContextView, HistoryRange, MessageTokenSource,
     MessageTokens, Store, SummaryKind, context_events, context_structure, context_summary,
     context_view, history_range, message_tokens,

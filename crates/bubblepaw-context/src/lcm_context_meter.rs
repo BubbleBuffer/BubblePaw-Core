@@ -116,7 +116,7 @@ impl LcmContext {
         }
     }
 
-    pub(super) fn validate_final_request(
+    pub fn validate_final_request(
         &self,
         session: &str,
         request: &ModelRequest,

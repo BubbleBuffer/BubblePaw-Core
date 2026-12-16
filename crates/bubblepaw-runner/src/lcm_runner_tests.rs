@@ -1,5 +1,5 @@
 use crate::config::{EffectiveConfig, LoadOptions, Override};
-use crate::episode_models::{EpisodeModelConfig, EpisodeModels, HttpEpisodeModels};
+use crate::episode_models::{EpisodeModelConfig, HttpEpisodeModels};
 use crate::lcm::{
     EpisodeSummaryInput, HISTORY_RETRIEVAL_INSTRUCTION, LcmConfig, SummaryConfig, id, now,
 };

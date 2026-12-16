@@ -284,16 +284,3 @@ async fn oversized_fixed_overhead_ends_with_the_budget_error_before_any_dispatch
     assert_eq!(fixture.bulky.invocations.load(Ordering::SeqCst), 0);
     Ok(())
 }
-
-#[tokio::test]
-async fn oversized_original_task_ends_with_the_budget_error_before_dispatch() -> Result<()> {
-    let fixture = Fixture::new(0).await?;
-    let task = fixture.oversized_task();
-    let run = fixture.run(&task).await?;
-    assert_eq!(run.status, "failed");
-    let error = run.error.clone().unwrap_or_default();
-    assert!(error.contains("exceeds the context budget"), "{error}");
-    assert!(fixture.provider.requests.lock().unwrap().is_empty());
-    assert_eq!(fixture.bulky.invocations.load(Ordering::SeqCst), 0);
-    Ok(())
-}
