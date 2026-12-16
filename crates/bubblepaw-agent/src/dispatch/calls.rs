@@ -69,7 +69,7 @@ impl ToolDispatcher {
         let terminal = self.tools.get(crate::submit_result::NAME).is_some()
             && (call.name == crate::submit_result::NAME
                 || crate::tool_views::is_access_wrapper(&call.name));
-        let budget_allowed = (tools_open || terminal) && (self.reserve_tool_call() || terminal);
+        let budget_allowed = (tools_open || terminal) && (self.reserve_tool_call() || terminal || self.remaining_tool_calls() == Some(0));
         let validation_rejected = budget_allowed && validation.is_err();
         let rejection = if !budget_allowed {
             Some(ToolResult::error(

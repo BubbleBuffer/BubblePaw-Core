@@ -114,7 +114,6 @@ impl Store {
     pub(super) fn remove_search_sessions(conn: &Connection, sessions: &[String]) -> Result<()> {
         for session in sessions {
             conn.execute("DELETE FROM message_search WHERE rowid IN (SELECT id FROM search_rows WHERE session_id=?1)", [session])?;
-            conn.execute("DELETE FROM search_rows WHERE session_id=?1", [session])?;
             conn.execute("DELETE FROM search_progress WHERE session_id=?1", [session])?;
         }
         Ok(())
