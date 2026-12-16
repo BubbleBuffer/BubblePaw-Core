@@ -141,7 +141,9 @@ async fn summary_input_auto_and_fork_policy_selection() -> Result<()> {
         ),
     ];
     f.store.append_batch(&source)?;
-    let req = f.request(source.clone());
+    // The tiny test threshold leaves no room for the request's output reserve.
+    let mut req = f.request(source.clone());
+    req.max_output_tokens = None;
     f.capture(&req);
     prepare_fresh(&*f.context, f.provider.clone(), &f.session, req).await?;
     {

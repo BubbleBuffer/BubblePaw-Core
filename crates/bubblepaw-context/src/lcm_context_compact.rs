@@ -97,12 +97,19 @@ impl LcmContext {
             snapshot.seed_complete_prefix(prev_end);
         }
         let counts = snapshot.scan_with(prev_end, |message| self.source_message_tokens(message))?;
+        // A request over the byte cap but under the token threshold cannot keep a
+        // token-sized tail, so it plans as if the whole history had to go.
+        let plan_threshold = if !manual && bytes_before > config.max_request_bytes {
+            0
+        } else {
+            config.threshold()
+        };
         let Some(initial_cut) = lcm::plan_cut(
             &snapshot.metadata,
             &counts,
             prev_end,
             config.lcm.raw_tail_tokens,
-            config.threshold(),
+            plan_threshold,
             manual,
         ) else {
             if manual {
@@ -246,7 +253,8 @@ impl LcmContext {
         }
         ensure!(
             after <= config.threshold(),
-            "Context summarization failed: retained recent input still exceeds the context budget; view was not changed"
+            "Context summarization failed: retained recent input still exceeds the context budget ({after} > {} tokens); view was not changed",
+            config.threshold()
         );
         ensure!(
             after_bytes <= config.max_request_bytes,

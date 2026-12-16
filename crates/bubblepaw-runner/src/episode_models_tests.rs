@@ -41,7 +41,7 @@ fn summary_prompt_substitutes_targets_and_includes_standing_facts() {
     let rendered = fork_requests::summary_instructions(&input, false);
     let head = crate::lcm::SUMMARY_PROMPT
         .replace("\r\n", "\n")
-        .split("{target}")
+        .split("{prior_note}")
         .next()
         .unwrap()
         .to_owned();

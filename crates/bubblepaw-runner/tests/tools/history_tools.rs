@@ -50,6 +50,10 @@ impl Fixture {
     fn msg(&self, text: &str) -> Message {
         self.insert(&self.session, Role::User, text, vec![], None)
     }
+    /// The session's chat database, where its messages and context rows live.
+    fn chat_conn(&self, sess: &str) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.store.chat_path(sess).unwrap().unwrap()).unwrap()
+    }
     fn seq_of(&self, conn: &rusqlite::Connection, sess: &str, message_id: &str) -> i64 {
         conn.query_row(
             "SELECT seq FROM messages WHERE session_id=?1 AND message_id=?2",
@@ -72,7 +76,7 @@ impl Fixture {
             usage: None,
             created_at: first.created_at.clone(),
         };
-        let conn = rusqlite::Connection::open(self.root.path().join("history.sqlite")).unwrap();
+        let conn = self.chat_conn(&self.session);
         let first_seq = self.seq_of(&conn, &self.session, &first.id);
         let last_seq = self.seq_of(&conn, &self.session, &last.id);
         conn.execute(
@@ -131,7 +135,7 @@ impl Fixture {
             created_at: r.last().unwrap().created_at.clone(),
             chapter_id: cid.clone(),
         };
-        let conn = rusqlite::Connection::open(self.root.path().join("history.sqlite")).unwrap();
+        let conn = self.chat_conn(sess);
         let first_seq = self.seq_of(&conn, sess, &ep.first_message_id);
         let last_seq = self.seq_of(&conn, sess, &ep.last_message_id);
         conn.execute(

@@ -6,7 +6,7 @@ async fn small_window_serves_summaries_and_preserves_latest_large_group_without_
     let f = Fixture::new(32000, Some(48000))?;
     let original = f.seed("x ".repeat(26000))?;
     f.provider.schedule_with_limit(
-        &["text('growth-action-0'); return 'x '.repeat(28000);"],
+        &["text('growth-action-0'); return 'x '.repeat(24000);"],
         30000,
     );
     let latest = "Keep this current user instruction literal.";
@@ -19,7 +19,7 @@ async fn small_window_serves_summaries_and_preserves_latest_large_group_without_
         .collect::<Vec<_>>();
     assert_eq!(tools.len(), 1);
     assert!(!tools[0].is_error);
-    assert_eq!(tools[0].text().len(), 56002);
-    f.assert_summarized_continuation(&original, latest, &["x ".repeat(28000)], 32000, false)?;
+    assert_eq!(tools[0].text().len(), 48002);
+    f.assert_summarized_continuation(&original, latest, &["x ".repeat(24000)], 32000, false)?;
     Ok(())
 }

@@ -37,15 +37,21 @@ impl Provider for Framed {
 fn assert_blocks(view: &bubblepaw_core::ContextView, request: &ModelRequest) {
     assert!(view.blocks_estimated);
     assert_eq!(view.blocks[0].kind, ContextBlockKind::Opening);
-    assert_eq!(
-        view.blocks.last().unwrap().kind,
-        ContextBlockKind::RawSuffix
-    );
+    if request.messages.len() > view.prefix.len() {
+        assert_eq!(
+            view.blocks.last().unwrap().kind,
+            ContextBlockKind::RawSuffix
+        );
+    }
     assert_eq!(
         view.blocks.iter().map(|block| block.tokens).sum::<u64>() + 8,
         view.tokens as u64
     );
     let raw = &request.messages[view.prefix.len()..];
+    if raw.is_empty() {
+        // The whole history was summarized: no raw suffix remains.
+        return;
+    }
     let suffix = view.blocks.last().unwrap();
     assert_eq!(
         suffix.first_message_id.as_deref(),
@@ -69,10 +75,16 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
     for (explicit, byte_only) in [(false, false), (true, false), (false, true)] {
         for projected in [false, true] {
             let f = Fixture::new()?;
+            // A byte-capped request summarizes the whole history; a token-capped
+            // one keeps the two-message tail that reaches the tail budget.
+            let cut = if byte_only { 4 } else { 2 };
             let mut history = vec![
                 f.message(Role::User, "Private initial task"),
                 f.message(Role::Assistant, " datum".repeat(34_000)),
-                f.message(Role::User, "Private latest task"),
+                f.message(
+                    Role::User,
+                    format!("Private latest task{}", " datum".repeat(1_400)),
+                ),
                 f.message(Role::Assistant, "Small current response"),
             ];
             if projected {
@@ -143,7 +155,7 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
             let event = applied[0];
             assert_eq!(event.trigger, ContextTrigger::Pressure);
             assert_eq!(event.first_message_id, history[0].id);
-            assert_eq!(event.last_message_id, history[1].id);
+            assert_eq!(event.last_message_id, history[cut - 1].id);
             assert_eq!(event.input_before, Some(input_before as u64));
             assert_eq!(
                 event.input_after,
@@ -158,7 +170,7 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
             }
             assert!(event.input_before > event.input_after);
             assert!(event.input_after.unwrap() <= if explicit { 4_900 } else { 5_000 });
-            let canonical_source = history[..2]
+            let canonical_source = history[..cut]
                 .iter()
                 .map(|message| canonical_message_tokens(message) as u64)
                 .sum::<u64>();
@@ -208,7 +220,7 @@ async fn request_and_explicit_pressure_publish_facts_once_with_exact_input_estim
             );
             assert_eq!(
                 summary.last_message_id.as_deref(),
-                Some(history[1].id.as_str())
+                Some(history[cut - 1].id.as_str())
             );
             // The apply fact shares the existing chat validation commit. The
             // serving view is immediately readable in its buffered transaction

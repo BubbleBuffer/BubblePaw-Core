@@ -142,8 +142,7 @@ fn lcm_config_defaults_to_auto_scaling_and_validates_inputs() {
         env: vec![],
         cli: vec![Override::set("context.lcm.raw_tail_tokens=0").unwrap()],
     })
-    .unwrap()
-    .settings();
+    .and_then(|config| config.settings());
     assert!(zero_tail.is_err());
 
     let invalid = EffectiveConfig::load(LoadOptions {
@@ -153,8 +152,7 @@ fn lcm_config_defaults_to_auto_scaling_and_validates_inputs() {
         env: vec![],
         cli: vec![Override::set("context.lcm.summary_input=unknown").unwrap()],
     })
-    .unwrap()
-    .settings();
+    .and_then(|config| config.settings());
     assert!(invalid.is_err());
 }
 
