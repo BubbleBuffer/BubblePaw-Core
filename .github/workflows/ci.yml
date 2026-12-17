@@ -134,6 +134,15 @@ jobs:
             exit 1
           fi
           cargo test -p bubblepaw-client-check --locked
+      - name: the Android client carries root certificates and a crypto provider
+        run: |
+          tree=$(cargo tree -p bubblepaw-sdk --no-default-features --target aarch64-linux-android -e features,normal --prefix none --locked)
+          for feature in 'rustls feature "ring"' 'tokio-tungstenite feature "rustls-tls-webpki-roots"'; do
+            if ! echo "$tree" | grep -qF "$feature"; then
+              echo "missing on Android, wss:// relays would fail: $feature"
+              exit 1
+            fi
+          done
       - name: check for aarch64-linux-android
         run: |
           ndk="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"

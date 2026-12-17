@@ -26,6 +26,13 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 tracing = "0.1"
 zeroize = { version = "1.9.0", features = ["alloc"] }
 
+# wss:// on Android: it keeps no certificates where rustls-native-certs looks, so
+# the bundled Mozilla roots are on; and a client-only build has nothing else that
+# picks a crypto provider for rustls.
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
