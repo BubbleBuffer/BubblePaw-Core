@@ -111,7 +111,7 @@ async fn native_tools_edit_approval_and_console_budgets() {
             Decision::Deny {
                 reason: Some("no".into()),
             },
-            Decision::Approve,
+            Decision::Approve { note: None },
         ] {
             let denied = matches!(decision, Decision::Deny { .. });
             let mut events = f.harness.subscribe();

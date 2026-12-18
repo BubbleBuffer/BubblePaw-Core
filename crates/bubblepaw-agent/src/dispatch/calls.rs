@@ -19,6 +19,8 @@ pub struct PreparedToolCall {
     tool: Option<Arc<dyn Tool>>,
     rejection: Option<ToolResult>,
     approved: bool,
+    /// Text the gate wants the model to read after the result.
+    notice: Option<String>,
     validation_rejected: bool,
     pub(crate) malformed: bool,
 }
@@ -91,6 +93,7 @@ impl ToolDispatcher {
             tool,
             rejection,
             approved: false,
+            notice: None,
             validation_rejected,
             malformed: budget_allowed && malformed,
         })
@@ -222,6 +225,10 @@ impl ToolDispatcher {
                 .await?;
             prepared.rejection = match verdict {
                 Verdict::Allow => None,
+                Verdict::AllowWithNotice(notice) => {
+                    prepared.notice = Some(notice);
+                    None
+                }
                 Verdict::Deny(message) => Some(ToolResult::error(message)),
                 Verdict::Cancelled => bail!("Execution cancelled"),
             };
@@ -317,6 +324,11 @@ impl ToolDispatcher {
                 result,
             )?
         };
+        let mut result = result;
+        if let Some(notice) = prepared.notice.take() {
+            let text = format!("{}\n\n{notice}", result.body());
+            result.set_content_text(text);
+        }
         Ok(DispatchedToolCall { result, invocation })
     }
     fn start_model_call(

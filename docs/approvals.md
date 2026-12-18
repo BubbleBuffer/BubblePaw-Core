@@ -210,8 +210,8 @@ the pending gate. The ordinary events are retained: `approval_requested` already
 
 | What happens | State | Reason | Result for the model |
 |---|---|---|---|
-| Approve | `approved` | | the call proceeds |
-| Approve for session | `approved_session` | | the call proceeds; a session rule is added |
+| Approve | `approved` | the person's note, if any | the call proceeds; with a note, its result ends with `User note on approval: <note>` |
+| Approve for session | `approved_session` | the person's note, if any | as for approve, for this call only; a session rule is added, and later calls it admits carry no note |
 | Deny | `denied` | the person's text, if any | `Denied by the user: <reason>. Do not retry this call unless the user asks.` |
 | Policy `deny` | `denied`, no wait | `policy` | as for a denial |
 | Configured deny rule | `denied`, no wait | `deny rule <tool name>` | denial naming the matching rule |
@@ -223,6 +223,7 @@ the pending gate. The ordinary events are retained: `approval_requested` already
 - A denied direct call takes the rejected-call path: no effect row and no `tool_started`, but an error tool message and `tool_finished`.
 - A denied nested call returns a tool error, so the JS `await` rejects and the cell can catch it.
 - Deciding an approval twice, or an unknown id, is an error.
+- A note (the `reason` of an approve or approve-for-session decision) is text for the model and nothing else: it never changes what is approved, and the hardline floor and every other check have already run. Notes and deny reasons are trimmed, a blank one is none, and each is cut at 2000 characters. Clients that send no reason on approve behave as before.
 
 ## Events
 
@@ -236,8 +237,8 @@ Time spent waiting for approval does not count against the `js` cell idle limit 
 
 ## APIs
 
-- Core: `Harness::pending_approvals(session_id)` and `Harness::decide(approval_id, Decision)` (or `decide_from` with a `ClientInfo`), where `Decision` is `Approve`, `ApproveForSession` or `Deny { reason }`.
-- stdio: `approval.list { session_id }` and `approval.decide { approval_id, decision: "approve" | "approve_session" | "deny", reason?, client? }`. Events arrive through the `event` notification.
+- Core: `Harness::pending_approvals(session_id)` and `Harness::decide(approval_id, Decision)` (or `decide_from` with a `ClientInfo`), where `Decision` is `Approve { note }`, `ApproveForSession { note }` or `Deny { reason }`.
+- stdio: `approval.list { session_id }` and `approval.decide { approval_id, decision: "approve" | "approve_session" | "deny", reason?, client? }`; `reason` is the note on an approve. Events arrive through the `event` notification.
 - Web: `GET /api/sessions/{id}/approvals`, `POST /api/approvals/{id}` with the same body. The session view includes pending `approvals`.
 - CLI: `--confirm <tool,...>` sets `tools[name] = ask`; `--approve-all` sets `confirm: allow`; `--auto-approve [model]` sets `confirm: auto`; `--confirm-auto <tool,...>` sets `tools[name] = auto`. `--approver <adapter/model>` selects the role's first model, and an optional model on `--auto-approve` overrides it. In one-shot `run` and `resume`, no client can answer, so a call that would wait is denied at once with the reason `no client to approve; use --approve-all`.
 

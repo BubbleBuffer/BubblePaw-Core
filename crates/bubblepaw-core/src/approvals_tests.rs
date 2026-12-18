@@ -216,6 +216,60 @@ fn auto_harness(
 }
 
 #[tokio::test]
+async fn approval_note_reaches_the_model_with_the_result_and_decides_nothing() -> Result<()> {
+    let store = Store::in_memory()?;
+    let session = store.create_session("note")?;
+    let tool = effect("write", Approval::Confirm);
+    let agent = harness(
+        &store,
+        ScriptProvider::or_done(vec![
+            direct("c1", "write"),
+            answer("one"),
+            direct("c2", "write"),
+            answer("two"),
+            direct("c3", "write"),
+            answer("three"),
+        ]),
+        direct_tools(&tool),
+        ApprovalPolicy::default(),
+    );
+    let mut events = agent.subscribe();
+    // The wire form: a note on approve-for-session, with padding and over the cap.
+    let long = format!("  keep it small {}  ", "x".repeat(5000));
+    agent.start(&session.id, "go", RunOptions::default())?;
+    let a1 = requested(&mut events).await;
+    let decision = Decision::parse("approve_session", Some(long))?;
+    let record = agent.decide(&a1.id, decision)?;
+    assert_eq!(record.state, ApprovalState::ApprovedSession);
+    let stored = record.reason.expect("note stored");
+    assert!(stored.starts_with("keep it small x") && stored.chars().count() == 2000);
+    assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
+    let first = tool_message(&store, &session.id, "c1");
+    assert!(!first.is_error && first.text().starts_with("effect ran"));
+    assert!(
+        first
+            .text()
+            .contains(&format!("User note on approval: {stored}"))
+    );
+    assert_eq!(tool.count(), 1);
+    // The session rule runs a later call without any note.
+    agent
+        .prompt(&session.id, "again", RunOptions::default())
+        .await?;
+    assert_eq!(tool_message(&store, &session.id, "c2").text(), "effect ran");
+    assert_eq!(tool.count(), 2);
+    // A whitespace-only note is no note.
+    let other = store.create_session("blank")?;
+    agent.start(&other.id, "go", RunOptions::default())?;
+    let a3 = requested(&mut events).await;
+    let record = agent.decide(&a3.id, Decision::parse("approve", Some("  \n".into()))?)?;
+    assert_eq!(record.reason, None);
+    agent.wait_for_idle(&other.id).await?;
+    assert_eq!(tool_message(&store, &other.id, "c3").text(), "effect ran");
+    Ok(())
+}
+
+#[tokio::test]
 async fn approval_modes_overrides_and_session_rules() -> Result<()> {
     // 1. Direct Ask approve/double-decide/unknown-id + Deny with reason
     let store = Store::in_memory()?;
@@ -243,20 +297,22 @@ async fn approval_modes_overrides_and_session_rules() -> Result<()> {
     );
     assert_eq!(effects(&store), 0);
     assert_eq!(
-        agent.decide(&a1.id, Decision::ApproveForSession)?.state,
+        agent
+            .decide(&a1.id, Decision::ApproveForSession { note: None })?
+            .state,
         ApprovalState::ApprovedSession
     );
     assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
     assert!(
         agent
-            .decide(&a1.id, Decision::Approve)
+            .decide(&a1.id, Decision::Approve { note: None })
             .unwrap_err()
             .to_string()
             .contains("already approved")
     );
     assert!(
         agent
-            .decide("missing", Decision::Approve)
+            .decide("missing", Decision::Approve { note: None })
             .unwrap_err()
             .to_string()
             .contains("Unknown approval")
@@ -301,7 +357,7 @@ async fn approval_modes_overrides_and_session_rules() -> Result<()> {
     let first = requested(&mut events).await;
     assert_ne!(first.call_id, "n1");
     assert_eq!(effects(&store), 1);
-    agent.decide(&first.id, Decision::Approve)?;
+    agent.decide(&first.id, Decision::Approve { note: None })?;
     let second = requested(&mut events).await;
     agent.decide(&second.id, Decision::Deny { reason: None })?;
     assert_eq!(agent.wait_for_idle(&session.id).await?.status, "completed");
@@ -626,7 +682,7 @@ async fn auto_approval_approves_or_fails_closed_and_updates_resolver() -> Result
             (approval.state, tool.count(), effects(&store)),
             (ApprovalState::Pending, 0, 0)
         );
-        agent.decide(&approval.id, Decision::Approve)?;
+        agent.decide(&approval.id, Decision::Approve { note: None })?;
         assert_eq!(agent.wait_for_idle(&s.id).await?.status, "completed");
         assert_eq!(tool.count(), 1);
     }
@@ -741,7 +797,11 @@ async fn cancellation_during_auto_or_pending_wait_leaves_no_effects() -> Result<
             (tool.count(), approvals(&store)),
             (0, vec![("cancelled".into(), None)])
         );
-        assert!(agent.decide(&approval.id, Decision::Approve).is_err());
+        assert!(
+            agent
+                .decide(&approval.id, Decision::Approve { note: None })
+                .is_err()
+        );
         assert!(
             store
                 .pending_effects(&s.id)?
@@ -786,7 +846,7 @@ async fn timeout_expires_approval_and_denies_call() -> Result<()> {
     )));
     assert!(
         agent
-            .decide(&approval.id, Decision::Approve)
+            .decide(&approval.id, Decision::Approve { note: None })
             .unwrap_err()
             .to_string()
             .contains("already expired")
@@ -836,7 +896,7 @@ fn restart_expires_pending_approvals_and_archived_decisions_stay_terminal() -> R
         (record.state, record.reason.as_deref()),
         (ApprovalState::Expired, Some("restart"))
     );
-    assert!(decide(&reopened, &approval_id, Decision::Approve).is_err());
+    assert!(decide(&reopened, &approval_id, Decision::Approve { note: None }).is_err());
 
     let dir2 = tempfile::tempdir()?;
     let dir_store = Store::open_data_dir(dir2.path())?;
@@ -855,7 +915,7 @@ fn restart_expires_pending_approvals_and_archived_decisions_stay_terminal() -> R
     };
     insert(&dir_store, &rec)?;
     assert_eq!(
-        decide(&dir_store, &rec.id, Decision::Approve)?.state,
+        decide(&dir_store, &rec.id, Decision::Approve { note: None })?.state,
         ApprovalState::Approved
     );
     assert!(

@@ -92,7 +92,7 @@ fn approve_all(harness: &Harness) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Ok(event) = events.recv().await {
             if let EventKind::ApprovalRequested { approval } = event.kind {
-                let _ = harness.decide(&approval.id, Decision::ApproveForSession);
+                let _ = harness.decide(&approval.id, Decision::ApproveForSession { note: None });
             }
         }
     })
