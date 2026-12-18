@@ -2,8 +2,8 @@
 crates/bubblepaw-ai/src/adapter/chat.rs 961
 crates/bubblepaw-ai/src/adapter/messages.rs 737
 crates/bubblepaw-ai/src/extension.rs 582
-crates/bubblepaw-core/src/approvals/mod.rs 583
-crates/bubblepaw-core/src/approvals_tests.rs 879
+crates/bubblepaw-core/src/approvals/mod.rs 604
+crates/bubblepaw-core/src/approvals_tests.rs 939
 crates/bubblepaw-core/src/event_log.rs 645
 crates/bubblepaw-core/src/native_execution_tests.rs 544
 crates/bubblepaw-core/src/runtime.rs 776
