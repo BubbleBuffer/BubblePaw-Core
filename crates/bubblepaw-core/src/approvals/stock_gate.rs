@@ -90,6 +90,7 @@ impl ToolGate for StockGate {
         .await?;
         Ok(match gate {
             Gate::Proceed => Verdict::Allow,
+            Gate::ProceedWithNote(note) => Verdict::AllowWithNote(note),
             Gate::Denied(message) => Verdict::Deny(message),
             Gate::Cancelled => Verdict::Cancelled,
         })

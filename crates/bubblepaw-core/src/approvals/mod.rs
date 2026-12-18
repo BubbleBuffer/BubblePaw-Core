@@ -81,17 +81,24 @@ pub struct ApprovalRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
-    Approve,
-    ApproveForSession,
-    Deny { reason: Option<String> },
+    /// `note` is text for the model about this one call; it decides nothing.
+    Approve {
+        note: Option<String>,
+    },
+    ApproveForSession {
+        note: Option<String>,
+    },
+    Deny {
+        reason: Option<String>,
+    },
 }
 impl Decision {
     /// The wire form shared by the runner surfaces: `approve`, `approve_session`
-    /// or `deny` with an optional reason.
+    /// or `deny`, each with an optional reason (a note, when approving).
     pub fn parse(decision: &str, reason: Option<String>) -> Result<Self> {
         Ok(match decision {
-            "approve" => Self::Approve,
-            "approve_session" => Self::ApproveForSession,
+            "approve" => Self::Approve { note: reason },
+            "approve_session" => Self::ApproveForSession { note: reason },
             "deny" => Self::Deny { reason },
             _ => bail!("decision must be approve, approve_session or deny"),
         })
@@ -166,8 +173,19 @@ impl Drop for Waiting {
 
 pub(crate) enum Gate {
     Proceed,
+    /// The call runs as approved; the person's note rides with its result.
+    ProceedWithNote(String),
     Denied(String),
     Cancelled,
+}
+
+/// The longest note or reason kept, in characters.
+const MAX_NOTE_CHARS: usize = 2000;
+/// A person's free text: trimmed, empty means none, cut at `MAX_NOTE_CHARS`.
+fn clean_note(text: Option<String>) -> Option<String> {
+    let text = text?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(MAX_NOTE_CHARS).collect())
 }
 
 fn denial(reason: Option<&str>) -> String {
@@ -290,7 +308,10 @@ pub(crate) async fn gate(
     };
     pending.settled = true;
     Ok(match decided.state {
-        ApprovalState::Approved | ApprovalState::ApprovedSession => Gate::Proceed,
+        ApprovalState::Approved | ApprovalState::ApprovedSession => match decided.reason {
+            Some(note) => Gate::ProceedWithNote(note),
+            None => Gate::Proceed,
+        },
         ApprovalState::Denied => Gate::Denied(denial(decided.reason.as_deref())),
         ApprovalState::Expired => Gate::Denied("Approval timed out.".into()),
         ApprovalState::Cancelled => Gate::Cancelled,
@@ -330,9 +351,9 @@ fn decide_record(
         .unwrap()
         .remove(approval_id);
     let (state, reason) = match decision {
-        Decision::Approve => (ApprovalState::Approved, None),
-        Decision::ApproveForSession => (ApprovalState::ApprovedSession, None),
-        Decision::Deny { reason } => (ApprovalState::Denied, reason),
+        Decision::Approve { note } => (ApprovalState::Approved, clean_note(note)),
+        Decision::ApproveForSession { note } => (ApprovalState::ApprovedSession, clean_note(note)),
+        Decision::Deny { reason } => (ApprovalState::Denied, clean_note(reason)),
     };
     // On failure the waiter is dropped; its gate then reads the stored state.
     let identity = load(store, approval_id)?;

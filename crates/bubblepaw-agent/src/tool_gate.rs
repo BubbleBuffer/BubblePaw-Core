@@ -34,6 +34,8 @@ pub struct GateCall<'a> {
 /// The answer to "may this call run?".
 pub enum Verdict {
     Allow,
+    /// The call runs as approved; the person's note is added to its result for the model.
+    AllowWithNote(String),
     /// The call does not run; the text is the error the model reads.
     Deny(String),
     /// The run was cancelled while the call waited.

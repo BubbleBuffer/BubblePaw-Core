@@ -252,7 +252,7 @@ async fn recursive_deny_rules_and_approval_clamping_hold_across_generations() ->
         unreachable!()
     };
     assert_eq!(effects.load(Ordering::SeqCst), 0);
-    cp.decide(&approval.id, Decision::Approve)?;
+    cp.decide(&approval.id, Decision::Approve { note: None })?;
     wait_child(&cmgr, &session.id, sid(&child)).await?;
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     let deny = RunOptions {
