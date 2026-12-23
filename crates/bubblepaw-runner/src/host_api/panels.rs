@@ -208,9 +208,7 @@ fn collect_values(value: &Value, out: &mut BTreeMap<String, Value>) {
 }
 
 fn single_line(text: &str) -> String {
-    text.replace("\r\n", " ")
-        .replace('\r', " ")
-        .replace('\n', " ")
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 fn button_message(panel: &mut Value, control: &str) -> Result<String, HostError> {
