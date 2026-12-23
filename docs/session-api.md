@@ -226,6 +226,7 @@ bounded to 16 KiB; options to 16 strings of at most 1024 bytes each.
 value}` event carries `key: "todo"` or `key: "question"` for each change,
 including question resolution/cancellation. Clients can resnapshot after it.
 These events use the existing stdio event notifications and web SSE stream.
+Panels use the same event with `key: "panel:<id>"` (see [panels](panels.md)).
 
 Root one-shot `run`, `resume` and `script` return `no_user_available` immediately
 without storing a question. Child questions go to their direct parent, which
@@ -513,7 +514,7 @@ Durable kinds are journaled and take sequence numbers:
   a `MessageInput` block list.
 - `output {record}`: a durable `OutputRecord` from CodeMode.
 - `host_state_changed {key, value}`: a host state value changed, such as `todo`,
-  `question` or `usage.last_request`.
+  `question`, `panel:<id>` or `usage.last_request`.
 - `approval_requested {approval}` and `approval_resolved {approval_id, state, reason?}`.
 - `run_finished {status, text?, error?, usage?}`: the run's terminal status.
 - `session_settled {}`: published once a run has finished and the session has
@@ -592,6 +593,12 @@ result shown; errors are JSON-RPC errors. Host commands typed as the text of
   must belong to this host's workspace. Unknown children, wrong direct parents
   and unknown question IDs fail; an already answered/cancelled question conflicts.
   Blank or oversized text fails. Errors use the ordinary JSON-RPC error envelope.
+- `panel.act {session_id, panel_id, control, value}`: the saved panel value, or
+  `null` after a button press. Toggle and checklist values are booleans, choice
+  and field values strings (choice within its options, field at most 4096
+  bytes), and buttons take `null`. A button press delivers one message with the
+  button label and the other controls' current values, steering a running
+  session or starting one. See [panels](panels.md).
 - `storage.stats`: storage statistics.
 
 Notifications from the host: `event` (a `HarnessEvent`) and `events.gap {skipped,

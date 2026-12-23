@@ -31,6 +31,7 @@ pub fn initialize(ctx: &HostCtx, _input: EmptyParams) -> InitializeResult {
         "config_reload",
         "compact",
         "todo",
+        "panel",
         "question",
         "question.answer_child",
         "child_events",

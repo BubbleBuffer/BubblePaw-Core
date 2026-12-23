@@ -32,6 +32,7 @@ pub const CATEGORIES: &[(&str, &[&str])] = &[
             "js",
             "question",
             "todo",
+            "panel",
             "reload",
             "environments",
             "tool_search",

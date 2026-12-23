@@ -52,6 +52,22 @@ impl Store {
         })
     }
 
+    /// List host state keys of one session that start with `prefix`, ordered
+    /// by key. Read-only: callers read the values they need separately.
+    pub fn host_state_keys(&self, session_id: &str, prefix: &str) -> Result<Vec<String>> {
+        if let Some(chat) = self.scoped(session_id)? {
+            return chat.host_state_keys(session_id, prefix);
+        }
+        self.read(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT key FROM host_state WHERE session_id=?1 AND substr(key,1,length(?2))=?2 ORDER BY key",
+            )?;
+            Ok(statement
+                .query_map(params![session_id, prefix], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
     /// Update one value and publish its event under the same snapshot lock.
     /// A failed validation leaves both the stored value and event stream intact.
     pub fn update_host_state(

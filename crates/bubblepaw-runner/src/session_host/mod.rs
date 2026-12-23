@@ -200,6 +200,7 @@ pub(super) async fn execute(
     let questions = Arc::new(QuestionTools::new(store.clone(), wake.clone(), !one_shot));
     questions.register(&mut tools)?;
     bubblepaw_runner::todo::register(&mut tools, store.clone())?;
+    bubblepaw_runner::panel::register(&mut tools, store.clone())?;
     processes.set_wake(wake.clone());
     let registry = Arc::new(
         AgentRegistry::default()
