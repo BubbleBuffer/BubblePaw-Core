@@ -117,6 +117,7 @@ device's profile without introducing another host implementation.
 | `run.follow_up` | Edit |
 | `run.cancel` | Edit |
 | `run.wait` | Read |
+| `panel.act` | Edit |
 | `child.cancel` | Edit |
 | `process.background` | Full |
 | `process.list` | Read |

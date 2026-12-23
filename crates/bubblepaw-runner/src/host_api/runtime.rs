@@ -28,6 +28,7 @@ pub(super) async fn command(
     params: Value,
 ) -> Result<Value, HostError> {
     match method {
+        MethodId::PanelAct => return super::panels::command(ctx, method, params).await,
         MethodId::RunStart
         | MethodId::RunResume
         | MethodId::RunSteer

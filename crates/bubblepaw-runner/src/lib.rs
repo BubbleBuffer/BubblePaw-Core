@@ -98,6 +98,8 @@ pub mod no_provider;
 pub mod opencode_console;
 #[cfg(feature = "host")]
 mod os_label;
+#[cfg(feature = "host")]
+pub mod panel;
 pub mod plain_path;
 #[cfg(feature = "host")]
 pub mod pricing;

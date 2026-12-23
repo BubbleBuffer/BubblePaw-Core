@@ -13,9 +13,12 @@ mod error;
 pub mod events;
 pub mod fork;
 pub mod mcp;
+pub mod panels;
 mod params;
 mod read_scope;
 pub use read_scope::ReadScope;
+#[cfg(test)]
+mod panel_tests;
 pub mod processes;
 #[cfg(test)]
 mod provider_tests;
@@ -280,6 +283,7 @@ methods! {
     RunFollowUp => ("run.follow_up", Edit, Runtime, Some("follow_up")),
     RunCancel => ("run.cancel", Edit, Runtime, Some("cancel")),
     RunWait => ("run.wait", Read, Runtime, None),
+    PanelAct => ("panel.act", Edit, Runtime, Some("panel")),
     ChildCancel => ("child.cancel", Edit, Runtime, Some("child.cancel")),
     ProcessBackground => ("process.background", Full, Services, None),
     ProcessList => ("process.list", Read, Services, Some("processes")),

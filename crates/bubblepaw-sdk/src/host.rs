@@ -13,6 +13,7 @@ use bubblepaw_runner::{
     lcm::SummaryConfig,
     lcm_context::LcmContext,
     model_roles::ModelRoles,
+    panel,
     provider::ProviderRegistry,
     runtime_note::RuntimeNotes,
     todo::{self, TodoItem},
@@ -94,6 +95,7 @@ pub struct HostBuilder {
     tools: Option<ToolRegistry>,
     history_tools: bool,
     todo: bool,
+    panel: Option<bool>,
     questions: Option<Arc<QuestionTools>>,
     code_mode: Option<PathBuf>,
     wrap: Option<Wrapper>,
@@ -112,6 +114,7 @@ impl HostBuilder {
             tools: None,
             history_tools: false,
             todo: false,
+            panel: None,
             questions: None,
             code_mode: None,
             wrap: None,
@@ -144,6 +147,13 @@ impl HostBuilder {
     /// host state, read with [`Host::todo`] (see [`crate::todo`]).
     pub fn todo(mut self, enabled: bool) -> Self {
         self.todo = enabled;
+        self
+    }
+
+    /// Register the `panel` tool: the model shows small interactive panels as
+    /// host state under `panel:<id>`. It defaults to the `todo` setting.
+    pub fn panel(mut self, enabled: bool) -> Self {
+        self.panel = Some(enabled);
         self
     }
 
@@ -213,6 +223,7 @@ impl HostBuilder {
             tools,
             history_tools,
             todo: todo_tool,
+            panel: panel_tool,
             questions,
             code_mode,
             wrap,
@@ -237,6 +248,10 @@ impl HostBuilder {
         }
         if todo_tool {
             todo::register(&mut support, store.clone()).context("cannot register the todo tool")?;
+        }
+        if panel_tool.unwrap_or(todo_tool) {
+            panel::register(&mut support, store.clone())
+                .context("cannot register the panel tool")?;
         }
         if let Some(questions) = &questions {
             questions
