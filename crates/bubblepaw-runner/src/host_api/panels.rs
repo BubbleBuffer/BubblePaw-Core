@@ -32,42 +32,40 @@ fn node_kind(kind: &str) -> Option<ControlKind> {
     }
 }
 
+/// The control among a checklist's or list's own items: its index and kind.
+fn item_control(node: &Value, id: &str) -> Option<(usize, ControlKind)> {
+    let kind = match node.get("type").and_then(Value::as_str)? {
+        "checklist" => ControlKind::ChecklistItem,
+        "list" => ControlKind::Button,
+        _ => return None,
+    };
+    let index = node.get("items")?.as_array()?.iter().position(|item| {
+        item.get("id").and_then(Value::as_str) == Some(id)
+            && (kind == ControlKind::ChecklistItem || panel::tappable(item))
+    })?;
+    Some((index, kind))
+}
+
 fn find_control_mut<'a>(value: &'a mut Value, id: &str) -> Option<(&'a mut Value, ControlKind)> {
-    let node_type = value.get("type").and_then(Value::as_str).map(str::to_owned);
-    if let Some(node_type) = node_type.as_deref() {
-        if let Some(kind) = node_kind(node_type)
-            && value.get("id").and_then(Value::as_str) == Some(id)
-        {
-            return Some((value, kind));
-        }
-        if node_type == "checklist"
-            && let Some(items) = value.get_mut("items").and_then(Value::as_array_mut)
-        {
-            for item in items.iter_mut() {
-                if item.get("id").and_then(Value::as_str) == Some(id) {
-                    return Some((item, ControlKind::ChecklistItem));
-                }
-            }
-        }
+    if value.get("id").and_then(Value::as_str) == Some(id)
+        && let Some(kind) = value
+            .get("type")
+            .and_then(Value::as_str)
+            .and_then(node_kind)
+    {
+        return Some((value, kind));
+    }
+    if let Some((index, kind)) = item_control(value, id) {
+        let item = value.get_mut("items")?.get_mut(index)?;
+        return Some((item, kind));
     }
     match value {
-        Value::Object(object) => {
-            for child in object.values_mut() {
-                if let Some(found) = find_control_mut(child, id) {
-                    return Some(found);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                if let Some(found) = find_control_mut(item, id) {
-                    return Some(found);
-                }
-            }
-        }
-        _ => {}
+        Value::Object(object) => object
+            .values_mut()
+            .find_map(|child| find_control_mut(child, id)),
+        Value::Array(items) => items.iter_mut().find_map(|item| find_control_mut(item, id)),
+        _ => None,
     }
-    None
 }
 
 fn ensure_enabled(node: &Value, control: &str) -> Result<(), HostError> {
@@ -220,9 +218,14 @@ fn button_message(panel: &mut Value, control: &str) -> Result<String, HostError>
         let (node, _) = find_control_mut(panel, control)
             .ok_or_else(|| HostError::invalid(format!("unknown control \"{control}\" in panel")))?;
         ensure_enabled(node, control)?;
-        let label = node.get("label").and_then(Value::as_str).ok_or_else(|| {
-            HostError::invalid(format!("panel button \"{control}\" needs a string label"))
-        })?;
+        // A tappable list item is a button named by its title.
+        let label = node
+            .get("label")
+            .or_else(|| node.get("title"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                HostError::invalid(format!("panel button \"{control}\" needs a string label"))
+            })?;
         single_line(label)
     };
     let title = single_line(
@@ -264,8 +267,8 @@ pub async fn act(ctx: &HostCtx, input: ActParams) -> Result<ActResult, HostError
             input.panel_id
         )));
     };
-    let kind = find_control_mut(&mut current, &input.control)
-        .map(|(_, kind)| kind)
+    let (kind, declared) = find_control_mut(&mut current, &input.control)
+        .map(|(node, kind)| (kind, node.get("value").cloned().unwrap_or(Value::Null)))
         .ok_or_else(|| {
             HostError::invalid(format!(
                 "unknown control \"{}\" in panel \"{}\"",
@@ -273,9 +276,9 @@ pub async fn act(ctx: &HostCtx, input: ActParams) -> Result<ActResult, HostError
             ))
         })?;
     if kind == ControlKind::Button {
-        if !input.value.is_null() {
+        if !input.value.is_null() && input.value != declared {
             return Err(HostError::invalid(format!(
-                "panel button \"{}\" requires a null value",
+                "panel button \"{}\" takes null or its own value",
                 input.control
             )));
         }

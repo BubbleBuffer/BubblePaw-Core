@@ -126,7 +126,11 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
             {"type": "field", "id": "name", "value": "Ada"},
             {"type": "checklist", "items": [{"id": "lint", "label": "Lint", "checked": true}]},
             {"type": "actions", "children": [
-                {"type": "button", "id": "apply", "label": "Apply\nnow"}
+                {"type": "button", "id": "apply", "label": "Apply\nnow", "value": "yes"}
+            ]},
+            {"type": "list", "items": [
+                {"id": "open", "title": "Open", "tappable": true},
+                {"id": "still", "title": "Still"}
             ]}
         ]
     });
@@ -136,7 +140,14 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
         json!({"id": "settings", "title": "Settings\nNow", "surface": surface}),
     )?;
     let before = store.host_state(&session, "panel:settings")?;
-    let result = call(&ctx, &session, "settings", "apply", Value::Null).await?;
+    for (control, value) in [("apply", json!("no")), ("still", Value::Null)] {
+        assert!(
+            call(&ctx, &session, "settings", control, value)
+                .await
+                .is_err()
+        );
+    }
+    let result = call(&ctx, &session, "settings", "apply", json!("yes")).await?;
     assert_eq!(result, Value::Null);
     dispatch(
         &ctx,
@@ -155,6 +166,17 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
         user[0].text(),
         "Panel \"Settings Now\" (settings): pressed \"Apply now\" (apply).\nValues: {\"lint\":true,\"name\":\"Ada\",\"sync\":true,\"theme\":\"dark\"}"
     );
+    call(&ctx, &session, "settings", "open", Value::Null).await?;
+    dispatch(
+        &ctx,
+        Profile::Full,
+        "run.wait",
+        json!({"session_id": session}),
+    )
+    .await?;
+    assert!(store.messages(&session)?.iter().any(|message| {
+        message.role == Role::User && message.text().contains("pressed \"Open\" (open)")
+    }));
     assert_eq!(store.host_state(&session, "panel:settings")?, before);
     Ok(())
 }

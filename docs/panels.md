@@ -46,8 +46,8 @@ Validation errors say what to fix:
   `actions`, `toggle`, `choice`, `field`, `button`, `status`. An unknown
   type error lists them. Other fields belong to the app's SurfaceView schema
   and are not exhaustively checked here.
-- Control ids (`toggle`, `choice`, `field`, `button` and `checklist` items)
-  are nonempty and unique in the panel.
+- Control ids (`toggle`, `choice`, `field`, `button`, `checklist` items
+  and `list` items with `tappable: true`) are nonempty and unique in the panel.
 
 ## The `panel.act` method
 
@@ -59,7 +59,8 @@ wrong type are errors.
   node's `value` or `checked`.
 - `choice` takes a string that must be one of the node's option `value`s.
 - `field` takes a string of at most 4096 bytes.
-- `button` takes `null`. Pressing it does not change host state; it delivers
+- `button` takes `null` or its own `value`; a tappable list item takes `null`
+  and counts as a button named by its title. Pressing one does not change host state; it delivers
   one user message to the session, steering when a run is active and
   otherwise starting one. Its text is:
 
