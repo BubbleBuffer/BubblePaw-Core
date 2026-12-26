@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use bubblepaw_core::*;
 use bubblepaw_runner::{
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    lcm::{HISTORY_RETRIEVAL_INSTRUCTION, RESUME_AFTER_COMPACTION, SummaryConfig},
+    lcm::{HISTORY_RETRIEVAL_INSTRUCTION, LcmConfig, RESUME_AFTER_COMPACTION, SummaryConfig},
     lcm_context::LcmContext,
     provider::MessagesProvider,
     runtime_note::RuntimeNotes,
@@ -43,6 +43,62 @@ impl EpisodeModels for Models {
             reasoning: None,
         })
     }
+}
+
+#[tokio::test]
+async fn automatic_compaction_ends_with_the_instruction_to_go_on() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_data_dir(dir.path())?;
+    let session = store
+        .create_session_with_strategy("Resume", ContextStrategy::Lcm)?
+        .id;
+    store.append_batch(&[
+        Message::new(&session, Role::User, "Initial task".into()),
+        Message::new(&session, Role::Assistant, " datum".repeat(34_000)),
+    ])?;
+    let main = Arc::new(Main::default());
+    let ctx = LcmContext::new(
+        store.clone(),
+        main.clone(),
+        Arc::new(Models),
+        SummaryConfig {
+            threshold_cap: 5_000,
+            lcm: LcmConfig {
+                output_reserve_tokens: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Some(Arc::new(RuntimeNotes::without_processes(new_repl(dir.path()))) as _),
+    )?;
+    let hc = HarnessConfig {
+        model: "scripted".into(),
+        context: Arc::new(ctx),
+        execution_mode: ExecutionMode::Native,
+        ..Default::default()
+    };
+    let harness = Harness::new(store, main.clone(), ToolRegistry::new(), hc);
+    for text in ["Go on", "Next"] {
+        let run = harness
+            .prompt(&session, text, RunOptions::default())
+            .await?;
+        assert_eq!(run.status, "completed");
+    }
+    let reqs = main.0.lock().unwrap().clone();
+    let count = |r: &ModelRequest, text: &str| {
+        r.messages
+            .iter()
+            .filter(|m| m.text().contains(text))
+            .count()
+    };
+    assert_eq!(reqs.len(), 2);
+    let last = reqs[0].messages.last().unwrap().text().into_owned();
+    let inventory = last.find(RUNTIME_INVENTORY_HEADER).unwrap();
+    assert!(last.find(RESUME_AFTER_COMPACTION).unwrap() > inventory);
+    // Neither note is repeated on the next request.
+    assert_eq!(count(&reqs[1], RUNTIME_INVENTORY_HEADER), 1);
+    assert_eq!(count(&reqs[1], RESUME_AFTER_COMPACTION), 1);
+    Ok(())
 }
 
 #[tokio::test]
@@ -133,12 +189,6 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
             && after.messages[memory_pos]
                 .text()
                 .contains(HISTORY_RETRIEVAL_INSTRUCTION)
-    );
-    assert!(
-        after.messages[memory_pos + 1..]
-            .iter()
-            .any(|m| m.text().contains(RESUME_AFTER_COMPACTION)),
-        "the summary must be followed by the instruction to go on"
     );
     assert!(
         after.messages[memory_pos + 1..]

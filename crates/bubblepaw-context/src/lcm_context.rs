@@ -369,11 +369,10 @@ impl LcmContext {
                 .get(session)
                 .is_some_and(|reason| reason == "lcm_apply")
             {
-                let note = notes.note(session, mode);
-                writer.remind_fresh(
-                    "runtime_inventory",
-                    &format!("{note}\n\n{RESUME_AFTER_COMPACTION}"),
-                );
+                writer.remind_fresh("runtime_inventory", &notes.note(session, mode));
+                // Its own kind: inside the inventory it would change that text,
+                // and the plain inventory would be sent again a step later.
+                writer.remind_fresh("resume", RESUME_AFTER_COMPACTION);
             } else if self.automatic() || view.is_some() {
                 writer.remind("runtime_inventory", &notes.live_note(session, mode));
             }
