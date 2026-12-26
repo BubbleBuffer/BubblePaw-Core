@@ -940,3 +940,7 @@ The two-level episode/chapter machinery, background episode worker, and `context
 ## 2026-12-26: web search and fetch are removed for now
 
 `web_search`, `web_fetch`, the `research` child profile and the `bubblepaw-net` crate are gone: it is too early for them, and Core is being slimmed down before it gets an extension interface. MCP servers can still provide web access. An old `[web]` table is ignored with one warning, and a saved toolset that names `category:web` still loads and matches nothing. The `--web`, `--web-search` and `--web-expose` flags are now errors. Provider key variables must end in `_API_KEY`, `_KEY` or `_TOKEN`, because the extra allowlist lived in `[web]`.
+
+## 2026-12-26: unused host-API service methods are removed
+
+`providers.save`, `providers.remove`, `providers.test`, `providers.reload`, `environment.inspect`, `environment.control`, `process.background`, `process.list`, `attachments.add`, `attachments.read`, `artifacts.list` and `artifacts.read` are gone from the host API. Their stores and tools stay, as do `providers.list`, `roles.set_main` and `config.set` for configuring providers. See [host API](host-api.md).

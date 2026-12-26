@@ -276,18 +276,17 @@ A CLI host starts when the main model's route has no usable provider: the
 `providers` table has no key for it, the key variable named by `key_env` is not
 set, the Codex auth file cannot be read, or `base_url` is empty. Reads and
 configuration work as usual (`config.get`, `config.set`, `session.*`, `providers.list`,
-`providers.save`, `providers.remove`, `providers.test`, `providers.reload`,
 `roles.set_main`), so an app can configure a provider on the running host.
 `providers.list` reports why in `main_unavailable` (`null` when the route works).
 Applying a configuration that gives the main route a provider takes effect on the
 next request without a restart; a configuration step that leaves it open, such as
-saving a provider before selecting it with `roles.set_main`, is accepted. Once a
+setting a provider before selecting it with `roles.set_main`, is accepted. Once a
 route works, a candidate that would leave it without a provider is rejected as before.
 
 Operations that need a model (`run.start`, `run.resume`, `session.compact`) fail
 before admitting anything with `ClientError::NoProviderConfigured { message }`,
 the host-API error code `-32004` (HTTP 409). The message names the config keys
-(`model.provider`, `providers.<id>`) and host methods (`providers.save`,
+(`model.provider`, `providers.<id>`) and host methods (`config.set`,
 `roles.set_main`) that fix it and never contains command-line flags. Match the
 variant, configure a provider with `call`, then retry on the same client.
 

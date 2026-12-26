@@ -575,15 +575,11 @@ result shown; errors are JSON-RPC errors. Host commands typed as the text of
   message whose tool returned it (data for interfaces; additive, never sent to a model).
 - `events.after {after?, session_id?, limit?}`: `{events, last_seq, resync}`, at most
   1000 events per call (see Catching up).
-- `environment.inspect {session_id}` and `environment.control {session_id, control}`
-  (`control` defaults to `{action: "inspect"}`).
 - `run.start {session_id, text, options?, script?, client?}`: the admitted run.
 - `run.resume {session_id, options?, client?}`: the admitted run.
 - `run.steer {session_id, text, client?}` and `run.follow_up {session_id, text, client?}`:
   the queued input.
 - `run.cancel {session_id, client?}`: `{requested}`.
-- `process.list {session_id}` and `process.background {session_id, handle}`: the
-  process jobs, and the backgrounded process snapshot.
 - `approval.list {session_id}`: pending approvals.
 - `approval.decide {approval_id, decision, reason?, client?}`: the decided approval.
 - `question.answer {session_id, question_id, text, client?}`: `{question, live}`.

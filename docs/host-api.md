@@ -53,7 +53,7 @@ re-exported through the SDK's `host_api` module.
 
 Profiles are cumulative: `Read` permits reads, `Edit` also permits model runs,
 session changes and approval/question answers, and `Full` also permits provider
-and configuration changes, process/environment control and deletion. All local
+and configuration changes and deletion. All local
 adapters pass `Full`. A profile refusal uses JSON-RPC code `-32003` and HTTP 403
 before a handler can perform effects. A later remote adapter can supply the paired
 device's profile without introducing another host implementation.
@@ -68,10 +68,6 @@ device's profile without introducing another host implementation.
 | `providers.key.get` | Read |
 | `providers.key.set` | Full |
 | `providers.key.remove` | Full |
-| `providers.save` | Full |
-| `providers.remove` | Full |
-| `providers.test` | Full |
-| `providers.reload` | Full |
 | `roles.set_main` | Full |
 | `mcp.servers.list` | Read |
 | `mcp.auth.start` | Full |
@@ -109,8 +105,6 @@ device's profile without introducing another host implementation.
 | `context.events` | Read |
 | `history.range` | Read |
 | `history.messages` | Read |
-| `environment.inspect` | Read |
-| `environment.control` | Full |
 | `run.start` | Edit |
 | `run.resume` | Edit |
 | `run.steer` | Edit |
@@ -119,16 +113,10 @@ device's profile without introducing another host implementation.
 | `run.wait` | Read |
 | `panel.act` | Edit |
 | `child.cancel` | Edit |
-| `process.background` | Full |
-| `process.list` | Read |
 | `approval.list` | Read |
 | `approval.decide` | Edit |
 | `question.answer` | Edit |
 | `question.answer_child` | Edit |
-| `attachments.add` | Edit |
-| `attachments.read` | Read |
-| `artifacts.list` | Read |
-| `artifacts.read` | Read |
 | `tools.list` | Read |
 | `skills.list` | Read |
 | `storage.stats` | Read |
@@ -341,7 +329,7 @@ SSE events named `mcp.server` on `/api/events`.
 ## Capability modules
 
 The modules under `host_api/` separate sessions, runs, approvals, questions,
-providers, context, processes, events, environments, attachments, forks, artifacts
+providers, context, events, forks
 and configuration, plus bounded session views and their SQLite cache. `HostCtx` contains the harness/store/workspace and optional
 host services. Reduced hosts expose the same table and return a shared error
 when a required service is unavailable. `HostCtx::for_store` creates an offline

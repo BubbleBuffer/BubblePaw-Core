@@ -89,8 +89,7 @@ and [storage](storage-model.md#scratchpads-2026-10-28).
 
 ## User backgrounding
 
-- **Explicit:** `POST /api/sessions/{id}/processes/{handle}/background` in the web host, stdio
-  methods `process.background {session_id, handle}` and `process.list {session_id}`, and a
+- **Explicit:** `POST /api/sessions/{id}/processes/{handle}/background` in the web host, and a
   "Background" button on a running command in the web view. The blocked call returns
   `reason:"user"`.
 - **Steer (2026-10-18):** ordinary steering is durably queued without releasing

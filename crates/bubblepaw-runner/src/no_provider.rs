@@ -33,7 +33,7 @@ impl fmt::Display for NoProviderConfigured {
         write!(
             f,
             "no model provider is configured for the main model route {}: {}. Set model.provider \
-             and providers.<id> in the config, or configure one with the providers.save and \
+             and providers.<id> in the config, or configure one with the config.set and \
              roles.set_main host methods",
             self.route, self.reason
         )
