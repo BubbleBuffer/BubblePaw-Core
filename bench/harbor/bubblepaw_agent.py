@@ -34,6 +34,11 @@ class BubblePawOptions(InstalledAgentOptions):
         ge=1,
         description="Context window and compaction threshold in tokens.",
     )
+    claude_code_bundle: str | None = Field(
+        default=None,
+        description="Host path to a .tar.gz with Bun and the Claude Code extension, "
+        "for claude-code/* models (see README.md).",
+    )
 
 
 class BubblePaw(BaseInstalledAgent):
@@ -46,6 +51,7 @@ class BubblePaw(BaseInstalledAgent):
 
     _REMOTE_BIN = "/installed-agent/bubblepaw"
     _REMOTE_CONFIG = "/installed-agent/bubblepaw.toml"
+    _REMOTE_CC = "/installed-agent/claude-code"
     _USAGE_FILENAME = "usage.jsonl"
 
     @staticmethod
@@ -76,6 +82,18 @@ class BubblePaw(BaseInstalledAgent):
         await self.exec_as_agent(
             environment, command=f"{shlex.quote(self._REMOTE_BIN)} --version >/dev/null"
         )
+        if self.options.claude_code_bundle:
+            bundle = Path(self.options.claude_code_bundle).expanduser()
+            await environment.upload_file(bundle, f"{self._REMOTE_CC}.tar.gz")
+            await self.exec_as_root(
+                environment,
+                command=f"mkdir -p {self._REMOTE_CC} && "
+                f"tar -xzf {self._REMOTE_CC}.tar.gz -C {self._REMOTE_CC} "
+                f"--no-same-owner && chmod -R a+rX {self._REMOTE_CC} && "
+                f"chmod a+x {self._REMOTE_CC}/bun {self._REMOTE_CC}/extension/"
+                f"node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude && "
+                f"rm {self._REMOTE_CC}.tar.gz",
+            )
 
     @override
     async def configure(self, environment: BaseEnvironment) -> None:
@@ -164,13 +182,19 @@ class BubblePaw(BaseInstalledAgent):
                 "--trace-mode",
                 "metadata",
                 "--json",
-                "--set",
-                shlex.quote(
-                    f"providers.{self._provider_name()}.reasoning."
-                    f"reasoning_effort={self.options.reasoning_effort}"
-                ),
             ]
         )
+        # The Claude Code extension takes its effort from the environment instead.
+        if self._provider_name() != "claude-code":
+            args.extend(
+                [
+                    "--set",
+                    shlex.quote(
+                        f"providers.{self._provider_name()}.reasoning."
+                        f"reasoning_effort={self.options.reasoning_effort}"
+                    ),
+                ]
+            )
         if self.options.context_window is not None:
             args.extend(
                 [
@@ -194,8 +218,14 @@ class BubblePaw(BaseInstalledAgent):
             f"tail -c 8192 {shlex.quote(str(stdout_path))} >&2; "
             f"fi; exit $rc"
         )
-        api_key = self._get_env("OPENCODE_API_KEY")
-        env = {"OPENCODE_API_KEY": api_key} if api_key is not None else None
+        env = {
+            name: value
+            for name in ("OPENCODE_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+            if (value := self._get_env(name)) is not None
+        }
+        env["CLAUDE_CODE_EFFORT_LEVEL"] = self.options.reasoning_effort
+        # Claude Code refuses to run without permission prompts as root otherwise.
+        env["IS_SANDBOX"] = "1"
 
         try:
             await self.exec_as_agent(

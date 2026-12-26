@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-INPUT_USD_PER_MILLION = 0.15
-CACHE_READ_USD_PER_MILLION = 0.003
-OUTPUT_USD_PER_MILLION = 0.6
+# USD per million uncached input, cached input and output tokens.
+DEFAULT_PRICES = (0.15, 0.003, 0.6)
 
 # Harbor's environment/infrastructure error group (should_grade=False).
 INFRA_EXCEPTION_TYPES = frozenset(
@@ -29,6 +30,9 @@ INFRA_EXCEPTION_TYPES = frozenset(
         "RuntimeRequestError",
         "AddTestsDirError",
         "DownloadVerifierDirError",
+        # The provider stopped serving, for example when an account limit was reached.
+        "ApiRateLimitError",
+        "UnknownApiError",
     }
 )
 
@@ -90,10 +94,14 @@ def _collect_trials(job_dir: Path) -> list[dict[str, Any]]:
 
     if (job_dir / "result.json").is_file():
         add(_load_json(job_dir / "result.json"))
-    if job_dir.is_dir():
-        for child in sorted(job_dir.iterdir()):
-            if child.is_dir() and (child / "result.json").is_file():
-                add(_load_json(child / "result.json"))
+    # A trial sits in the job folder, or one level deeper below a `--jobs-dir`.
+    for path in sorted(
+        [*job_dir.glob("*/result.json"), *job_dir.glob("*/*/result.json")]
+    ):
+        trial = _load_json(path)
+        if isinstance(trial, dict):
+            trial["pi_provider_error"] = _pi_provider_error(path.parent)
+        add(trial)
     return trials
 
 
@@ -121,7 +129,18 @@ def _is_infra_failure(trial: dict[str, Any]) -> bool:
         ):
             return True
     # The model never answered: a refused key or an unreachable provider.
-    return _token_totals(trial)[2] == 0
+    return _token_totals(trial)[2] == 0 or trial.get("pi_provider_error") is True
+
+
+def _pi_provider_error(trial_dir: Path) -> bool:
+    """Whether Pi's last reply is a provider error; Pi still exits normally then."""
+    log = trial_dir / "agent" / "pi.txt"
+    if not log.is_file():
+        return False
+    reasons = re.findall(
+        r'"stopReason":"(\w+)"', log.read_text(encoding="utf-8", errors="replace")
+    )
+    return bool(reasons) and reasons[-1] == "error"
 
 
 def _reward(trial: dict[str, Any]) -> float | None:
@@ -182,7 +201,7 @@ def _token_totals(
     )
 
 
-def _cost_usd(trial: dict[str, Any]) -> float | None:
+def _cost_usd(trial: dict[str, Any], prices: Sequence[float]) -> float | None:
     input_tokens, cache_tokens, output_tokens = _token_totals(trial)
     if input_tokens is None or output_tokens is None:
         return None
@@ -191,9 +210,7 @@ def _cost_usd(trial: dict[str, Any]) -> float | None:
     if cached < 0 or uncached < 0:
         return None
     return (
-        uncached * INPUT_USD_PER_MILLION
-        + cached * CACHE_READ_USD_PER_MILLION
-        + output_tokens * OUTPUT_USD_PER_MILLION
+        uncached * prices[0] + cached * prices[1] + output_tokens * prices[2]
     ) / 1_000_000
 
 
@@ -205,7 +222,7 @@ def _fmt(value: float | None, decimals: int = 0) -> str:
     return f"{value:.{decimals}f}"
 
 
-def _summarize(trials: list[dict[str, Any]]) -> dict[str, Any]:
+def _summarize(trials: list[dict[str, Any]], prices: Sequence[float]) -> dict[str, Any]:
     rewards = [_reward(trial) for trial in trials]
     mean_reward = (
         sum(reward if reward is not None else 0.0 for reward in rewards) / len(trials)
@@ -214,7 +231,7 @@ def _summarize(trials: list[dict[str, Any]]) -> dict[str, Any]:
     )
     minutes = [_agent_minutes(trial) for trial in trials]
     tokens = [_token_totals(trial) for trial in trials]
-    costs = [_cost_usd(trial) for trial in trials]
+    costs = [_cost_usd(trial, prices) for trial in trials]
     return {
         "passes": sum(1 for reward in rewards if reward is not None and reward >= 1.0),
         "trials": len(trials),
@@ -251,6 +268,14 @@ def main(argv: list[str] | None = None) -> int:
         description="Report Harbor job results grouped by task and agent."
     )
     parser.add_argument("jobs", nargs="+", type=Path, help="Harbor job folders")
+    parser.add_argument(
+        "--prices",
+        nargs=3,
+        type=float,
+        default=DEFAULT_PRICES,
+        metavar=("INPUT", "CACHED", "OUTPUT"),
+        help="USD per million tokens (default: DeepSeek V4.1 Flash off-peak)",
+    )
     args = parser.parse_args(argv)
 
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -292,14 +317,14 @@ def main(argv: list[str] | None = None) -> int:
     total_infra: dict[str, int] = defaultdict(int)
     for task, agent in all_keys:
         key = (task, agent)
-        stats = _summarize(grouped[key])
+        stats = _summarize(grouped[key], args.prices)
         infra = infra_counts[key]
         print(_row(task, agent, infra, stats))
         totals[agent].extend(grouped[key])
         total_infra[agent] += infra
 
     for agent in sorted(totals):
-        stats = _summarize(totals[agent])
+        stats = _summarize(totals[agent], args.prices)
         print(_row("Total", agent, total_infra[agent], stats))
     return 0
 
