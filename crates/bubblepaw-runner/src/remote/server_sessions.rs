@@ -1,6 +1,58 @@
 //! The sessions the server serves once admitted: a host-API tunnel and a model-traffic forwarding session.
+use super::session_log::{SessionKind, limited_warn, log_session_error};
 use super::*;
 use crate::remote::egress::{self, Refusal};
+
+/// Serve one session (a relay session or a direct socket): its first frame
+/// selects a host-API tunnel or a pairing attempt.
+pub(in crate::remote) async fn handle<T: SplitFrames + 'static>(inner: Arc<Inner>, mut session: T) {
+    let selector = tokio::select! {
+        _ = inner.stop.cancelled() => return,
+        selector = tokio::time::timeout(SELECT_WAIT, session.recv_frame()) => selector,
+    };
+    let (kind, result) = match selector {
+        Ok(Ok(selector)) if selector == SELECT_SESSION => {
+            (SessionKind::Session, serve_tunnel(&inner, session).await)
+        }
+        Ok(Ok(selector)) if selector == SELECT_EGRESS => {
+            (SessionKind::Egress, serve_egress(&inner, session).await)
+        }
+        Ok(Ok(selector)) if selector == SELECT_PAIR => {
+            let result = tokio::select! {
+                _ = inner.stop.cancelled() => Ok(()),
+                result = offer::attempt(
+                    &inner.offer,
+                    session,
+                    &inner.key,
+                    &inner.options.host_name,
+                    &inner.options.clients,
+                    &inner.store_writes,
+                ) => result.map(|_| ()),
+            };
+            (SessionKind::Pairing, result)
+        }
+        Ok(Ok(_)) => {
+            limited_warn(
+                &inner,
+                SessionKind::Session,
+                "remote session rejected: unknown selector",
+            );
+            return;
+        }
+        Ok(Err(error)) => {
+            let error = anyhow::Error::new(error);
+            log_session_error(&inner, SessionKind::Session, &error);
+            return;
+        }
+        Err(_) => {
+            tracing::debug!("remote session ended before selection: timed out");
+            return;
+        }
+    };
+    if let Err(error) = &result {
+        log_session_error(&inner, kind, error);
+    }
+}
 
 /// Serve one egress session: a paired device asks for a connection to a model
 /// provider and this host copies the (end-to-end encrypted) bytes. Admission is
