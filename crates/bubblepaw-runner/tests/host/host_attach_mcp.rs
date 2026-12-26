@@ -145,10 +145,8 @@ async fn two_attached_sessions_keep_their_own_client_values() {
     );
     fs::write(&cfg, body).unwrap();
 
-    let marker = format!(
-        "extensions.fake.env.BP_FAKE_EXIT_MARKER={}",
-        t(&root.join("extension-exited"))
-    );
+    let steps = root.join("owner-steps.jsonl");
+    let step_log = format!("extensions.fake.env.BP_FAKE_STEP_LOG={}", t(&steps));
     let mut owner = Proc::spawn(
         root,
         "owner",
@@ -162,12 +160,24 @@ async fn two_attached_sessions_keep_their_own_client_values() {
                 ("FIXTURE_HOST_ONLY", "host-only-value-0001"),
                 (MISSING_VAR, "host-missing-secret-0001"),
             ],
-            &["--set", &marker, "run", "sleep 8000"],
+            &["--set", &step_log, "run", "sleep 8000"],
         ),
     );
     owner
         .until("host.json", || host_json(&root.join("data")).is_some())
         .await;
+    let mut extension = None;
+    owner
+        .until("owner step", || {
+            extension = fs::read_to_string(&steps)
+                .unwrap_or_default()
+                .lines()
+                .find_map(|l| serde_json::from_str::<Value>(l).ok()?["pid"].as_u64());
+            extension.is_some()
+        })
+        .await;
+    let extension = extension.unwrap() as u32;
+    assert!(pid_alive(extension));
 
     let run_c = |name, env: &[(&str, &str)], tool, text| {
         let js = format!(
@@ -248,7 +258,7 @@ async fn two_attached_sessions_keep_their_own_client_values() {
 
     owner.kill();
     owner.finish().await;
-    wait_until(WAIT, || root.join("extension-exited").exists()).await;
+    wait_until(WAIT, || !pid_alive(extension)).await;
     for (pid, _) in children {
         wait_until(WAIT, || !pid_alive(pid)).await;
     }

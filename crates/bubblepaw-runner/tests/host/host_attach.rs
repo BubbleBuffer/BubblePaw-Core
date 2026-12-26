@@ -1,6 +1,6 @@
 //! Attach integration: real `bubblepaw` processes share one data directory.
 
-use crate::common::proc::{Proc, WAIT, host_json, result_record};
+use crate::common::proc::{Proc, WAIT, host_json, pid_alive, result_record};
 use crate::common::wait_until;
 #[cfg(unix)]
 use crate::proc_sockets;
@@ -76,18 +76,7 @@ impl Lab {
             .collect()
     }
     async fn start_host(&self, data: &Path, ws: &Path, prompt: &str) -> Proc {
-        let mut cmd = self.cmd(data, ws, "fake/code-model", &["run", prompt]);
-        cmd.arg("--set").arg(format!(
-            "extensions.fake.env.BP_FAKE_EXIT_MARKER={}",
-            toml::Value::String(
-                self.0
-                    .path()
-                    .join("extension-exited")
-                    .to_str()
-                    .unwrap()
-                    .into()
-            )
-        ));
+        let cmd = self.cmd(data, ws, "fake/code-model", &["run", prompt]);
         let mut host = Proc::spawn(self.0.path(), "host", cmd);
         host.until("ready", || {
             host_json(data).is_some() && !self.steps(prompt).is_empty()
@@ -210,9 +199,11 @@ async fn lock_owner_pid_error_and_forced_kill_interrupts_without_replay() {
     victim
         .until("victim step", || lab.steps("hang victim").len() == 1)
         .await;
+    let extension = lab.steps("hang")[0]["pid"].as_u64().unwrap() as u32;
+    assert!(pid_alive(extension));
     host.kill();
     host.finish().await;
-    wait_until(WAIT, || lab.0.path().join("extension-exited").exists()).await;
+    wait_until(WAIT, || !pid_alive(extension)).await;
     assert!(
         !victim.finish().await.success()
             && result_record(&victim.stdout())["run"]["status"] == "interrupted"
