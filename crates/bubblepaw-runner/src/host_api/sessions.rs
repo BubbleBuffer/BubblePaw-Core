@@ -19,17 +19,6 @@ pub struct ListParams {
     pub query: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
-pub struct HistoryParams {
-    pub session_id: String,
-    pub before: Option<String>,
-    pub limit: Option<usize>,
-}
-#[derive(Serialize, Deserialize)]
-pub struct MessagesPage {
-    pub messages: Vec<bubblepaw_core::Message>,
-    pub has_more: bool,
-}
-#[derive(Deserialize, Serialize)]
 pub struct SearchParams {
     pub query: String,
     #[serde(default, alias = "chat")]
@@ -260,7 +249,7 @@ fn list_inner(ctx: &HostCtx, input: ListParams, paged: bool) -> Result<ListResul
     }))
 }
 
-pub use super::session_ops::{archive, history, messages, open, search, state, unarchive};
+pub use super::session_ops::{archive, history, open, search, state, unarchive};
 pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
     match method {
         MethodId::SessionList => list_wire(ctx, params),
@@ -288,7 +277,6 @@ pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<
         MethodId::SessionSearch => encode(search(ctx, decode(params)?)?),
         MethodId::SessionState => state(ctx, decode(params)?),
         MethodId::SessionHistory => encode(history(ctx, decode(params)?)?),
-        MethodId::HistoryMessages => encode(messages(ctx, decode(params)?)?),
         MethodId::SessionArchive => encode(archive(ctx, decode(params)?)?),
         MethodId::SessionUnarchive => encode(unarchive(ctx, decode(params)?)?),
         MethodId::TodoList => {
@@ -299,7 +287,6 @@ pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<
             let input: SessionParams = decode(params)?;
             encode(super::questions::pending_child(ctx, &input.session_id)?)
         }
-        MethodId::SessionFork => encode(super::fork::fork_session(ctx, decode(params)?)?),
         MethodId::ContextView
         | MethodId::ContextStructure
         | MethodId::ContextSummary

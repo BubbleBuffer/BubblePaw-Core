@@ -115,10 +115,6 @@ async fn session_lifecycle_subscriptions_and_cancel_cascade() -> Result<()> {
     let history = call(&ctx, "session.history", json!({"session_id":id,"limit":1})).await?;
     assert_eq!(history["messages"].as_array().unwrap().len(), 1);
     assert!(history["next_seq"].is_number());
-    let messages = call(&ctx, "history.messages", json!({"session_id":id,"limit":1})).await?;
-    assert_eq!(messages["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(messages["has_more"], true);
-    assert!(messages["messages"][0]["content"].is_array());
     assert!(
         call(&ctx, "context.structure", json!({"session_id":id}))
             .await?
@@ -128,13 +124,6 @@ async fn session_lifecycle_subscriptions_and_cancel_cascade() -> Result<()> {
         call(&ctx, "todo.list", json!({"session_id":id})).await?,
         json!([])
     );
-    let fork = call(
-        &ctx,
-        "session.fork",
-        json!({"session_id":id,"title":"fork"}),
-    )
-    .await?;
-    assert_ne!(fork["id"], id);
     assert_eq!(
         call(&ctx, "host.command", json!({"text":"ordinary input"})).await?,
         Value::Null

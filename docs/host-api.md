@@ -34,8 +34,8 @@ Mutations continue to enforce the execution workspace regardless of read scope.
 Embedders can set the context's read scope explicitly; HTTP embedders can override
 its default with `WebServices.read_scope`.
 
-Workspace-filtered search and sidebar retain the existing bounded global query
-and ordering, then filter its results. A page can therefore contain fewer rows
+Workspace-filtered search retains the existing bounded global query
+and ordering, then filters its results. A page can therefore contain fewer rows
 when other projects occupy the query window. Session-list filtering happens
 before pagination.
 
@@ -87,8 +87,6 @@ device's profile without introducing another host implementation.
 | `workspace_trust.revoke` | Full; local callers only |
 | `session.open` | Edit |
 | `session.list` | Read |
-| `session.view` | Read |
-| `session.sidebar` | Read |
 | `session.rename` | Edit |
 | `session.rewind` | Edit |
 | `session.compact` | Edit |
@@ -96,7 +94,6 @@ device's profile without introducing another host implementation.
 | `session.archive` | Edit |
 | `session.unarchive` | Edit |
 | `session.search` | Read |
-| `session.fork` | Edit |
 | `session.state` | Read |
 | `session.history` | Read |
 | `todo.list` | Read |
@@ -108,7 +105,6 @@ device's profile without introducing another host implementation.
 | `context.summary` | Read |
 | `context.events` | Read |
 | `history.range` | Read |
-| `history.messages` | Read |
 | `environment.inspect` | Read |
 | `environment.control` | Full |
 | `run.start` | Edit |
@@ -341,8 +337,8 @@ SSE events named `mcp.server` on `/api/events`.
 ## Capability modules
 
 The modules under `host_api/` separate sessions, runs, approvals, questions,
-providers, context, processes, events, environments, attachments, forks, artifacts
-and configuration, plus bounded session views and their SQLite cache. `HostCtx` contains the harness/store/workspace and optional
+providers, context, processes, events, environments, attachments, artifacts
+and configuration. `HostCtx` contains the harness/store/workspace and optional
 host services. Reduced hosts expose the same table and return a shared error
 when a required service is unavailable. `HostCtx::for_store` creates an offline
 context for store commands without starting providers or MCP servers.

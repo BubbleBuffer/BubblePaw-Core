@@ -11,7 +11,6 @@ pub mod context;
 pub mod environments;
 mod error;
 pub mod events;
-pub mod fork;
 pub mod mcp;
 pub mod panels;
 mod params;
@@ -40,10 +39,6 @@ pub mod sessions;
 #[cfg(test)]
 mod tests;
 pub mod trust;
-#[cfg(test)]
-mod view_tests;
-pub mod views;
-mod views_cache;
 
 use bubblepaw_core::{ContextStrategy, Harness, RootStoragePolicy, Store};
 pub use error::HostError;
@@ -86,7 +81,6 @@ pub struct HostCtx {
     pub processes: Option<Arc<crate::tools::ProcessTools>>,
     pub questions: Option<Arc<crate::question::QuestionTools>>,
     pub wake: Option<Arc<crate::wake::WakeCoordinator>>,
-    pub views: Option<Arc<std::sync::Mutex<views::ServingView>>>,
 }
 
 impl HostCtx {
@@ -127,7 +121,6 @@ impl HostCtx {
             processes: None,
             questions: None,
             wake: None,
-            views: None,
         }
     }
     pub(crate) fn active_providers(&self) -> Option<&Arc<crate::provider::LiveProviderConfig>> {
@@ -207,7 +200,6 @@ enum Group {
     Runtime,
     Services,
     Events,
-    Views,
     Mcp,
     RemoteSettings,
     Trust,
@@ -253,8 +245,6 @@ methods! {
     WorkspaceTrustRevoke => ("workspace_trust.revoke", Full, Trust, None),
     SessionOpen => ("session.open", Edit, Sessions, Some("sessions")),
     SessionList => ("session.list", Read, Sessions, Some("session.list.pagination")),
-    SessionView => ("session.view", Read, Views, None),
-    SessionSidebar => ("session.sidebar", Read, Views, None),
     SessionRename => ("session.rename", Edit, Runtime, None),
     SessionRewind => ("session.rewind", Edit, Runtime, Some("rewind")),
     SessionCompact => ("session.compact", Edit, Runtime, Some("compact")),
@@ -262,7 +252,6 @@ methods! {
     SessionArchive => ("session.archive", Edit, Sessions, None),
     SessionUnarchive => ("session.unarchive", Edit, Sessions, None),
     SessionSearch => ("session.search", Read, Sessions, None),
-    SessionFork => ("session.fork", Edit, Sessions, None),
     SessionState => ("session.state", Read, Sessions, None),
     SessionHistory => ("session.history", Read, Sessions, None),
     TodoList => ("todo.list", Read, Sessions, Some("todo")),
@@ -274,7 +263,6 @@ methods! {
     ContextSummary => ("context.summary", Read, Sessions, None),
     ContextEvents => ("context.events", Read, Sessions, None),
     HistoryRange => ("history.range", Read, Sessions, None),
-    HistoryMessages => ("history.messages", Read, Sessions, None),
     EnvironmentInspect => ("environment.inspect", Read, Services, Some("environments")),
     EnvironmentControl => ("environment.control", Full, Services, Some("codemode")),
     RunStart => ("run.start", Edit, Runtime, Some("tools")),
@@ -342,12 +330,6 @@ async fn invoke(
         Group::Events => {
             let ctx = ctx.clone();
             tokio::task::spawn_blocking(move || events::after(&ctx, params))
-                .await
-                .map_err(|e| HostError::internal(e.to_string()))?
-        }
-        Group::Views => {
-            let ctx = ctx.clone();
-            tokio::task::spawn_blocking(move || views::command(&ctx, method, params))
                 .await
                 .map_err(|e| HostError::internal(e.to_string()))?
         }

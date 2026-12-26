@@ -4,7 +4,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::*;
 use bubblepaw_mcp::McpHost;
-use bubblepaw_runner::host_api::{HostCtx, Profile, dispatch, views::ServingView};
+use bubblepaw_runner::host_api::{HostCtx, Profile, dispatch};
 use bubblepaw_runner::{
     agents::AgentTools, live_config::LiveConfig, provider::LiveProviderConfig, tools::ProcessTools,
 };
@@ -247,11 +247,7 @@ async fn live_reload_applies_settings_deny_rules_read_only_and_keeps_old_on_inva
     assert!(rp(&ro).ends_with("Workspace access: read-only (no commands or writes)."));
 
     let mut ctx = HostCtx::new(f.harness.clone(), f.store.clone(), f._root.path());
-    (ctx.provider_config, ctx.live_config, ctx.views) = (
-        Some(f.providers.clone()),
-        Some(f.live.clone()),
-        Some(Arc::new(Mutex::new(ServingView::new().unwrap()))),
-    );
+    (ctx.provider_config, ctx.live_config) = (Some(f.providers.clone()), Some(f.live.clone()));
     let cur = dispatch(&ctx, Profile::Full, "config.get", json!({}))
         .await
         .unwrap();

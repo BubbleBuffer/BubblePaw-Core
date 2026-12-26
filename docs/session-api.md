@@ -221,7 +221,7 @@ suggested answers. The original tool call returns the answered question object.
 One unanswered question is allowed per session. Question and answer text are
 bounded to 16 KiB; options to 16 strings of at most 1024 bytes each.
 
-`session.state` and the web `SessionView` expose `todo` (default `[]`) and
+`session.state` exposes `todo` (default `[]`) and
 `question` (pending object or `null`). A durable `host_state_changed {key,
 value}` event carries `key: "todo"` or `key: "question"` for each change,
 including question resolution/cancellation. Clients can resnapshot after it.
@@ -790,7 +790,7 @@ it, and a tool result's budget footer ("N tool calls left") is a text block afte
 the images. An image block is `{"type":"image","image":{"id","session_id","mime_type","bytes"}}`.
 Image bytes are never part of a message and never cross the host protocol; the
 runner reads them from the attachment store when it builds a provider request.
-Every host method that returns messages (`session.history`, `history.messages`,
+Every host method that returns messages (`session.history`,
 `history.range`, session snapshots and events) uses the list form. Inputs are
 unchanged: `session.start`, `session.steer` and the other methods that take
 text still take plain strings. Clients that read `content` as a string must read
