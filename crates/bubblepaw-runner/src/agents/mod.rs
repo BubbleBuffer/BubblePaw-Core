@@ -192,8 +192,6 @@ pub struct AgentTools {
     repl: Option<Arc<CodeMode>>,
     processes: Option<Arc<ProcessTools>>,
     registry: Arc<AgentRegistry>,
-    // Nested harness capabilities hold weak managers; the root owns their lifetime.
-    _nested: Vec<Arc<AgentTools>>,
     cancel_on_drop: bool,
 }
 impl AgentRegistry {

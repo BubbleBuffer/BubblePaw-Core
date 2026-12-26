@@ -126,41 +126,10 @@ impl Router {
     pub fn is_removed(&self, route: &str) -> bool {
         self.removed_models.contains(route)
     }
-    /// Copy the settings of `other` that are not providers or live state: origins,
-    /// configured and removed models, strictness, image input and the retry policy.
-    pub fn copy_settings_from(&mut self, other: &Self) {
-        self.origins = other.origins.clone();
-        self.configured_models = other.configured_models.clone();
-        self.removed_models = other.removed_models.clone();
-        self.strict_routes = other.strict_routes;
-        self.image_input = other.image_input.clone();
-        self.retry = other.retry.clone();
-    }
-    /// Whether `other` carries the same origins, configured models and image input.
-    #[doc(hidden)]
-    pub fn same_settings(&self, other: &Self) -> bool {
-        self.origins == other.origins
-            && self.configured_models == other.configured_models
-            && self.image_input == other.image_input
-    }
-    /// The route each session last used, by session id.
-    #[doc(hidden)]
-    pub fn last_routes(&self) -> &Mutex<HashMap<String, String>> {
-        &self.last
-    }
     /// Sticky selections of main sessions, by (session, primary route).
     #[doc(hidden)]
     pub fn selections(&self) -> &Selections {
         &self.selected
-    }
-    /// Sticky selections of stateless auxiliary calls.
-    #[doc(hidden)]
-    pub fn auxiliary_selections(&self) -> &Selections {
-        &self.auxiliary_selected
-    }
-    #[doc(hidden)]
-    pub fn fallbacks_mut(&mut self) -> &mut HashMap<String, Vec<String>> {
-        &mut self.fallbacks
     }
     #[doc(hidden)]
     pub fn has_fallbacks(&self) -> bool {

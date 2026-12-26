@@ -131,24 +131,6 @@ impl Harness {
     ) -> Result<Run> {
         self.admit_execution(session, None, options, true, None, None, None, reminders)
     }
-    pub fn start_with_reminders(
-        &self,
-        session: &str,
-        text: impl Into<String>,
-        reminders: Vec<Reminder>,
-        options: RunOptions,
-    ) -> Result<Run> {
-        self.admit_execution(
-            session,
-            Some(MessageInput::from(text.into())),
-            options,
-            false,
-            None,
-            None,
-            None,
-            reminders,
-        )
-    }
     pub fn steer_reminder(&self, session: &str, reminder: Reminder) -> Result<QueuedInput> {
         let _admission = self.state.admission_guard(session);
         ensure!(

@@ -141,15 +141,6 @@ impl SessionControl {
         Ok(())
     }
 
-    /// Run `text` as a host command when it is one. `Ok(None)` means it is an
-    /// ordinary prompt and the caller submits it as usual.
-    pub async fn run_command(&self, session: Option<&str>, text: &str) -> Result<Option<Value>> {
-        match SlashCommand::parse(text) {
-            Some(command) => self.execute(session, command).await.map(Some),
-            None => Ok(None),
-        }
-    }
-
     /// Execute one command. Session commands check the workspace binding
     /// first; `/reload` checks it only when a session is given.
     pub async fn execute(&self, session: Option<&str>, command: SlashCommand<'_>) -> Result<Value> {

@@ -31,7 +31,6 @@ impl AgentTools {
             repl: None,
             processes: None,
             registry: Arc::default(),
-            _nested: Vec::new(),
             cancel_on_drop: true,
         })
     }
@@ -65,7 +64,6 @@ impl AgentTools {
             repl,
             processes,
             registry,
-            _nested: Vec::new(),
             cancel_on_drop: true,
         });
         let profiles = build(&manager)?;
@@ -190,10 +188,6 @@ impl AgentTools {
             options.approval = None;
         }
         options
-    }
-    pub fn with_nested(mut self, nested: Vec<Arc<AgentTools>>) -> Self {
-        self._nested = nested;
-        self
     }
     pub fn with_repl(mut self, repl: Arc<CodeMode>) -> Self {
         self.repl = Some(repl);

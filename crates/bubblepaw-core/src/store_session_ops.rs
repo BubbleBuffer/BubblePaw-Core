@@ -71,10 +71,6 @@ impl Store {
             .unwrap()
             .insert(name.into(), cleanup);
     }
-    /// Release one host-owned lifecycle hook without affecting other consumers.
-    pub fn remove_session_cleanup(&self, name: &str) {
-        self.runtime().session_cleanups.lock().unwrap().remove(name);
-    }
     pub(super) fn cleanup_deleted_sessions(&self, sessions: &[String]) -> Result<()> {
         let cleanups: Vec<_> = self
             .runtime()

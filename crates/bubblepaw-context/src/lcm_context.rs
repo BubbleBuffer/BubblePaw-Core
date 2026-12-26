@@ -3,7 +3,7 @@ use crate::{
     CatalogWindowResolver, ContextLive, RuntimeInventory,
     episode_models::{EpisodeFork, EpisodeModels},
     history_snapshot::HistorySnapshot,
-    lcm::{SummaryConfig, cached_context_window},
+    lcm::SummaryConfig,
     lcm_tokens::{
         IMAGE_ATTACHMENT_TOKENS, TokenCache, canonical_message_tokens, message_fingerprint,
         source_reasoning_tokens,
@@ -18,7 +18,6 @@ use bubblepaw_core::{
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use tiktoken_rs::CoreBPE;
@@ -61,7 +60,6 @@ pub struct LcmContext {
     pub(super) captures: Arc<Mutex<HashMap<String, Arc<fork::CapturedRequest>>>>,
     token_cache: Arc<Mutex<TokenCache>>,
     pub(super) prefix_changes: Arc<Mutex<HashMap<String, String>>>,
-    metadata: Option<(String, PathBuf)>,
     automatic: bool,
     pub(super) surface_refresh: Option<SurfaceRefresh>,
     pub(super) surface_rebinds: Arc<Mutex<HashSet<String>>>,
@@ -100,7 +98,6 @@ impl LcmContext {
             captures: Arc::default(),
             token_cache: Arc::default(),
             prefix_changes: Arc::default(),
-            metadata: None,
             automatic: true,
             surface_refresh: None,
             surface_rebinds: Arc::default(),
@@ -127,11 +124,6 @@ impl LcmContext {
     ) -> Self {
         self.context = Some(context);
         self.live_window = Some(catalog_window);
-        self
-    }
-
-    pub fn with_model_metadata(mut self, model: String, path: PathBuf) -> Self {
-        self.metadata = Some((model, path));
         self
     }
 
@@ -262,12 +254,6 @@ impl LcmContext {
             && let Some(threshold) = config.lcm.child_compact_threshold_tokens
         {
             config.threshold_cap = config.threshold_cap.min(threshold);
-        }
-        if self.live_window.is_none()
-            && let Some((configured_model, path)) = &self.metadata
-            && configured_model != model
-        {
-            config.context_window = cached_context_window(path, model);
         }
         config
     }

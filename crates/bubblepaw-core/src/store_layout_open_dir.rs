@@ -102,7 +102,6 @@ impl Store {
             })),
             host: None,
             transactions: Arc::new(AtomicU64::new(0)),
-            write_nanoseconds: Arc::new(AtomicU64::new(0)),
             runtime: Arc::default(),
             pending_usage: Arc::default(),
             _lock: Some(lock),

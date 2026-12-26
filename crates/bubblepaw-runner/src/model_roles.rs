@@ -123,12 +123,6 @@ impl ModelRole {
             self.threshold.unwrap_or(threshold),
         )
     }
-    pub fn available_model(&self, registry: &ProviderRegistry) -> Option<&str> {
-        self.models
-            .iter()
-            .find(|model| registry.decision_available(model))
-            .map(String::as_str)
-    }
     pub async fn decide(
         &self,
         registry: &ProviderRegistry,

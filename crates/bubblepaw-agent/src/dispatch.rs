@@ -206,11 +206,6 @@ impl ToolDispatcher {
     pub fn tool_server(&self, name: &str) -> Option<&str> {
         self.tools.tool_server(name)
     }
-    /// Removed host names may retain callable error stubs without appearing in
-    /// advertised definitions or discovery results.
-    pub fn unavailable_names(&self) -> Vec<String> {
-        self.tools.unavailable.keys().cloned().collect()
-    }
     /// Whether a host capability's full signature is always shown.
     pub fn is_shown_always(&self, name: &str) -> bool {
         self.tools.is_shown_always(name)
@@ -241,9 +236,6 @@ impl ToolDispatcher {
         }
         let output_id = record.id.clone();
         Ok(output_id)
-    }
-    pub fn complete_effect(&self, invocation: &str) -> Result<()> {
-        self.journal.effect_completed(invocation)
     }
     /// Complete a background effect using its known session without restoring archives.
     pub fn complete_effect_for_session(&self, session: &str, invocation: &str) -> Result<()> {

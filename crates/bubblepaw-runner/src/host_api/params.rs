@@ -132,16 +132,4 @@ pub struct RequestedResult {
 pub struct AnsweredResult {
     pub answered: bool,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct StoppedResult {
-    pub stopped: bool,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct CompactResult {
-    pub notice: Option<String>,
-}
-pub type RenameResult = bubblepaw_core::Session;
 pub type RewindResult = crate::rewind::RewindResult;
-/// Host commands return their command's result, null for ordinary text, or
-/// `{needs_session:true}` when a recognized command needs a selected chat.
-pub type HostCommandResult = Value;

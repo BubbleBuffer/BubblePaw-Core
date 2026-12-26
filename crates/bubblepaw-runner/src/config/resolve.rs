@@ -255,8 +255,4 @@ impl Settings {
         }
         Ok(())
     }
-    /// Read keys only at transport registration, after configuration is validated.
-    pub fn register_providers(&self, registry: &mut ProviderRegistry) -> Result<()> {
-        self.register_providers_with_env(registry, &|name| std::env::var(name).ok())
-    }
 }
