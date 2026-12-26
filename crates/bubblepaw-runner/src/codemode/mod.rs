@@ -12,8 +12,8 @@
 use crate::artifacts::ArtifactStore;
 use anyhow::{Context as _, Result, ensure};
 use bubblepaw_core::{
-    CODE_TOOL, CancellationToken, Store, ToolContext, ToolDefinition, ToolDispatcher, ToolRegistry,
-    tool_definition_summary,
+    CODE_TOOL, CancellationToken, Refusal, Store, ToolContext, ToolDefinition, ToolDispatcher,
+    ToolRegistry, tool_definition_summary,
 };
 use serde_json::{Value, json};
 use std::{
@@ -206,7 +206,7 @@ impl CodeMode {
             let mut view = env.view.lock().unwrap();
             ensure!(
                 view.execution_id.is_none(),
-                "Environment already has an active cell"
+                Refusal::conflict("Environment already has an active cell")
             );
             ensure!(!view.resetting, "Environment reset is pending");
             ensure!(!env.closed.load(Ordering::Acquire), "Environment closed");

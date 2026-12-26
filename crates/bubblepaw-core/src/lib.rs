@@ -36,6 +36,7 @@ mod live_log;
 mod observation;
 mod provider_ext;
 mod quota;
+mod refusal;
 mod request_metering;
 mod request_usage;
 mod runtime;
@@ -94,6 +95,7 @@ pub use observation::{
 };
 pub use provider_ext::{apply_tool_surface, derived_registry_resolver};
 pub use quota::{QuotaWaitChanged, clear_current_quota_wait, set_quota_wait};
+pub use refusal::{Refusal, RefusalKind};
 pub use request_usage::{
     RequestUsage, capture_request_usage, capture_request_usage_with_store, current_request_kind,
     discard_request_usage_since, record_request_usage, record_request_usage_with_output_presence,

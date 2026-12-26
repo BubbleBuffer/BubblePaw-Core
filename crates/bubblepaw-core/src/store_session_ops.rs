@@ -257,7 +257,10 @@ impl Store {
             [session_id],
             |r| r.get(0),
         )?;
-        anyhow::ensure!(!active_effect, "Cannot fork with active background effects");
+        anyhow::ensure!(
+            !active_effect,
+            Refusal::conflict("Cannot fork with active background effects")
+        );
         let source = Self::fork_history(self.messages(session_id)?, message_id)?;
         let strategy = self.session(session_id)?.context_strategy;
         let mut session = self.create_session_with_strategy(title, strategy)?;
@@ -306,7 +309,7 @@ impl Store {
                 .any(|call| !history
                     .iter()
                     .any(|message| message.tool_call_id.as_deref() == Some(&call.id))),
-            "Cannot fork with unresolved tool calls"
+            Refusal::conflict("Cannot fork with unresolved tool calls")
         );
         Ok(history)
     }

@@ -1,5 +1,5 @@
 //! Bounded host-owned state in the authoritative chat, independent of tools.
-use crate::{EventKind, Store};
+use crate::{EventKind, Refusal, Store};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};

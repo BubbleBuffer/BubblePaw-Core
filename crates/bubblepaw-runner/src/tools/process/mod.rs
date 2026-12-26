@@ -2,7 +2,7 @@ use super::workspace::WorkspaceTools;
 use crate::config::ExecConfig;
 use crate::wake::WakeCoordinator;
 use anyhow::{Result, anyhow, ensure};
-use bubblepaw_core::{CancellationToken, Store, ToolContext, ToolRegistry};
+use bubblepaw_core::{CancellationToken, Refusal, Store, ToolContext, ToolRegistry};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -288,7 +288,9 @@ impl ProcessTools {
 
     pub(super) fn session(&self, handle: &str, owner: &str) -> Result<Arc<ProcessSession>> {
         let id = uuid::Uuid::parse_str(handle.strip_prefix("process:").unwrap_or(handle))
-            .map_err(|_| anyhow!("unsupported handle; expected process:<uuid> or a bare uuid"))?
+            .map_err(|_| {
+                Refusal::invalid("unsupported handle; expected process:<uuid> or a bare uuid")
+            })?
             .to_string();
         let sessions = self
             .sessions
@@ -296,10 +298,10 @@ impl ProcessTools {
             .map_err(|_| anyhow!("process registry poisoned"))?;
         let session = sessions
             .get(&id)
-            .ok_or_else(|| anyhow!("unknown or expired process"))?;
+            .ok_or_else(|| Refusal::not_found("unknown or expired process"))?;
         ensure!(
             session.owner == owner,
-            "process belongs to another conversation"
+            Refusal::not_found("process belongs to another conversation")
         );
         Ok(session.clone())
     }

@@ -123,7 +123,10 @@ impl AgentTools {
         Ok(depth)
     }
     pub(super) fn check_slots(&self, state: &State, owner: &str) -> Result<()> {
-        ensure!(!state.stopping, "Agent host is shutting down");
+        ensure!(
+            !state.stopping,
+            Refusal::conflict("Agent host is shutting down")
+        );
         let active = state
             .children
             .values()
@@ -273,7 +276,10 @@ impl AgentTools {
             worker,
         };
         let owner = self.store.session(&context.session_id)?;
-        ensure!(!owner.read_only, "parent session is read only");
+        ensure!(
+            !owner.read_only,
+            Refusal::invalid("parent session is read only")
+        );
         if worker {
             profile
                 .harness

@@ -1,6 +1,6 @@
 use crate::{McpClientEnv, McpServerSettings};
 use anyhow::{Result, anyhow, bail};
-use bubblepaw_core::CancellationToken;
+use bubblepaw_core::{CancellationToken, Refusal};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -426,7 +426,7 @@ async fn read_frame(
         let newline = available.iter().position(|byte| *byte == b'\n');
         let length = newline.map_or(available.len(), |offset| offset + 1);
         if frame.len() + length > limit {
-            bail!("MCP frame exceeds size limit");
+            bail!(Refusal::invalid("MCP frame exceeds size limit"));
         }
         frame.extend_from_slice(&available[..length]);
         reader.consume(length);

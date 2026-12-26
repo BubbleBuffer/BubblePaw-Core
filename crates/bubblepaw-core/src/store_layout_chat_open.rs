@@ -69,8 +69,10 @@ impl Store {
         self.open_chat_file(root, &format!("chats/{root}.db"), create)
     }
     pub(super) fn open_chat_file(&self, root: &str, file: &str, create: bool) -> Result<Self> {
-        self.open_chat_file_mode(root, file, create, true)?
-            .context("Chat is not active")
+        let chat = self
+            .open_chat_file_mode(root, file, create, true)?
+            .ok_or_else(|| Refusal::conflict("Chat is not active"))?;
+        Ok(chat)
     }
     /// Callback routing must not restore a chat archived since its placement scan.
     pub(super) fn open_active_chat_file(&self, root: &str, file: &str) -> Result<Option<Self>> {

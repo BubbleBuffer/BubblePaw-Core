@@ -1,3 +1,4 @@
+use bubblepaw_core::{Refusal, RefusalKind, SessionBusy};
 use serde_json::{Value, json};
 use std::fmt;
 
@@ -128,19 +129,14 @@ impl From<anyhow::Error> for HostError {
             404
         } else if error.downcast_ref::<InvalidContextRead>().is_some() {
             400
-        } else if text.contains("active")
-            || text.contains("unresolved tool")
-            || text.contains("shutting down")
-        {
+        } else if let Some(refusal) = error.downcast_ref::<Refusal>() {
+            match refusal.kind() {
+                RefusalKind::Conflict => 409,
+                RefusalKind::NotFound => 404,
+                RefusalKind::Invalid => 400,
+            }
+        } else if error.downcast_ref::<SessionBusy>().is_some() {
             409
-        } else if text.contains("unknown or expired") || text.contains("another conversation") {
-            404
-        } else if text.contains("size limit")
-            || text.contains("read only")
-            || text.contains("unsupported handle")
-            || text.contains("not available in this host")
-        {
-            400
         } else {
             500
         };
@@ -151,5 +147,33 @@ impl From<anyhow::Error> for HostError {
             data: None,
             source: Some(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Context as _;
+
+    #[test]
+    fn refusal_kinds_map_to_statuses_even_with_context() {
+        let cases = [
+            (Refusal::conflict("refused"), 409),
+            (Refusal::not_found("refused"), 404),
+            (Refusal::invalid("refused"), 400),
+        ];
+        for (refusal, status) in cases {
+            let direct = HostError::from(anyhow::Error::new(refusal.clone()));
+            assert_eq!(
+                (direct.http_status(), direct.message.as_str()),
+                (status, "refused")
+            );
+            let wrapped = HostError::from(anyhow::Error::new(refusal).context("outer context"));
+            assert_eq!(wrapped.http_status(), status);
+        }
+        let message = "Interactive approval is unavailable for model-free tool calls";
+        let unrelated = HostError::from(anyhow::anyhow!(message));
+        assert_eq!(unrelated.http_status(), 500);
+        assert_eq!(unrelated.message, message);
     }
 }

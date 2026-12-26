@@ -63,7 +63,7 @@ impl Harness {
         );
         ensure!(
             !self.state.stopping.load(Ordering::Relaxed),
-            "Harness is shutting down"
+            Refusal::conflict("Harness is shutting down")
         );
         if let Some(running) = active.get(session_id).filter(|a| a.finished.is_none()) {
             return Err(SessionBusy {
@@ -75,11 +75,13 @@ impl Harness {
         let session = if active_storage_only {
             self.store
                 .active_session_metadata(session_id)?
-                .ok_or_else(|| anyhow!("Session storage is not active: {session_id}"))?
+                .ok_or_else(|| {
+                    Refusal::conflict(format!("Session storage is not active: {session_id}"))
+                })?
         } else {
             self.store.session(session_id)?
         };
-        ensure!(!session.read_only, "Session is read only");
+        ensure!(!session.read_only, Refusal::invalid("Session is read only"));
         ensure!(
             tokio::runtime::Handle::try_current().is_ok(),
             "Starting a run requires a Tokio runtime"
@@ -87,14 +89,14 @@ impl Harness {
         if let Some(value) = &text {
             ensure!(
                 value.text().len() <= self.config.max_request_bytes,
-                "Input exceeds request size limit"
+                Refusal::invalid("Input exceeds request size limit")
             );
         }
         ensure!(
             reminders
                 .iter()
                 .all(|reminder| reminder.text.len() <= self.config.max_request_bytes),
-            "Input exceeds request size limit"
+            Refusal::invalid("Input exceeds request size limit")
         );
         let mut run = self.new_run(session_id, &options);
         if single_tool.is_some() {

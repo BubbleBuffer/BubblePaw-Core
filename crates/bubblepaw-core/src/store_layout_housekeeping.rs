@@ -159,7 +159,10 @@ impl Store {
                 |row| row.get::<_, bool>(0),
             )?)
         })?;
-        anyhow::ensure!(!dispatched, "Cannot fork with active background effects");
+        anyhow::ensure!(
+            !dispatched,
+            Refusal::conflict("Cannot fork with active background effects")
+        );
         let history = Self::fork_history(source.messages(source_id)?, message_id)?;
         let mut session = self.create_session_with_parent(
             title,

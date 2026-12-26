@@ -296,9 +296,12 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let (root, file) = placement.context("Effect session is not active")?;
-        self.open_active_chat_file(&root, &file)?
-            .context("Effect session is not active")
+        let (root, file) =
+            placement.ok_or_else(|| Refusal::conflict("Effect session is not active"))?;
+        let chat = self
+            .open_active_chat_file(&root, &file)?
+            .ok_or_else(|| Refusal::conflict("Effect session is not active"))?;
+        Ok(chat)
     }
     pub(crate) fn run_row(&self, run_id: &str) -> Result<(String, Option<String>)> {
         let row = self.read(|conn| {

@@ -96,11 +96,14 @@ impl Store {
     }
     pub(crate) fn append_output_tx(tx: &Connection, record: &OutputRecord) -> Result<()> {
         let data = serde_json::to_string(record)?;
-        anyhow::ensure!(data.len() <= 64 * 1024, "Output exceeds size limit");
+        anyhow::ensure!(
+            data.len() <= 64 * 1024,
+            Refusal::invalid("Output exceeds size limit")
+        );
         let (count,bytes): (i64,i64) = tx.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(data AS BLOB))),0) FROM outputs WHERE execution_id=?1", [&record.execution_id], |row| Ok((row.get(0)?,row.get(1)?)))?;
         anyhow::ensure!(
             count < 128 && bytes + data.len() as i64 <= 256 * 1024,
-            "Execution output exceeds size limit"
+            Refusal::invalid("Execution output exceeds size limit")
         );
         tx.execute(
             "INSERT INTO outputs(id,session_id,execution_id,data) VALUES(?1,?2,?3,?4)",

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use bubblepaw_core::{ClientInfo, Harness, Store};
+use bubblepaw_core::{ClientInfo, Harness, Refusal, Store};
 use serde_json::{Value, json};
 
 use crate::{
@@ -177,7 +177,9 @@ impl SessionControl {
             }
             SlashCommand::Reload(server) => {
                 let Some(live) = &self.live_config else {
-                    bail!("config reload is not available in this host");
+                    bail!(Refusal::invalid(
+                        "config reload is not available in this host"
+                    ));
                 };
                 json!({"reload": live.reload(server).await})
             }

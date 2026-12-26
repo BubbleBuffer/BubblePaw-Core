@@ -2,7 +2,8 @@
 //! and idle wake admission; a signal never consumes a completion by itself.
 use anyhow::Result;
 use bubblepaw_core::{
-    CancellationToken, Harness, MessageOrigin, Reminder, Run, RunOptions, SessionBusy, Store,
+    CancellationToken, Harness, MessageOrigin, Refusal, Reminder, Run, RunOptions, SessionBusy,
+    Store,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -252,7 +253,7 @@ impl WakeCoordinator {
                 .ok_or_else(|| anyhow::anyhow!("session is closed or archived"))?;
             anyhow::ensure!(
                 !session.hidden && !session.read_only && session.parent_session_id.is_none(),
-                "session is not an active visible root"
+                Refusal::conflict("session is not an active visible root")
             );
             scope.admit_owned(harness.store(), owner, || {
                 harness.start_reminders_if_active(

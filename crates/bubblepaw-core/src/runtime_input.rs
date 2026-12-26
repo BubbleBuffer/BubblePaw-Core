@@ -35,12 +35,12 @@ impl Harness {
         let active = self.state.admission_guard(session_id);
         ensure!(
             !self.state.stopping.load(Ordering::Relaxed),
-            "Harness is shutting down"
+            Refusal::conflict("Harness is shutting down")
         );
         let text = input.text().into_owned();
         ensure!(
             text.len() <= self.config.max_request_bytes,
-            "Input exceeds request size limit"
+            Refusal::invalid("Input exceeds request size limit")
         );
         let content = input.into_blocks();
         let run_id = active

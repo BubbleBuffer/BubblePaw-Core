@@ -226,7 +226,10 @@ impl Store {
             Self::ensure_quota_effects_resolved(tx, &wait.session_id)?;
             let status: Option<String> = tx.query_row("SELECT status FROM runs WHERE id=?1 AND session_id=?2",
                 params![wait.run_id,wait.session_id], |row| row.get(0)).optional()?;
-            anyhow::ensure!(status.as_deref().is_some_and(|s| matches!(s, "running"|"waiting_for_quota")), "Quota wait requires its active run");
+            anyhow::ensure!(
+                status.as_deref().is_some_and(|s| matches!(s, "running" | "waiting_for_quota")),
+                Refusal::conflict("Quota wait requires its active run")
+            );
             let other: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND id!=?2 AND status IN ('running','waiting_for_quota'))",
                 params![wait.session_id,wait.run_id], |row| row.get(0))?;
             anyhow::ensure!(!other, "Quota wait does not own the current run");
