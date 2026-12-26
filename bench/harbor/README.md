@@ -19,7 +19,7 @@ at the pinned commit with Unix line endings, or their scripts fail in Linux:
 ```sh
 git clone -c core.autocrlf=false https://github.com/datacurve-ai/deep-swe
 git -C deep-swe checkout 0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea
-mkdir tasks && while read -r t; do cp -r "deep-swe/tasks/$t" tasks/; done < bench/harbor/tasks.txt
+mkdir tasks && while read -r t; do cp -r "deep-swe/tasks/$t" tasks/; done < <(tr -d '\r' < bench/harbor/tasks.txt)
 ```
 
 The tasks run without network access, so every live run needs
@@ -45,9 +45,9 @@ PYTHONPATH=bench/harbor DOCKER_CONTEXT=docker01 harbor run \
   --effort low --allow-agent-host opencode.ai \
   --path tasks --n-concurrent 1 --jobs-dir jobs/bubblepaw
 
-# Pi (built-in opencode-go provider)
-DOCKER_CONTEXT=docker01 harbor run \
-  --agent pi \
+# Pi (built-in opencode-go provider, window set to 200,000 tokens like the others)
+PYTHONPATH=bench/harbor DOCKER_CONTEXT=docker01 harbor run \
+  --agent pi_agent:PiWindow \
   --model opencode-go/deepseek-v4.1-flash \
   --skip-model-parsing-and-provider-mapping \
   --api-key-name OPENCODE_API_KEY \
@@ -72,4 +72,5 @@ uv run python bench/harbor/report.py jobs/bubblepaw jobs/pi jobs/claude-code
 
 The report computes cost for every agent from its tokens at the same fixed
 prices (input $0.15/M, cache read $0.003/M, output $0.6/M), and counts
-infrastructure failures separately instead of as task failures.
+infrastructure failures separately instead of as task failures. A run in which the
+model never answered counts as one.

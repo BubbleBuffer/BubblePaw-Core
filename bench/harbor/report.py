@@ -120,7 +120,8 @@ def _is_infra_failure(trial: dict[str, Any]) -> bool:
             and policy.get("has_valid_reward") is False
         ):
             return True
-    return False
+    # The model never answered: a refused key or an unreachable provider.
+    return _token_totals(trial)[2] == 0
 
 
 def _reward(trial: dict[str, Any]) -> float | None:
