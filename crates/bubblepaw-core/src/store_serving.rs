@@ -390,28 +390,25 @@ impl Store {
     }
 
     pub(super) fn write_serving<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let result = (|| {
-            let conn = self.0.connection.lock().unwrap();
-            let started_buffer = conn.is_autocommit();
-            if started_buffer {
-                conn.execute_batch("BEGIN DEFERRED")?;
+        let conn = self.0.connection.lock().unwrap();
+        let started_buffer = conn.is_autocommit();
+        if started_buffer {
+            conn.execute_batch("BEGIN DEFERRED")?;
+        }
+        conn.execute_batch("SAVEPOINT serving_operation")?;
+        match f(&conn) {
+            Ok(value) => {
+                conn.execute_batch("RELEASE serving_operation")?;
+                Ok(value)
             }
-            conn.execute_batch("SAVEPOINT serving_operation")?;
-            match f(&conn) {
-                Ok(value) => {
-                    conn.execute_batch("RELEASE serving_operation")?;
-                    Ok(value)
+            Err(error) => {
+                conn.execute_batch("ROLLBACK TO serving_operation; RELEASE serving_operation")?;
+                if started_buffer {
+                    conn.execute_batch("ROLLBACK")?;
                 }
-                Err(error) => {
-                    conn.execute_batch("ROLLBACK TO serving_operation; RELEASE serving_operation")?;
-                    if started_buffer {
-                        conn.execute_batch("ROLLBACK")?;
-                    }
-                    Err(error)
-                }
+                Err(error)
             }
-        })();
-        result
+        }
     }
 
     /// Flush disposable journal/search/view writes and the rebuildable catalog.
