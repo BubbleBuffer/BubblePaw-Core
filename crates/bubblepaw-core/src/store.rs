@@ -1,7 +1,7 @@
 use crate::{ContextEvent, ContextEventKind, ContextSurfaceRebind};
 use crate::{
-    ContextStrategy, Message, MessageOrigin, OutputRecord, RequestUsage, Role, Run, Session,
-    ToolCall, ToolResult, Usage, id, is_typed_user, now,
+    ContextStrategy, Message, MessageOrigin, OutputRecord, Refusal, RequestUsage, Role, Run,
+    Session, ToolCall, ToolResult, Usage, id, is_typed_user, now,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};

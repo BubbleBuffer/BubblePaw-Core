@@ -153,11 +153,11 @@ impl Harness {
         let _admission = self.state.admission_guard(session);
         ensure!(
             !self.state.stopping.load(Ordering::Relaxed),
-            "Harness is shutting down"
+            Refusal::conflict("Harness is shutting down")
         );
         ensure!(
             reminder.text.len() <= self.config.max_request_bytes,
-            "Input exceeds request size limit"
+            Refusal::invalid("Input exceeds request size limit")
         );
         self.store
             .queue_reminder(session, InputKind::Steer, reminder)

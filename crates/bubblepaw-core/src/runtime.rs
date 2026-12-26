@@ -4,8 +4,8 @@ use crate::request_seam::{Note, RequestContext};
 use crate::run_inputs::{RunInputs, RunOutcome};
 use crate::{
     CancellationToken, ClientInfo, HarnessEvent, InputKind, Message, MessageInput, ModelRequest,
-    ModelResponse, Observation, ObservationScope, Provider, QueuedInput, Run, RunOptions, Store,
-    ToolCall, ToolDispatcher, ToolRegistry, ToolResult, id, now,
+    ModelResponse, Observation, ObservationScope, Provider, QueuedInput, Refusal, Run, RunOptions,
+    Store, ToolCall, ToolDispatcher, ToolRegistry, ToolResult, id, now,
 };
 use crate::{journal::RunFinish, journal_sqlite::Journals};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -183,7 +183,7 @@ impl RuntimeState {
             !session_ids.iter().any(|session| active
                 .get(session)
                 .is_some_and(|run| run.finished.is_none())),
-            "Cannot delete a session with an active run"
+            Refusal::conflict("Cannot delete a session with an active run")
         );
         ensure!(
             !session_ids.iter().any(|session| self
@@ -204,7 +204,7 @@ impl RuntimeState {
         let active = self.admission_guard(session_id);
         ensure!(
             !active.get(session_id).is_some_and(|a| a.finished.is_none()),
-            "Cannot fork an active session"
+            Refusal::conflict("Cannot fork an active session")
         );
         ensure!(
             !self.compacting.lock().unwrap().contains_key(session_id),
@@ -532,7 +532,7 @@ impl Harness {
                 active
                     .get(session_id)
                     .is_none_or(|run| run.finished.is_some()),
-                "Session has an active run"
+                Refusal::conflict("Session has an active run")
             );
         }
         self.request_context.release_idle(session_id);

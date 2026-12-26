@@ -23,18 +23,18 @@ impl AgentTools {
         {
             ensure!(
                 child.owner == owner,
-                "agent belongs to another conversation"
+                Refusal::not_found("agent belongs to another conversation")
             );
             return Ok(child.clone());
         }
         ensure!(
             !address.starts_with("agent:"),
-            "unknown or expired agent; use its sessionId to reattach"
+            Refusal::not_found("unknown or expired agent; use its sessionId to reattach")
         );
         let session = self.store.session(address)?;
         ensure!(
             session.parent_session_id.as_deref() == Some(owner),
-            "agent belongs to another conversation"
+            Refusal::not_found("agent belongs to another conversation")
         );
         let binding = match self.store.attachment(address, BINDING_ID)? {
             Some((metadata, _)) => serde_json::from_str::<Binding>(&metadata)?,

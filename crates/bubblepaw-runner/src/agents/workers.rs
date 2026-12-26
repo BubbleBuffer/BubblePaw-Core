@@ -34,7 +34,7 @@ impl AgentTools {
             };
             ensure!(
                 session.parent_session_id.as_deref() == Some(owner),
-                "worker belongs to another conversation"
+                Refusal::not_found("worker belongs to another conversation")
             );
             let (binding, _) = self
                 .store

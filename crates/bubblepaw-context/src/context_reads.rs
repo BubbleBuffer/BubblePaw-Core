@@ -1,9 +1,9 @@
 //! Read-only context inspection shared by SDK and transport hosts.
 use crate::lcm_tokens::{canonical_message_tokens, text_tokens};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use bubblepaw_core::{
-    ContextEvent, ContextView, Message, MessageTokenSource, MessageTokens, Store, StoreError,
-    SubjectChapterStatus,
+    ContextEvent, ContextView, Message, MessageTokenSource, MessageTokens, Refusal, Store,
+    StoreError, SubjectChapterStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -217,7 +217,7 @@ pub fn summary(
                 .context_episodes(session)?
                 .into_iter()
                 .find(|episode| episode.id == id)
-                .context("unknown or expired context summary")?
+                .ok_or_else(|| Refusal::not_found("unknown or expired context summary"))?
                 .summary,
         ),
         SummaryKind::Chapter => {
@@ -233,7 +233,7 @@ pub fn summary(
                         .context_chapters(session)?
                         .into_iter()
                         .find(|chapter| chapter.id == id)
-                        .context("unknown or expired context summary")?
+                        .ok_or_else(|| Refusal::not_found("unknown or expired context summary"))?
                         .summary,
                 )
             }

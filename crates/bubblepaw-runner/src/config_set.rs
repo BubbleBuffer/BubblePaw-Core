@@ -11,6 +11,7 @@ use crate::{
     provider_setup::ProviderSetup,
 };
 use anyhow::Result;
+use bubblepaw_core::Refusal;
 use serde::Serialize;
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, TableLike};
@@ -244,7 +245,7 @@ impl ProviderSetup {
             .0
             .host_config
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Config updates not available in this host"))?;
+            .ok_or_else(|| Refusal::invalid("Config updates not available in this host"))?;
         let _host_update = host.lock_update().await;
         let written = {
             let _files = self

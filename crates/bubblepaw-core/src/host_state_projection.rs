@@ -29,7 +29,7 @@ impl Store {
         );
         ensure!(
             self.active_session_metadata(target)?.is_some(),
-            "Projection session is not active"
+            Refusal::conflict("Projection session is not active")
         );
         let mut deferred = None;
         let value = self.runtime().log.commit_targeted(self, session_id, |tx| {

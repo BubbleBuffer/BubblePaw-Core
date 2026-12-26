@@ -14,7 +14,7 @@ impl Harness {
             let active = self.state.admission_guard(session_id);
             ensure!(
                 !self.state.stopping.load(Ordering::Relaxed),
-                "Harness is shutting down"
+                Refusal::conflict("Harness is shutting down")
             );
             if let Some(running) = active.get(session_id).filter(|a| a.finished.is_none()) {
                 return Err(SessionBusy {

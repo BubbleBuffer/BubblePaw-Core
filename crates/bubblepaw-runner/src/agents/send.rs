@@ -28,10 +28,13 @@ impl AgentTools {
             .parent_session_id
             .as_deref()
             .ok_or_else(|| anyhow!("quota child recovery requires a child session"))?;
-        ensure!(!session.read_only, "child session is read only");
+        ensure!(
+            !session.read_only,
+            Refusal::invalid("child session is read only")
+        );
         ensure!(
             !self.store.session(owner)?.read_only,
-            "parent session is read only"
+            Refusal::invalid("parent session is read only")
         );
         let (metadata, _) = self
             .store
@@ -218,7 +221,7 @@ impl AgentTools {
         ensure!(text.len() <= MAX_CONTEXT_BYTES, "text exceeds 64 KiB");
         ensure!(
             !self.store.session(&context.session_id)?.read_only,
-            "parent session is read only"
+            Refusal::invalid("parent session is read only")
         );
         let session_id = if address.starts_with("agent:") {
             self.registry
@@ -228,7 +231,9 @@ impl AgentTools {
                 .children
                 .get(address)
                 .map(|child| child.session_id.clone())
-                .ok_or_else(|| anyhow!("unknown or expired agent; use its sessionId to reattach"))?
+                .ok_or_else(|| {
+                    Refusal::not_found("unknown or expired agent; use its sessionId to reattach")
+                })?
         } else {
             address.to_owned()
         };
@@ -238,7 +243,7 @@ impl AgentTools {
                 .parent_session_id
                 .as_deref()
                 == Some(&context.session_id),
-            "agent belongs to another conversation"
+            Refusal::not_found("agent belongs to another conversation")
         );
         if self.store.data_dir().is_some() {
             crate::worktrees::restore_in_admission(&self.store, &session_id)?;
@@ -307,7 +312,10 @@ impl AgentTools {
             .state
             .lock()
             .map_err(|_| anyhow!("agent registry poisoned"))?;
-        ensure!(!state.stopping, "agent host is shutting down");
+        ensure!(
+            !state.stopping,
+            Refusal::conflict("agent host is shutting down")
+        );
         let mut turn = child
             .turn
             .lock()
