@@ -1,7 +1,5 @@
 //! Runner-owned layered settings. Credentials are named, never read by the loader.
 use crate::model_roles::ModelRoles;
-#[cfg(feature = "net")]
-use crate::net::{FetchBackend, SearchBackend, WebConfig};
 use crate::{
     provider::{
         ChatCompletionsProvider, ExtensionConfig, MessagesProvider, OpenAiDecisions,
@@ -10,8 +8,6 @@ use crate::{
     },
     toolsets::Toolset,
 };
-#[cfg(feature = "net")]
-use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 use bubblepaw_core::{ExecutionMode, ReasoningEffort, ReasoningReplay};
 use bubblepaw_core::{
@@ -59,7 +55,7 @@ use schema::{REASONING, known_path};
 use sections::ExtensionSettings;
 pub use sections::{
     Agents, ApprovalSettings, DelegateSettings, ExecConfig, ModelClass, ProviderModelSettings,
-    ProviderSettings, QuotaSettings, RootAgentSettings, StorageSettings, WebExpose, WebSettings,
+    ProviderSettings, QuotaSettings, RootAgentSettings, StorageSettings,
 };
 pub use skills_section::{SkillToggle, SkillsConfig};
 use value_paths::{
@@ -69,23 +65,6 @@ use value_paths::{
 pub use value_paths::{is_opencode_route, parse_value};
 
 const DEFAULTS: &str = include_str!("defaults.toml");
-
-fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany<T> {
-        Many(Vec<T>),
-        One(T),
-    }
-    Ok(match OneOrMany::<T>::deserialize(deserializer)? {
-        OneOrMany::Many(values) => values,
-        OneOrMany::One(value) => vec![value],
-    })
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Override {
@@ -216,7 +195,6 @@ pub struct Settings {
     pub lcm: crate::lcm::LcmConfig,
     pub approvals: ApprovalSettings,
     pub agents: Agents,
-    pub web: WebSettings,
     pub storage: StorageSettings,
     pub exec: ExecConfig,
     pub quota: QuotaSettings,

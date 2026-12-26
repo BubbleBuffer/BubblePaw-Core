@@ -1,6 +1,4 @@
 //! Host-owned config refresh. Disk edits are checked once at each turn boundary.
-#[cfg(feature = "net")]
-use crate::net::NetClient;
 use crate::{
     agents::AgentTools,
     config::{ApprovalSettings, EffectiveConfig, Settings, SkillsConfig},
@@ -98,8 +96,6 @@ pub struct LiveConfig {
     tools: RwLock<ToolRegistry>,
     main_tools: RwLock<ToolRegistry>,
     removed: Mutex<HashMap<String, String>>,
-    #[cfg(feature = "net")]
-    web_client: Mutex<Option<NetClient>>,
     agents: Mutex<Weak<AgentTools>>,
     state: Mutex<State>,
     updates: tokio::sync::Mutex<()>,
@@ -142,8 +138,6 @@ impl LiveConfig {
             tools: RwLock::default(),
             main_tools: RwLock::default(),
             removed: Mutex::default(),
-            #[cfg(feature = "net")]
-            web_client: Mutex::default(),
             agents: Mutex::new(Weak::new()),
             state: Mutex::new(State {
                 stamps,
@@ -156,7 +150,7 @@ impl LiveConfig {
             updates: tokio::sync::Mutex::new(()),
         }))
     }
-    /// Install the ordinary host tools once. MCP and web capabilities are rebuilt
+    /// Install the ordinary host tools once. MCP capabilities are rebuilt
     /// separately, and child resolvers hold only a weak link to this host.
     pub fn bind(self: &Arc<Self>, mut base: ToolRegistry, agents: &Arc<AgentTools>) -> Result<()> {
         register_reload_tool(&mut base, Arc::downgrade(self))?;

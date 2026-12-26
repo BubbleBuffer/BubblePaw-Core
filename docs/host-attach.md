@@ -54,9 +54,8 @@ client's invocation directory. Each request constructs its own providers, tools,
 approval policy, context services and child registry against the shared Store.
 Config reload retains the client's layer paths and config overrides. The full
 local environment is excluded from serialization. Attachment forwards only
-credential variables named by the resolved configuration: provider `key_env`,
-web credential references (including `CRAWL4AI_API_TOKEN` when Crawl4AI is
-configured), and MCP `env_from`/`headers_from`. Missing values stay
+credential variables named by the resolved configuration: provider `key_env`
+and MCP `env_from`/`headers_from`. Missing values stay
 absent. Unrelated client variables do not travel over the endpoint. Implicit
 client subprocess environment customizations are not forwarded; use explicit
 extension `env` or provider `auth_file` settings for those inputs.
@@ -80,8 +79,8 @@ server instances, including when the server configuration matches but credential
 values differ. Forwarded MCP values are redacted from MCP diagnostics and tool
 results, and are never stored in the catalog, chat files or traces.
 
-Other attached subprocesses (extensions, `exec`, web helpers) inherit the host
-environment with the forwarded non-MCP references (provider and web credentials)
+Other attached subprocesses (extensions and `exec`) inherit the host
+environment with the forwarded non-MCP references (provider credentials)
 overlaid, then their configured overrides. A value referenced only by MCP
 configuration is not added to their environment; a name referenced by both MCP
 and a provider is, as a standalone subprocess would see it. No request changes

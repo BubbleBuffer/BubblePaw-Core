@@ -85,21 +85,6 @@ stale_reminder_secs = 7200 # Remind the parent about untouched running children;
 auto_wake = true # Deliver child/command completions to an idle parent.
 wake_debounce_ms = 1500 # Batch nearby completions; 0 admits immediately when idle.
 
-[web]
-enabled = false # --web enables the same setting.
-search = "ddg" # ddg | searxng:<url> | brave
-key_env = "BRAVE_API_KEY" # Only read when enabled Brave tools are constructed.
-allow_private = false
-user_agent = "BubblePaw/0.1"
-cache_ttl_secs = 86400 # 24 hours; 0 disables caching.
-cache_max_bytes = 67108864 # 64 MiB response-data bound in disposable web-cache.db.
-# max_searches = 100 # Optional per-client miss budget; unset means unlimited.
-# max_fetches = 200 # Clones share counters; cache hits do not count.
-
-[web.expose]
-fetch = true
-search = true
-
 [quota]
 max_wait_seconds = 21600 # Maximum automatic quota wait; 0 fails exhaustion immediately.
 

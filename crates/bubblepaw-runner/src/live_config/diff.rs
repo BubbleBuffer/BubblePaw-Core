@@ -7,7 +7,6 @@ pub(super) fn config_diff(old: &EffectiveConfig, new: &EffectiveConfig) -> Vec<S
         "model",
         "providers",
         "roles",
-        "web",
         "agents",
         "exec",
         "mcp",

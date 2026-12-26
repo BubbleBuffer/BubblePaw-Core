@@ -130,8 +130,6 @@ reads. `session.list` rows (`host_api::sessions::SessionWithUsage`) carry `works
   and the runner's HTTP, extension and scripted adapters.
 - `context`: the context preparation hook, `ContextWriter`, and the runner's
   summarizer.
-- `net`: web search and fetch settings. Always available; the `net` module of
-  the runner is not behind the `web` feature.
 - `web` (feature `web`): the local web host configuration.
 - `claude_code`: the bundled Claude Code extension folder and its
   `ExtensionConfig`.

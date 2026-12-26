@@ -7,10 +7,6 @@ use crate::{
     provider::LiveProviderConfig,
     tools::ProcessTools,
 };
-#[cfg(feature = "net")]
-use crate::{net::WebConfig, research::recursive_research_profile};
-#[cfg(not(feature = "net"))]
-pub struct WebConfig;
 use anyhow::{Result, ensure};
 use bubblepaw_core::{
     Harness, HarnessConfig, Provider, Store, ToolRegistry, derived_registry_resolver,
@@ -241,18 +237,17 @@ pub fn child_agent_host(
     config: &HarnessConfig,
     workspace: &Path,
     writable: bool,
-    web: Option<&WebConfig>,
     limits: Agents,
     registry: Arc<AgentRegistry>,
     processes: Arc<ProcessTools>,
 ) -> Result<Arc<AgentTools>> {
     child_agent_host_impl(
-        store, provider, tools, repl, config, workspace, writable, web, limits, registry,
-        processes, None,
+        store, provider, tools, repl, config, workspace, writable, limits, registry, processes,
+        None,
     )
 }
 
-/// Host child profiles whose research tools follow the shared provider generation.
+/// Host child profiles that follow the shared provider generation.
 #[allow(clippy::too_many_arguments)]
 pub fn child_agent_host_live(
     store: Store,
@@ -262,7 +257,6 @@ pub fn child_agent_host_live(
     config: &HarnessConfig,
     workspace: &Path,
     writable: bool,
-    web: Option<&WebConfig>,
     limits: Agents,
     registry: Arc<AgentRegistry>,
     processes: Arc<ProcessTools>,
@@ -276,7 +270,6 @@ pub fn child_agent_host_live(
         config,
         workspace,
         writable,
-        web,
         limits,
         registry,
         processes,
@@ -293,7 +286,6 @@ fn child_agent_host_impl(
     config: &HarnessConfig,
     workspace: &Path,
     writable: bool,
-    web: Option<&WebConfig>,
     limits: Agents,
     registry: Arc<AgentRegistry>,
     processes: Arc<ProcessTools>,
@@ -308,8 +300,7 @@ fn child_agent_host_impl(
         |manager| {
             let mut child_config = config.clone();
             manager.configure_child_approval(&mut child_config);
-            #[cfg_attr(not(feature = "net"), allow(unused_mut))]
-            let mut profiles = workspace_profiles_with_agents(
+            let profiles = workspace_profiles_with_agents(
                 store.clone(),
                 provider.clone(),
                 tools,
@@ -322,43 +313,17 @@ fn child_agent_host_impl(
             if let Some(live) = &live {
                 let live = Arc::downgrade(live);
                 manager.set_profile_availability(Arc::new(move |name| match name {
-                    #[cfg(feature = "net")]
-                    "research" => live.upgrade().is_some_and(|live| live.hub().web().enabled),
-                    #[cfg(not(feature = "net"))]
-                    "research" => false,
                     "workspace" => live
                         .upgrade()
                         .is_some_and(|live| !live.hub().approvals().read_only),
                     _ => true,
                 }));
             }
-            #[cfg(feature = "net")]
-            if web.is_some() || live.is_some() {
-                let mut default_web = WebConfig::default();
-                if let Some(live) = &live {
-                    let initial = live.snapshot();
-                    default_web.cache_ttl_secs = initial.settings.web.cache_ttl_secs;
-                    default_web.cache_max_bytes = initial.settings.web.cache_max_bytes;
-                }
-                let research_web = web.unwrap_or(&default_web);
-                profiles.push(recursive_research_profile(
-                    store.clone(),
-                    provider.clone(),
-                    tools,
-                    repl,
-                    &child_config,
-                    research_web,
-                    live.clone(),
-                    manager,
-                )?);
-            }
-            #[cfg(not(feature = "net"))]
-            let _ = web;
             Ok(profiles)
         },
     )?;
     crate::child_workspaces::install(
-        &manager, store, provider, tools, config, workspace, writable, live, processes,
+        &manager, store, provider, tools, config, workspace, writable, processes,
     )?;
     Ok(manager)
 }

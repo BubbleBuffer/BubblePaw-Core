@@ -127,7 +127,7 @@ fn known_paths_come_from_the_schema() {
         "mcp.servers.s.headers_from.X-Api.Key",
         "mcp.servers.s.tools.t.approval",
         "roles.summary.models",
-        "web.expose.fetch",
+        "agents.max_depth",
     ] {
         assert!(known_path(path), "{path}");
     }
@@ -149,8 +149,8 @@ fn liveness_is_declared_per_key() {
         ("model.main", true),
         ("context.window_tokens", true),
         ("context.lcm.raw_tail_tokens", false),
-        ("web.cache_ttl_secs", false),
-        ("web.expose.fetch", true),
+        ("context.auto_summarize", true),
+        ("exec.sync_timeout_secs", true),
         ("storage.data_dir", false),
         ("mcp.servers.<name>.url", true),
         ("agent.max_rounds", false),
@@ -167,8 +167,6 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
     opts.cli = [
         "context.window_tokens=64000",
         "context.lcm.summary_target_tokens=4500",
-        "web.cache_ttl_secs=5",
-        "web.cooldown_secs=7",
         "providers.extra={kind='scripted'}",
     ]
     .map(|entry| Override::set(entry).unwrap())
@@ -183,15 +181,10 @@ fn live_projection_takes_live_keys_and_keeps_startup_only_ones() {
     assert!(
         changes
             .iter()
-            .any(|c| c.path == "web.cooldown_secs" && c.live)
+            .any(|c| c.path == "context.window_tokens" && c.live)
     );
     let projected = startup.with_live_from(&edited).settings().unwrap();
     assert_eq!(projected.context_window_tokens, Some(64000));
-    assert_eq!(projected.web.cooldown_secs, 7);
-    assert_eq!(
-        projected.web.cache_ttl_secs,
-        startup.settings().unwrap().web.cache_ttl_secs
-    );
     assert_eq!(
         projected.lcm.summary_target_tokens,
         startup.settings().unwrap().lcm.summary_target_tokens

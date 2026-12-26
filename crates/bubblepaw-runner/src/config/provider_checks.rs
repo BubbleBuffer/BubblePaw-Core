@@ -3,10 +3,7 @@ use super::*;
 
 /// HTTPS is required except for a machine-local transport fixture or relay.
 /// An explicitly empty URL disables a provider and is intentionally accepted.
-pub fn validate_provider_setup(
-    provider: &ProviderSettings,
-    allowed_key_envs: &[String],
-) -> Result<()> {
+pub fn validate_provider_setup(provider: &ProviderSettings) -> Result<()> {
     if let Some(base) = provider
         .base_url
         .as_deref()
@@ -49,9 +46,8 @@ pub fn validate_provider_setup(
         ensure!(
             ["_API_KEY", "_KEY", "_TOKEN"]
                 .iter()
-                .any(|suffix| name.ends_with(suffix))
-                || allowed_key_envs.contains(name),
-            "key_env {name} is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN, or be listed in [web] provider_key_envs"
+                .any(|suffix| name.ends_with(suffix)),
+            "key_env {name} is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN"
         );
     }
     Ok(())
@@ -105,7 +101,6 @@ config_section! {
         #[serde(default)] pub(super) toolsets: BTreeMap<String, Toolset> => Node::Map(&Node::Table(Toolset::FIELDS)),
         pub(super) approvals: ApprovalSettings => Node::Table(ApprovalSettings::FIELDS),
         pub(super) agents: Agents => Node::Table(Agents::FIELDS),
-        pub(super) web: WebSettings => Node::Table(WebSettings::FIELDS),
         pub(super) extensions: BTreeMap<String, ExtensionSettings> => Node::Map(&Node::Table(ExtensionSettings::FIELDS)),
         pub(super) mcp: McpSettings => Node::Table(McpSettings::FIELDS),
         pub(super) delegate: DelegateSettings => Node::Table(DelegateSettings::FIELDS),

@@ -1,7 +1,5 @@
 //! Rebuilds and publishes the live tool registries when config or MCP changes.
 use super::*;
-#[cfg(feature = "net")]
-use crate::net::{client_with_store_live, register_sources};
 
 impl LiveConfig {
     pub(super) fn publish_tools(&self) -> Result<()> {
@@ -14,31 +12,6 @@ impl LiveConfig {
             }
             agents.register(&mut tools)?;
             tools.show_always(["agent"]);
-        }
-        #[cfg(feature = "net")]
-        {
-            let settings = self.providers.snapshot();
-            if let Some(web) = self
-                .providers
-                .hub()
-                .web()
-                .net_config_with_env(&|name| settings.effective.environment(name))?
-            {
-                let mut slot = self.web_client.lock().unwrap();
-                if slot.is_none() {
-                    *slot = Some(client_with_store_live(
-                        &web,
-                        &self.store,
-                        self.providers.clone(),
-                    )?);
-                }
-                register_sources(
-                    &mut tools,
-                    slot.as_ref().expect("web client").clone(),
-                    web.expose.fetch,
-                    web.expose.search,
-                )?;
-            }
         }
         self.mcp.register_tools(&mut tools)?;
         if self.providers.hub().approvals().read_only {

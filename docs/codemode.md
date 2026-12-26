@@ -315,11 +315,6 @@ provider file tools are outside this scope. See [file tools](file-tools.md).
 `read` recognizes PNG, JPEG, GIF and WebP by their bytes. Providers without image
 input receive a short text note. The `image(...)` helper below remains an explicit
 presentation output; see [providers](providers.md).
-With web enabled, `tools.web_search` and `tools.web_fetch` are also available.
-Start visible research children with `tools.agent({profile:"research", task})`
-and follow up through `tools.agent_send`. See [web tools](web.md).
-Search/fetch calls suspend the non-wait idle deadline as operation waits; their
-network deadlines and cancellation still apply.
 Positive `tools.poll({handle,yieldMs})` calls are also operation waits. Their
 requested window is capped at 30 seconds; omitted or zero `yieldMs` inspects
 immediately. For completion without repeated polls, use `wait({handle})` and
@@ -375,8 +370,7 @@ The child uses a registered agent profile, a fresh conversation and separate
 JS state. It receives only the explicit task/context and its tool reference.
 `profile` defaults to `"read-only"`, which excludes commands and writes.
 Request `profile:"workspace"` for those capabilities; a read-only host omits
-that profile. With web enabled, `profile:"research"` provides only
-search, page reading and JS. Profiles can override the inherited provider/model
+that profile. Profiles can override the inherited provider/model
 and round limit. Children receive agent tools below `agents.max_depth` (default 3, 0 disables spawning);
 a depth-3 agent's spawn returns a depth-limit tool error.
 

@@ -15,9 +15,7 @@ run, see [verification](verification.md).
   the Claude Code extension.
 - **L, local transport:** a loopback HTTP server or child process replays synthetic
   wire streams, using the `serve` and `raw_server` helpers in
-  `crates/bubblepaw-runner/tests/provider_*.rs`. The recorded research-child stream
-  in `crates/bubblepaw-runner/tests/fixtures/research_live400/` is synthetic task
-  content that a live provider returned, replayed through a fake transport.
+  `crates/bubblepaw-runner/tests/provider_*.rs`.
 - **V, live model:** env-gated ignored tests in `crates/bubblepaw-runner/tests/providers_host/provider_live.rs`.
   Gates are listed in [verification](verification.md). Live runs make
   paid calls and are not part of CI.
@@ -89,10 +87,5 @@ mapped.
 - **Codex OAuth.** BubblePaw never refreshes or writes `auth.json`. It re-reads the
   file on every attempt, and again on a 401. The Codex CLI owns refresh. A second
   writer for rotating refresh tokens would log the user out.
-- **Signed research-child replay.** `research_live400.rs` checks the thinking,
-  signature, text and tool-use block order and bytes offline, against the committed
-  fixture. The offline test needs no credentials:
-  `cargo test -p bubblepaw-runner --test children research_live400::`. Its live case is gated
-  by `BP_LIVE_RESEARCH_400=1`. No recorded signature is sent to a live service.
 - **Disabled tool declarations** are request metadata for one turn. They are not
   stored in provider state or SQLite.

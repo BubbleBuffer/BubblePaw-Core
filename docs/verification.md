@@ -95,8 +95,6 @@ environment variables only, never from files, command lines or logs.
 | `provider_live.rs`, deepseek_chat | `DEEPSEEK_API_KEY` and `BP_LIVE_DEEPSEEK_CHAT_MODEL` |
 | `provider_live.rs`, claude_code | `BP_LIVE_CLAUDE_CODE=1` and `bun` on `PATH` |
 | `provider_images.rs` | `BP_LIVE_IMAGES=1` and `OPENROUTER_API_KEY` |
-| `research_live400.rs` | `BP_LIVE_RESEARCH_400=1` and `OPENCODE_API_KEY` |
-| `web_live.rs` | `BUBBLEPAW_LIVE_SEARXNG_URL`, `BUBBLEPAW_LIVE_CRAWL4AI_URL`, `CRAWL4AI_API_TOKEN`, as each test needs (no model call) |
 
 Run one provider kind, one test at a time:
 

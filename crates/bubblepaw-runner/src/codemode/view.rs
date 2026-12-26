@@ -191,7 +191,7 @@ impl WaitKind {
     pub(super) fn for_call(name: &str, input: &Value) -> Self {
         match name {
             "wait" if input.get("ms").is_some() => Self::Time,
-            "wait" | "web_search" | "web_fetch" | "question" => Self::Operation,
+            "wait" | "question" => Self::Operation,
             "poll"
                 if input["yieldMs"]
                     .as_u64()

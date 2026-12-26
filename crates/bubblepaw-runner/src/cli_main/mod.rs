@@ -23,7 +23,7 @@ pub(crate) fn print_json(value: &impl serde::Serialize) -> Result<()> {
 pub(crate) fn parse_cli(arguments: &[String]) -> Result<Cli> {
     let command = Cli::command();
     // Optional values must yield to subcommands, but required global values
-    // such as `--web-expose search` must remain values. Keep the original
+    // such as `--base-url https://example.test` must remain values. Keep the original
     // arguments for the ordered configuration overrides below.
     let required_values: std::collections::HashSet<_> = command
         .get_arguments()

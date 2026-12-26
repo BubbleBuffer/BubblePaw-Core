@@ -10,7 +10,7 @@
 //!
 //! Everything reachable through the named modules ([`store`], [`harness`],
 //! [`events`], [`approvals`], [`tools`], [`providers`], [`context`],
-//! [`todo`], [`questions`], [`net`], [`claude_code`], [`provider_keys`],
+//! [`todo`], [`questions`], [`claude_code`], [`provider_keys`],
 //! [`sessions`], [`tunnel_settings`]), plus [`Host`], [`HostBuilder`]
 //! and [`Client`] with [`ClientError`] and [`Notifications`] (and, from
 //! 0.5.0, [`HostConfig`] with [`ConfigOptions`] and [`ConfigError`]),
@@ -55,8 +55,6 @@ pub mod events;
 pub mod harness;
 #[cfg(feature = "host")]
 mod host;
-#[cfg(feature = "host")]
-pub mod net;
 pub mod provider_keys;
 #[cfg(feature = "host")]
 pub mod providers;

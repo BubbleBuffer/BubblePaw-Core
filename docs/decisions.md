@@ -1,6 +1,6 @@
 # V0 decisions
 
-Status: decision log, dated; current through 2026-11-28.
+Status: decision log, dated; current through 2026-12-26.
 
 ## Hardline blocklist closes spelling gaps (2026-11-28)
 
@@ -635,7 +635,7 @@ each redirect. Default DNS/address checks refuse internal destinations and pin
 the approved addresses for the request. The configured SearXNG endpoint is exempt
 for search requests; it does not exempt arbitrary page fetches. Allowing private
 addresses requires explicit library configuration. Search keys remain secret.
-See [web tools](web.md) for the API and operational limits.
+The web tools were removed on 2026-12-26.
 
 ## Research children and shared web retrieval (2026-10-13)
 
@@ -936,3 +936,7 @@ Two decisions on the compactor. First, a summary fork rejected for the window or
 ## 2026-12-16: single-stage append-only LCM replaces the two-level compactor
 
 The two-level episode/chapter machinery, background episode worker, and `context.lcm.compactor` switch were replaced by single-stage append-only LCM (`system prompt` -> one `<harness kind="lcm_memory">` user message with ordered span summaries and verbatim user messages -> recent raw messages). Single-stage is much simpler and summaries cost less; a long-haul benchmark run did not show either remembering better. SQLite schema 17 and protocol 9 are unchanged: existing chats with stored episodes and legacy chapters keep opening and continuing from raw history and stored `context_episodes` (ignoring `context_subject_chapters` without rewriting stored rows), and removed `[context.lcm]` config keys (`compactor`, `source_target_tokens`, `source_max_tokens`, `chapter_budget_percent`, `index_tokens`, `apply_target_tokens`) are ignored with one warning on startup. See [LCM contract](lcm-contract.md) and [configuration](config.md).
+
+## 2026-12-26: web search and fetch are removed for now
+
+`web_search`, `web_fetch`, the `research` child profile and the `bubblepaw-net` crate are gone: it is too early for them, and Core is being slimmed down before it gets an extension interface. MCP servers can still provide web access. An old `[web]` table is ignored with one warning, and a saved toolset that names `category:web` still loads and matches nothing. The `--web`, `--web-search` and `--web-expose` flags are now errors. Provider key variables must end in `_API_KEY`, `_KEY` or `_TOKEN`, because the extra allowlist lived in `[web]`.

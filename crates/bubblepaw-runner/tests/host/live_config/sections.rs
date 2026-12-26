@@ -24,14 +24,14 @@ fn setup(f: &Fixture) -> ProviderSetup {
 #[tokio::test]
 async fn live_restart_sections_and_toolsets_follow_ownership() {
     let cmd = toml::Value::String(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp").into());
-    let extra = "[toolsets.looker]\ntools=['category:files','web_fetch']\n";
+    let extra = "[toolsets.looker]\ntools=['category:files','history_search']\n";
     let f = Fixture::new(&config(extra)).await;
     let hub = f.providers.hub();
     let (mut sub, mut ctx, mut mcp) = (f.providers.subscribe(), hub.context(), hub.mcp());
 
     let edited = config(extra).replace("demo/first", "alternate/second")
         + "[providers.alternate]\nkind='scripted'\n[context]\nwindow_tokens=64000\n\
-           [mcp.servers.later]\ncommand='unused'\nenabled=false\n[web]\nuser_agent='probe'\n";
+           [mcp.servers.later]\ncommand='unused'\nenabled=false\n";
     f.write(&edited);
     let r = f.live.reload(None).await;
     assert!(
@@ -40,7 +40,6 @@ async fn live_restart_sections_and_toolsets_follow_ownership() {
             && sub.borrow_and_update().settings.main_model == "alternate/second"
             && ctx.borrow_and_update().window_tokens == Some(64000)
             && mcp.borrow_and_update().servers.contains_key("later")
-            && hub.web().user_agent == "probe"
     );
 
     let ps = setup(&f);

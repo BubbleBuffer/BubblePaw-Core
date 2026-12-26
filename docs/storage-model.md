@@ -292,8 +292,7 @@ chat record, shared by its children through existing Store APIs. They survive
 reopen and cache deletion without adding a core schema. Successful search replies
 and converted page text with numbered passages live separately in disposable
 `web-cache.db` beside `catalog.db`. It never stores raw HTML or authoritative
-source mappings. TTL and LRU eviction bound reuse and retained response data;
-see [web tools](web.md) for configuration and measured file/WAL sizes.
+source mappings. TTL and LRU eviction bound reuse and retained response data.
 
 ## Before phase A (survey 2026-10-12)
 
@@ -315,7 +314,7 @@ then `HOME/.local/share`, or `HOME/Library/Application Support` on macOS). It ho
 chat carries its own `root_workspace:<root-id>` binding. The first process to
 take its lease hosts it, and later `run` and `delegate` processes
 [attach](host-attach.md). Shared state (`quota_history` in `catalog.db`,
-`delegations.db`, `web-cache.db`) lives in this store and is written by the host.
+`delegations.db`) lives in this store and is written by the host.
 `--data-dir` or trusted `storage.data_dir` selects an isolated store. The user's
 config, explicitly selected config files and environment/CLI overrides are
 trusted; workspace `.bubblepaw/config.toml` cannot select the host data directory
@@ -529,7 +528,6 @@ assistant message, so its reasoning is not kept: stream fragments are transient
 bubblepaw/
   catalog.db        session catalog plus authoritative account quota history
   serving.db        disposable: live views, token-count caches, telemetry, request log, event journal, search index
-  web-cache.db      disposable: shared web search replies, readable page text and passage splits
   chats/
     <chat-id>.db    one top-level chat plus every sub-agent it spawned: messages, blobs, summaries, effect markers
 ```

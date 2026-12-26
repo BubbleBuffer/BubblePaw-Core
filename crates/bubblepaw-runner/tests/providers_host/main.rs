@@ -8,8 +8,6 @@ mod http_server;
 #[path = "../support/worker_jobs.rs"]
 mod worker_jobs;
 
-#[cfg(feature = "net")]
-mod net;
 mod opencode_console;
 mod provider_ext;
 mod provider_host_notices;

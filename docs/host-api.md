@@ -283,7 +283,7 @@ automatic temporary-directory cleanup. Reproduce on Linux:
 
 `tools.list` (`Read`) returns `{tools: [{name, category, description, source, server,
 read_only}]}` for every published tool, whatever `agent.toolset` selects: `category` is
-`files`, `commands`, `web`, `agents`, `history`, `other` or `mcp:<server>`, `source` is
+`files`, `commands`, `agents`, `history`, `other` or `mcp:<server>`, `source` is
 `builtin` or `mcp`, `server` names the MCP server (else null) and `read_only` says
 whether the built-in `read-only` toolset includes it. Built-in categories come first.
 `skills.list` (`Read`) returns `{enabled, skills: [{name, description, source, path,

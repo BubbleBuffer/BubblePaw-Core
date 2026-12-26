@@ -300,7 +300,6 @@ impl SetupState {
                 .and_then(|generation| generation.unavailable())
                 .map(ToString::to_string),
             "reload_needed": reload_needed,
-            "allowed_key_envs": settings.web.provider_key_envs,
             "restart_needed": self.live.as_ref().map(|live| config.restart_needed(live.startup_config()))
                 .unwrap_or_else(|| snapshot(config).ok().as_ref() != Some(&self.launched)),
             "providers": providers,

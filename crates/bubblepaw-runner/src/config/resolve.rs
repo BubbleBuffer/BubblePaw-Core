@@ -117,7 +117,6 @@ impl EffectiveConfig {
             "approvals.deny entries must be nonempty exact tool names"
         );
         raw.agents.validate()?;
-        raw.web.validate()?;
         raw.delegate.validate()?;
         raw.exec.validate()?;
         raw.remote.validate()?;
@@ -202,7 +201,6 @@ impl EffectiveConfig {
             lcm: raw.context.lcm,
             approvals: raw.approvals,
             agents: raw.agents,
-            web: raw.web,
             storage: raw.storage,
             exec: raw.exec,
             quota: raw.quota,
@@ -253,7 +251,7 @@ impl Settings {
     pub fn validate_provider_setup(&self) -> Result<()> {
         for (name, provider) in &self.providers {
             provider.validate(name)?;
-            validate_provider_setup(provider, &self.web.provider_key_envs)?;
+            validate_provider_setup(provider)?;
         }
         Ok(())
     }

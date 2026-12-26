@@ -45,9 +45,10 @@ address, not the executable path. There is no remote certificate/data-path key.
     decider_enabled, source_target_tokens, source_max_tokens, chapter_budget_percent,
     chapter_summary_max_tokens, chapter_description_tokens, chapter_rollover_tokens,
     decision_context_tokens, index_tokens, apply_target_tokens}` were removed with the
-    two-level episode/chapter compactor. Old config files, environment variables and
-    `--set` values that still carry them are ignored with one warning naming them, and
-    startup continues. The list is `RETIRED_KEYS` in
+     two-level episode/chapter compactor, and the whole `[web]` table was removed with
+     the web tools. Old config files, environment variables and `--set` values that
+     still carry them are ignored with one warning naming them, and startup continues.
+     The list is `RETIRED_KEYS` in
     `crates/bubblepaw-runner/src/config/retired_keys.rs`.
 - Common keys keep short flags (`--model`, `--approver`, `--summary-model`,
   `--auto-approve`, ...). They are aliases for `--set`.
@@ -122,12 +123,12 @@ equivalent is `--set agent.execution_mode=js`.
 toolset = "all"            # live: the main chat's toolset; "all", "read-only" or a name below
 
 [toolsets.reviewer]
-tools = ["category:files", "web_fetch", "category:mcp:github"]
+tools = ["category:files", "history_search", "category:mcp:github"]
 ```
 
 A toolset lists tool names and `category:<id>` entries. The categories are `files`
 (`read`, `search`, `edit`, `write`), `commands` (`exec`, `poll`, `wait`,
-`cancel`, `jobs`), `web`, `agents`, `history`, `other` and `mcp:<server>` for one MCP
+`cancel`, `jobs`), `agents`, `history`, `other` and `mcp:<server>` for one MCP
 server's tools. A category entry matches at every publication, so a tool added by a
 reload or a new server joins a toolset that names its category. `all` and `read-only`
 are built in (every tool; the tools declared read-only) and cannot be defined: a
@@ -222,8 +223,7 @@ the variable name; a literal token or `Bearer ...` value is rejected. Header
 variable names have the identifier shape `[A-Za-z_][A-Za-z0-9_]*` (at most 128
 characters) and end in `_API_KEY`, `_KEY` or `_TOKEN`, or appear in
 `mcp.header_key_envs`. Every allowlist entry has that same identifier shape.
-The allowlist defaults to empty and applies to MCP headers independently of web
-provider setup.
+The allowlist defaults to empty and applies to MCP headers.
 
 A literal header value, such as a "Header token" in the `Authorization` header,
 is a secret and never goes into the config. Set it with the `mcp.headers.set`
@@ -256,9 +256,9 @@ The client offers protocol `2026-07-28`, with supported `2025-11-25` and
 HTTP; there is no MCP server, OAuth flow or deprecated HTTP+SSE transport.
 See [MCP lifecycle and tools](mcp.md).
 
-### Web provider setup writes
+### Provider setup writes
 
-Web setup writes providers and `[model] main` to the launch-time custom file
+Provider setup writes providers and `[model] main` to the launch-time custom file
 (`--config` or `BUBBLEPAW_CONFIG`), otherwise `~/.bubblepaw/config.toml`; it never
 writes the workspace layer. Edits preserve comments and unrelated TOML and
 replace the target through a temporary file in the same directory. Keys are
@@ -280,13 +280,10 @@ for non-loopback `base_url` hosts. HTTP is allowed for `localhost`, `*.localhost
 A violation returns 400 with
 `base_url must use https unless it points at this machine (localhost/127.0.0.1/::1)`.
 
-`key_env` must retain its identifier shape and end in `_API_KEY`, `_KEY` or `_TOKEN`,
-or appear in `[web] provider_key_envs`, an optional array of variable names that
-defaults to `[]`. Setup reads the effective array afresh for each request and
-returns it as the non-secret `allowed_key_envs` field. Other names return 400 with
-`key_env NAME is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN, or be listed in [web] provider_key_envs`.
-The setup API does not edit the allowlist; configure it in TOML. Startup and reload
-share these provider URL and key-variable validation rules with web setup.
+`key_env` must retain its identifier shape and end in `_API_KEY`, `_KEY` or `_TOKEN`.
+Other names return 400 with
+`key_env NAME is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN`.
+Startup and reload share these provider URL and key-variable validation rules with setup.
 
 ## Session names and retention (built 2026-10-15)
 
@@ -340,7 +337,7 @@ and local HTTP fixture tests cover this path; no live llama-server run is claime
 
 ## Live configuration (2026-10-14)
 
-Web provider saves, deletes and main selection apply immediately. External
+Provider saves, deletes and main selection apply immediately. External
 TOML edits apply at the next turn start, after a stat of each original config
 file's mtime and size. There is no watcher. Use `tools.reload({server?})` inside
 `js`, `/reload [server]`, `POST /api/config/reload` or stdio JSON-RPC
@@ -362,15 +359,14 @@ adapter/model match, preserving plain-upgrade compatibility.
 
 Live fields are providers, `[model] main`/`provider`, named model roles (including
 effort), approval modes, `approvals.read_only` and the approver prompt
-`approvals.auto_prompt`, agent settings, exec settings, MCP servers and web
-enable/exposure, backends, credentials by environment name, address policy, user
-agent, cooldown and call budgets. The context controls `context.window_tokens`,
+`approvals.auto_prompt`, agent settings, exec settings and MCP servers.
+The context controls `context.window_tokens`,
 `context.compact_threshold_tokens` and `context.auto_summarize` also apply live.
 Session model reporting, context-window lookup and compaction use the accepted
 snapshot, and `config.get` refreshes its model, read-only and context metadata
 from that snapshot. CLI overrides still take precedence after reload. All other
-`context.*` keys, storage, extensions and `web.cache_ttl_secs`/`cache_max_bytes`
-require a restart and retain `restart_needed`. Context diff notices identify
+`context.*` keys, storage and extensions require a restart and retain
+`restart_needed`. Context diff notices identify
 each changed restart-only key. Running children and exec jobs keep their admitted budgets,
 timeouts and output limits; future calls and wakes use the new settings.
 
@@ -425,20 +421,19 @@ it when they act, so a key is live when its consumer subscribes:
 - **Agents** (`agents`): `AgentTools::follow(hub.agents())`; limits are read from the
   section at use. The wake coordinator keeps `auto_wake` and the debounce in atomics,
   so `AgentTools::reconcile()` (no settings argument) copies them after a reload.
-- **Approvals** (`approvals`), **web** (`web.*` live keys) and **skills** (`skills`):
-  read at use through `SettingsHub::approvals()`, `web()` and `skills()`: the
-  approval policy, read-only tool filter and reminders, web request settings, profile
-  availability and the skill directory check.
+- **Approvals** (`approvals`) and **skills** (`skills`):
+  read at use through `SettingsHub::approvals()` and `skills()`: the
+  approval policy, read-only tool filter and reminders, and the skill directory check.
 
 `LiveConfig` pushes no settings into components. It publishes the generation, then
 triggers the two reconcilers that must report back or re-derive state: `McpHost::apply`
 (its diff and errors enter the reload report) and the tool registry republish
-(`publish_tools`, which also re-registers agent tools and the web sources).
+(`publish_tools`, which also re-registers agent tools).
 
 Sections are published together with each accepted generation. A startup-only key
 that changes (storage, `context.lcm.*`, `context.memory_files`, `context.retry_base_ms`, `agent.*` except `agent.toolset`) is not
 published; `ReloadReport.restart_keys` names it, and `restart_needed` is its
-non-empty case. Approvals/tools, web, exec, agents and skills still reach their
+non-empty case. Approvals/tools, exec, agents and skills still reach their
 components by direct calls from `LiveConfig`.
 
 Adding a setting means adding one field line and, if it is new, a line in the Shape
@@ -609,26 +604,6 @@ wake_debounce_ms = 1500             # coalesce nearby completions into one remin
 # max_retained = 64
 stale_reminder_secs = 7200           # Running-child inactivity reminders; 0 disables.
 
-[web]
-enabled = false
-provider_key_envs = []                 # extra credential variable names allowed at startup/reload/setup
-search = ["deepseek", "ddg"]           # ordered list: deepseek | ddg | searxng:<url> | brave
-fetch_backend = ["direct"]             # ordered list: direct | crawl4ai:<base-url>
-allow_private = false                  # true permits loopback/private-network fetches
-user_agent = "BubblePaw/0.1"
-key_env = "BRAVE_API_KEY"
-deepseek_key_env = "DEEPSEEK_API_KEY" # local worker example selects DEEPSEEK_MODEL_API_KEY
-deepseek_base_url = "https://api.deepseek.com/v1/tools"
-cache_ttl_secs = 86400               # 24 hours; 0 disables caching.
-cache_max_bytes = 67108864           # 64 MiB cached response-data bound.
-# max_searches = 100                 # Optional per-client cache-miss budgets.
-# max_fetches = 200                  # Unset means unlimited; hits do not count.
-cooldown_secs = 300                  # Skip a rate-limited or blocked backend this long.
-
-[web.expose]
-fetch = true
-search = true
-
 [extensions]                         # replaces the --extensions JSON file
 
 [workspace_trust]                    # user layer, env and CLI only; a project file cannot set these
@@ -641,8 +616,8 @@ trust_workspace = false              # trust this run's workspace (--trust-works
 
 `[agents]` provides optional caps for the runner's [child sessions](child-sessions.md).
 `max_depth` defaults to 3; `max_active_per_parent`, `max_active_total` and
-`max_retained` are unset by default, meaning no limit. Research stays restricted
-to web tools and file reads. The caps are available against runaway recursion.
+`max_retained` are unset by default, meaning no limit. Children stay restricted
+by their profile. The caps are available against runaway recursion.
 
 The root is depth zero and its children are depth 1. Forks retain their source's
 depth: fork ancestry does not consume nesting capacity, and a fork of a child
@@ -1040,32 +1015,6 @@ named by provider `key_env` are exempt from generic overrides; their credential
 values are never rendered.
 
 [config.example.toml](config.example.toml) is a copyable default configuration.
-Native [web tools](web.md) use the same layers under `web`: access defaults off,
-search accepts the existing CLI backend syntax, and `expose` selects fetch/search,
-both enabled by default. `--web`, `--web-search` and `--web-expose` override
-those keys. The visible `research` profile uses the normal agents path and inherits
-the active parent model and host Harness round limit. The old `research` tool,
-`[web.research]`, `web.expose.research` and `--research-model` are removed.
-`web.key_env` names the search credential environment variable;
-config output never reads it. Invalid backends, URLs, empty lists and budgets fail even while
-disabled. Brave is read only when listed; without a key it is skipped with a warning at search
-time, not a configuration error.
-`web.search` and `web.fetch_backend` are ordered backend lists (a single string still
-works in files, environment and `--set`); see [web.md](web.md). `web.cooldown_secs`
-(300; 0 disables) is the default skip for a rate-limited or blocked backend.
-`web.allow_private` and `web.user_agent` control requests and partition cache keys.
-`web.cache_ttl_secs` defaults to 86400 (24 hours); zero disables caching.
-`web.cache_max_bytes` defaults to 67108864 (64 MiB) and bounds cached response
-data through LRU eviction. The disposable SQLite file is `<data_dir>/web-cache.db`,
-beside the catalog, shared across sessions and processes. It holds converted text,
-passages and search replies, without raw HTML or authoritative source mappings.
-Source IDs persist separately in the root chat and are shared by its children.
-`web.max_searches` and `web.max_fetches` are unset/unlimited by default. Optional
-positive values cap misses per shared client handle; cache hits do not count.
-Zero call budgets are rejected. In Rust embedding configuration these fields are
-`Option<usize>`; existing explicit numeric assignments become `Some(limit)`.
-Verification uses loader tests, binary config checks, local transport fixtures
-and the existing scripted replays. No live model acceptance is claimed.
 The Messages follow-up adds effort layering, CLI primary routing and the
 recorded-turn replay boundary checks alongside the provider fixtures.
 

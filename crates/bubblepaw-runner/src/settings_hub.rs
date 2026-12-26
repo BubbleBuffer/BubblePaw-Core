@@ -3,7 +3,7 @@
 //! section and read it when they act, so a key is live when its consumer
 //! subscribes. Validation happens before publication (`prepare`, `McpSettings::validate`).
 use crate::{
-    config::{Agents, ApprovalSettings, ExecConfig, Settings, SkillsConfig, WebSettings},
+    config::{Agents, ApprovalSettings, ExecConfig, Settings, SkillsConfig},
     toolsets::ToolsetSettings,
 };
 use bubblepaw_mcp::McpSettings;
@@ -56,7 +56,6 @@ pub struct SettingsHub {
     approvals: Section<ApprovalSettings>,
     exec: Section<ExecConfig>,
     agents: Section<Agents>,
-    web: Section<WebSettings>,
     skills: Section<SkillsConfig>,
     toolsets: Section<ToolsetSettings>,
 }
@@ -68,7 +67,6 @@ impl SettingsHub {
             approvals: Section::new(settings.approvals.clone()),
             exec: Section::new(settings.exec.clone()),
             agents: Section::new(settings.agents.clone()),
-            web: Section::new(settings.web.clone()),
             skills: Section::new(settings.skills.clone()),
             toolsets: Section::new(settings.into()),
         }
@@ -87,9 +85,6 @@ impl SettingsHub {
     }
     pub fn approvals(&self) -> Arc<ApprovalSettings> {
         self.approvals.current()
-    }
-    pub fn web(&self) -> Arc<WebSettings> {
-        self.web.current()
     }
     pub fn skills(&self) -> Arc<SkillsConfig> {
         self.skills.current()
@@ -114,9 +109,6 @@ impl SettingsHub {
         }
         if self.agents.publish(settings.agents.clone()) {
             changed.push("agents");
-        }
-        if self.web.publish(settings.web.clone()) {
-            changed.push("web");
         }
         if self.skills.publish(settings.skills.clone()) {
             changed.push("skills");

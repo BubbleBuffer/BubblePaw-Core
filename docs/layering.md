@@ -9,7 +9,6 @@ continues.
 - `bubblepaw-agent` runs one run in memory and knows no database, HTTP or feature. Its API is unstable.
 - `bubblepaw-core` makes runs durable and knows no model API, tool or feature word.
 - `bubblepaw-context` owns single-stage LCM compaction, span summary assembly, and history snapshots. It depends only on `bubblepaw-ai` and `bubblepaw-core`.
-- `bubblepaw-net` owns read-only web search/fetch backends, SSRF guards, passages/BM25, and the disposable SQLite web cache. It depends only on `bubblepaw-ai` and `bubblepaw-core`, behind runner's optional `net` feature.
 - `bubblepaw-delegate` owns `bubblepaw delegate` assignment parsing, route selection, git diff/check gates, metrics collection, and `delegations.db`. It depends only on `bubblepaw-ai`, `bubblepaw-core`, and `bubblepaw-process`, behind runner's optional `delegate` feature.
 
 ## The ai crate
@@ -166,6 +165,6 @@ sqlite, the store, the event log), except lines the model reads, which are liste
 the test with the reason; `child` and `quota` are held to zero by the word ceilings.
 The Rust module graph already stops the crate from importing core.
 
-`bubblepaw-runner` enables `net` and `delegate` by default (`default = ["host", "net", "delegate"]`);
+`bubblepaw-runner` enables `delegate` by default (`default = ["host", "delegate"]`);
 building `bubblepaw-runner` with `--no-default-features --features host` compiles the embedded host
-without `bubblepaw-net` or `bubblepaw-delegate`.
+without `bubblepaw-delegate`.

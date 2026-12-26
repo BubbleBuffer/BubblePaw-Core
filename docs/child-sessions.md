@@ -1,8 +1,7 @@
 # Child sessions
 
 Status: recursive budgets and opt-in worktree isolation built 2026-10-15; children built 2026-10-13; controls built 2026-10-14; hidden background workers built 2026-10-14; idle completion wake built 2026-10-14. Verification uses scripted and
-in-process providers, plus the dedicated signed OpenCode research-child acceptance
-recorded in [provider qualification](provider-qualification.md). The background-worker change itself makes no live model acceptance claim.
+in-process providers. The background-worker change itself makes no live model acceptance claim.
 
 The runner provides long-lived child sessions. A parent starts a child, sends
 input or steers it, checks status or waits for a result, and cancels it. Ordinary
@@ -225,8 +224,7 @@ Unattended one-shot `run`/`resume` continues to deny requests.
 
 The layered [`[agents]` configuration](config.md#child-session-limits) leaves
 `max_active_per_parent`, `max_active_total` and `max_retained` unset by default
-(no limit) and set `max_depth` to 3. Research children may delegate to the same
-research profile; workspace profiles retain their own capability ceiling. The caps
+(no limit) and set `max_depth` to 3. Workspace profiles retain their own capability ceiling. The caps
 are available against runaway recursion.
 
 Root depth is zero. Count child-session edges along the catalog parent chain;
@@ -247,10 +245,7 @@ admission, wakes, reminders and retention. It does not replace a running turn's
 explicit tool budget or wall-clock timeout. Child harnesses obtain a fresh root
 tool registry at each of their own turn starts (and after explicit reload), then
 reapply their profile restrictions, weak child controls and isolated JS wrapper.
-Research keeps its independent source tools and read-only workspace/reload
-allowlist. Live web enablement makes research available even when web was disabled
-at host startup; disabling it hides new research admission while preserving
-existing child inspection and continuation. Live hosts also keep the workspace
+Live hosts keep the workspace
 profile prebuilt, hiding new admission and its schema while `approvals.read_only`
 is true and exposing it again when false; existing child recovery is unchanged.
 
@@ -435,27 +430,6 @@ worker. Successful parent acknowledgement also checks descendant outcomes and
 cancellation markers, so it cannot erase an unsuccessful child or unknown effect.
 
 See [verification](verification.md).
-
-## Research profile (2026-10-13)
-
-With web access enabled, `research` is an ordinary visible child type. Start it
-with `tools.agent({profile:"research", task})`, wait or inspect its status, and
-ask follow-ups through `tools.agent_send` using the same handle or session id.
-The child stays openable through the normal session APIs and its transcript
-remains canonical. There is no synchronous `research` tool or separate model loop.
-
-Its capabilities are `web_search`, `web_fetch`, workspace file reads and the
-ordinary JS wrapper, plus same-profile child controls. It cannot write files or
-run commands. It
-chooses its own searches and fetches within the host's ordinary round limit and
-any explicitly configured miss budgets. It inherits the active parent model;
-custom embedders can set `AgentProfile.model` as for any profile.
-
-The parent also receives web search/fetch for quick lookups. Both use the same
-disposable SQLite cache. Source IDs (`s1`, `s2`, ...) persist in the root chat and
-are shared by parent and descendants. Children cite these IDs and passage
-references (`s3#p12`); the parent resolves them through the web tool source mapping.
-See [web tools](web.md) for passages, retrieval and cache behavior.
 
 ## Settled 2026-10-13
 

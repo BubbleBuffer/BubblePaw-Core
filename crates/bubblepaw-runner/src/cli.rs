@@ -49,23 +49,6 @@ pub struct Cli {
     pub extensions: Option<PathBuf>,
     #[arg(long, global = true)]
     pub read_only: bool,
-    /// Enable native web search and page fetching (off by default).
-    #[arg(long, global = true)]
-    pub web: bool,
-    /// Search backend: deepseek, ddg, searxng:<url>, or brave (named API-key environment).
-    /// Sets one backend; for an ordered fallback list use
-    /// --set 'web.search=["deepseek", "ddg"]' (the configuration default).
-    #[arg(long, global = true)]
-    pub web_search: Option<String>,
-    /// Web methods exposed to this agent: fetch and search.
-    #[arg(
-        long,
-        global = true,
-        num_args = 1,
-        value_delimiter = ',',
-        default_value = "fetch,search"
-    )]
-    pub web_expose: Vec<String>,
     /// Tools whose calls wait for approval (docs/approvals.md).
     #[arg(long, global = true, value_delimiter = ',')]
     pub confirm: Vec<String>,
@@ -103,7 +86,7 @@ pub struct Cli {
     /// Base delay for the episode model calls' exponential retry backoff.
     #[arg(long, global = true)]
     pub episode_retry_base_ms: Option<u64>,
-    /// Maximum Unicode characters in ordinary prompt text; large web pastes become files.
+    /// Maximum Unicode characters in ordinary prompt text; large pastes become files.
     #[arg(long, global = true, default_value_t = 32_000)]
     pub max_prompt_chars: usize,
     /// Maximum bytes in one uploaded input file.

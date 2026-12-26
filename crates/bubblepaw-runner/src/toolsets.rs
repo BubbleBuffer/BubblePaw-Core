@@ -20,7 +20,6 @@ const MCP_CATEGORY: &str = "mcp:";
 pub const CATEGORIES: &[(&str, &[&str])] = &[
     ("files", &["read", "search", "edit", "write"]),
     ("commands", &["exec", "poll", "wait", "cancel", "jobs"]),
-    ("web", &["web_search", "web_fetch"]),
     ("agents", &["agent", "agent_send", "agent_status"]),
     (
         "history",
@@ -76,6 +75,9 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Categories of removed tools. Saved toolsets may still name them; they match nothing.
+const RETIRED_CATEGORIES: &[&str] = &["web"];
+
 /// Check the toolset definitions and that the main chat's choice exists.
 pub fn validate(sets: &BTreeMap<String, Toolset>, main: &str) -> Result<()> {
     for (name, set) in sets {
@@ -91,6 +93,7 @@ pub fn validate(sets: &BTreeMap<String, Toolset>, main: &str) -> Result<()> {
             match entry.strip_prefix(CATEGORY) {
                 Some(id) => ensure!(
                     CATEGORIES.iter().any(|(known, _)| *known == id)
+                        || RETIRED_CATEGORIES.contains(&id)
                         || id
                             .strip_prefix(MCP_CATEGORY)
                             .is_some_and(|server| !server.is_empty()),
@@ -186,7 +189,7 @@ pub fn has_history_tools(registry: &ToolRegistry) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolInfo {
     pub name: String,
-    /// `files`, `commands`, `web`, `agents`, `history`, `other` or `mcp:<server>`.
+    /// `files`, `commands`, `agents`, `history`, `other` or `mcp:<server>`.
     pub category: String,
     /// The first sentence of the tool's description.
     pub description: String,
@@ -251,8 +254,9 @@ mod tests {
 
     #[test]
     fn validation_refuses_built_in_names_bad_entries_and_unknown_main() {
-        assert!(validate(&sets(&[("no-web", &["category:files", "read"])]), "no-web").is_ok());
+        assert!(validate(&sets(&[("files", &["category:files", "read"])]), "files").is_ok());
         assert!(validate(&sets(&[("mix", &["category:mcp:github"])]), "all").is_ok());
+        assert!(validate(&sets(&[("saved", &["category:web", "read"])]), "saved").is_ok());
         for (bad, why) in [
             (sets(&[("all", &[])]), "built in"),
             (sets(&[("read-only", &["read"])]), "built in"),

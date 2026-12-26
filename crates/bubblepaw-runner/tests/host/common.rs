@@ -124,7 +124,6 @@ pub(crate) fn build_child_tools(
         hc,
         p,
         true,
-        None,
         agents_cfg,
         Arc::new(AgentRegistry::default()),
         procs,

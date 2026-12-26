@@ -9,7 +9,7 @@ pub(super) fn key_names(value: &Value) -> BTreeSet<String> {
     names
 }
 pub(super) fn collect_key_names(value: &Value, path: &str, names: &mut BTreeSet<String>) {
-    if (path.ends_with(".key_env") || path == "web.deepseek_key_env")
+    if path.ends_with(".key_env")
         && let Some(name) = value.as_str()
     {
         names.insert(name.into());

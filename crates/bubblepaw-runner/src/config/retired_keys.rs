@@ -20,6 +20,7 @@ pub(super) const RETIRED_KEYS: &[&str] = &[
     "context.lcm.decision_context_tokens",
     "context.lcm.index_tokens",
     "context.lcm.apply_target_tokens",
+    "web",
 ];
 
 /// Remove retired keys from `entry` and return the dotted names that were
