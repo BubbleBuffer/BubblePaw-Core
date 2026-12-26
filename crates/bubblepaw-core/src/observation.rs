@@ -301,7 +301,8 @@ impl ToolObservation {
             Ok(result) => {
                 let content = serde_json::from_str::<Value>(&result.body())
                     .unwrap_or_else(|_| Value::String(result.owned_text()));
-                let process = process_metrics(&self.tool, &content);
+                let process =
+                    process_metrics(&self.tool, result.details.as_ref().unwrap_or(&content));
                 self.observer.emit(self.scope.clone(), "tool_finished", json!({"elapsed_ms":self.started.elapsed().as_millis() as u64,"is_error":result.is_error,"pending":result.pending,"result_bytes":result.body().len(),"result_fingerprint":fingerprint(result.body().as_bytes()),"process":process}), Some(json!({"content":content,"is_error":result.is_error,"pending":result.pending})));
             }
             Err(error) => self.observer.failure(

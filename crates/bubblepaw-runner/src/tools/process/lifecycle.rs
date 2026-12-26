@@ -50,7 +50,7 @@ impl ProcessTools {
     pub fn background(&self, owner: &str, handle: &str) -> Result<Value> {
         let session = self.session(handle, owner)?;
         set_background(&session, Some("user"), &self.wake_coordinator())?;
-        self.snapshot(handle, &session, 0, 0, Some("user"))
+        self.snapshot(handle, &session, 0, 0, Some("user"), false)
     }
 
     pub fn interrupt_waits(&self, owner: &str) -> usize {

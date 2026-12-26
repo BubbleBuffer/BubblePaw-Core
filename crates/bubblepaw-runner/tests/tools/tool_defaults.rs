@@ -146,7 +146,7 @@ async fn read_ranges_multi_paths_size_caps_search_and_hardline() -> Result<()> {
         ..Default::default()
     };
     let ok = run(&store, &reg, "exec", json!({"command":"exit 0"}), &cfg).await?;
-    assert_eq!(serde_json::from_str::<Value>(&ok.body())?["exitCode"], 0);
+    assert!(!ok.is_error, "{}", ok.body());
     for (args, expected) in [
         (
             json!({"command": "git reset --hard"}),

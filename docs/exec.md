@@ -31,17 +31,13 @@ expansion within a command line; no delayed expansion is enabled.
 Approvals and the hardline blocklist are shell-agnostic and hold under bash on
 Windows as under `sh -c`; the parser also reads MSYS drive paths (`/c/Users/x`,
 `/cygdrive/c/Users/x`) and `$USERPROFILE` (see [approvals](approvals.md)). A failed
-exec result carries stderr once, in its `stderr` field; `diagnostic` states the exit
+exec object carries stderr once, in its `stderr` field; `diagnostic` states the exit
 code and cause only.
 
 ```json
 {"command":"python script.py","workdir":"<absolute chat scratchpad>"}
 ```
 
-The result always carries `exitCode`. For a model call, a non-zero exit, a timeout or
-a launch failure is an error result (`is_error`) that states the exit code in its
-`diagnostic` and stderr preview, so the model fixes the command rather than repeating
-it. A script (`js`) still receives an ordinary result and checks `exitCode` itself.
 A malformed argument is an error as before. Approval rules and the hardline floor
 read the string exactly as they read an `sh -c` script (see [approvals](approvals.md)).
 
@@ -77,8 +73,8 @@ and [storage](storage-model.md#scratchpads-2026-10-28).
   last cursorless poll (server-held cursor); explicit cursors stay independent. Replies keep the
   16 KiB-per-stream preview bound. A completed command with more than
   64 KiB of captured output also returns `fullOutput:{path,bytes,format:"text"}`
-  when its spool is complete. `wait({handle, timeoutMs})` and `tools.cancel({handle})` are
-  unchanged.
+  when its spool is complete; below that, a poll with a cursor reads the omitted
+  part. `wait({handle, timeoutMs})` and `tools.cancel({handle})` are unchanged.
 - **Yielding polls.** Positive `yieldMs` waits for completion up to 30 seconds
   and suspends CodeMode's non-wait deadline. Omitted or zero `yieldMs` inspects
   immediately. Use `wait({handle})` for a completion wait, then inspect output
@@ -86,6 +82,35 @@ and [storage](storage-model.md#scratchpads-2026-10-28).
   cancellation controls remain available.
 - **Directory note.** Each exec starts in its workspace or explicit `cwd`/`workdir`; a `cd` does not carry over. If a shell finishes in another directory, its sync result or final `wait`/`poll` includes a note naming the starting directory and advising an explicit `cwd`. POSIX uses an exit trap with `pwd -P`. Windows captures the exit code with CALL second expansion, then a nested `cmd.exe /d /u /c cd` writes the final directory in UTF-16LE. The directory is never expanded into CALL source; a private environment variable carries the marker path, and a per-invocation variable carries the original exit code. Marker handling preserves that code and ordinary stdout/stderr, then removes the consumed marker before publishing completion. Explicit cmd `exit`/`exit /b`, user control flow or comments that bypass the suffix, killed shells, POSIX `exec` or a replaced EXIT trap, native argv and hosts without a spool get no cwd note. An explicit exit still preserves its requested exit code.
 - The JS tool reference text describes all of this (`js_reference` in `codemode_reference.rs`).
+
+## What the model reads
+
+A finished command that the model called directly returns plain text: stdout as
+printed, then a `[stderr]` line and stderr if there is any, then one bracketed line
+for each fact that applies.
+
+```text
+running 3 tests
+[stderr]
+error: test failed
+[exit code 101]
+```
+
+The other lines report a timeout, a cancellation, an end without an exit code, a
+capture error, lossy decoding, cut output and a [directory note](#model-facing-behaviour).
+Without an exit, timeout or cancellation line the exit code is 0; a command that prints
+nothing and succeeds returns `[no output]`. When either stream is cut to its 16 KiB
+preview, the line `[output truncated, ...]` counts the omitted bytes and names the file
+with the full output (see [storage](#storage)), or says why there is none.
+
+A non-zero exit, a timeout or a launch failure is an error result (`is_error`), so the
+model fixes the command rather than repeating it. The typed facts (`status`, `handle`,
+`exitCode`, `cursor`, `capture`, `fullOutput`) are in the result's `details`, for
+interfaces, traces and metrics; see [tool results](thinking-tool-loop.md#tool-results).
+
+A running or backgrounded command, and `poll`, `wait`, `jobs` and `cancel`, return
+JSON, because the model needs the handle and cursors. A script (`js`) always receives
+the object, as an ordinary result, and checks `exitCode` itself.
 
 ## User backgrounding
 
@@ -138,7 +163,8 @@ The runner computes inactivity and repeat intervals; core only delivers the noti
 - Live output is spooled to `<data_dir>/jobs/<host-id>/`, capped per job by
   `exec.max_output_bytes` (default 8 MiB; beyond it only head and tail are kept and gaps are
   recorded as `spoolGaps`). In-RAM head/tail previews for replies are unchanged.
-- Before a completed large job is reaped, complete captured text is copied to
+- Before a completed job is reaped, complete captured text is copied to a file if it is
+  over 64 KiB, or if the model called `exec` directly and its reply is cut. The file is
   `<data_dir>/spill/<chat-id>/<id>.txt`. It contains one metadata line after
   `[process result]`, then `[stdout]` and `[stderr]` sections with the decoded
   streams. The absolute reference remains available after the spool is removed

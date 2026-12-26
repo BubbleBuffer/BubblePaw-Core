@@ -174,11 +174,11 @@ impl Provider for ScriptedProvider {
                     .as_deref()
                     .is_some_and(|id| id.starts_with("demo-exec-"))
                 {
-                    let result: serde_json::Value =
-                        serde_json::from_str(message.text().split("\n[---]\n").next().unwrap())?;
+                    // A failed command is an error result, caught above; only a
+                    // command that is still running answers with a status object.
                     ensure!(
-                        result["status"] == "exited" && result["exitCode"] == 0,
-                        "offline demo command did not exit successfully: {}",
+                        !message.text().contains(r#""status":"running""#),
+                        "offline demo command did not finish: {}",
                         message.text()
                     );
                 }

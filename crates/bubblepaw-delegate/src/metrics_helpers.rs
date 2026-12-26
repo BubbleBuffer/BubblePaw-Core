@@ -94,8 +94,11 @@ impl Observed {
             EventKind::ToolFinished {
                 call_id, result, ..
             } => {
-                let content = serde_json::from_str(&result.body())
-                    .unwrap_or_else(|_| Value::String(result.owned_text()));
+                // A native exec reads as plain text and carries its facts in details.
+                let content = result.details.clone().unwrap_or_else(|| {
+                    serde_json::from_str(&result.body())
+                        .unwrap_or_else(|_| Value::String(result.owned_text()))
+                });
                 self.finished
                     .insert(call_id.clone(), (content, result.is_error, at));
             }
