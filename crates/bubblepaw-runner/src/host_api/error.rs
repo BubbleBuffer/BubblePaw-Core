@@ -153,7 +153,6 @@ impl From<anyhow::Error> for HostError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Context as _;
 
     #[test]
     fn refusal_kinds_map_to_statuses_even_with_context() {
