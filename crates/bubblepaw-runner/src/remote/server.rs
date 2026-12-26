@@ -29,10 +29,14 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-/// How long a new session may take to say what it wants.
+#[path = "server_log.rs"]
+mod session_log;
 #[path = "server_sessions.rs"]
 mod sessions;
+use session_log::WarningGate;
+pub(super) use sessions::handle;
 
+/// How long a new session may take to say what it wants.
 const SELECT_WAIT: Duration = Duration::from_secs(10);
 /// How long tunnel admission may take.
 const ADMIT_WAIT: Duration = Duration::from_secs(30);
@@ -75,6 +79,7 @@ pub(super) struct Inner {
     pub(super) last_error: Mutex<Option<String>>,
     pub(super) failure: Mutex<Option<ShareFailure>>,
     pub(super) stop: CancellationToken,
+    warnings: WarningGate,
 }
 
 /// A running remote server. Dropping it stops the server, closes its tunnels
@@ -131,6 +136,7 @@ impl RemoteServer {
             last_error: Mutex::new(None),
             failure: Mutex::new(None),
             stop: CancellationToken::new(),
+            warnings: WarningGate::new(),
         });
         if let Some(SessionBackend::Context(ctx)) = &inner.backend {
             *ctx.remote_share.lock().unwrap() = Some(ShareStateHandle(Arc::downgrade(&inner)));
@@ -458,39 +464,5 @@ async fn poll_store(inner: Arc<Inner>) {
     // Server stopped: close what is still open.
     for live in inner.tunnels.lock().unwrap().values() {
         live.stop.cancel();
-    }
-}
-
-/// Serve one session (a relay session or a direct socket): its first frame
-/// selects a host-API tunnel or a pairing attempt.
-pub(super) async fn handle<T: SplitFrames + 'static>(inner: Arc<Inner>, mut session: T) {
-    let selector = tokio::select! {
-        _ = inner.stop.cancelled() => return,
-        selector = tokio::time::timeout(SELECT_WAIT, session.recv_frame()) => selector,
-    };
-    let result = match selector {
-        Ok(Ok(selector)) if selector == SELECT_SESSION => {
-            sessions::serve_tunnel(&inner, session).await
-        }
-        Ok(Ok(selector)) if selector == SELECT_EGRESS => {
-            sessions::serve_egress(&inner, session).await
-        }
-        Ok(Ok(selector)) if selector == SELECT_PAIR => {
-            tokio::select! {
-                _ = inner.stop.cancelled() => Ok(()),
-                result = offer::attempt(
-                    &inner.offer,
-                    session,
-                    &inner.key,
-                    &inner.options.host_name,
-                    &inner.options.clients,
-                    &inner.store_writes,
-                ) => result.map(|_| ()),
-            }
-        }
-        _ => Ok(()),
-    };
-    if let Err(error) = result {
-        tracing::debug!("remote session ended: {error:#}");
     }
 }

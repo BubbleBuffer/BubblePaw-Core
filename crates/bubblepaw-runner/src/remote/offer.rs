@@ -203,7 +203,7 @@ pub(super) async fn attempt<T: FrameIo>(
         *guard = None;
         drop(guard);
         if let Some(mut code) = expired_code() {
-            let _ = pairing::accept(session, key, &mut code, host_name).await;
+            pairing::accept(session, key, &mut code, host_name).await?;
         }
         return Ok(false);
     }
@@ -215,13 +215,12 @@ pub(super) async fn attempt<T: FrameIo>(
     .await;
     let pending = match accepted {
         Ok(Ok(pending)) => pending,
-        // A wrong code leaves the offer open for another try.
-        Ok(Err(bubblepaw_remote::Error::WrongCode)) => return Ok(false),
         Ok(Err(error)) => {
+            // A wrong code leaves the offer open for another try.
             if offer.code.used() || offer.code.expired() {
                 *guard = None;
             }
-            return Err(anyhow!("pairing attempt failed: {error}"));
+            return Err(anyhow::Error::new(error).context("pairing attempt failed"));
         }
         Err(_) => {
             if offer.code.used() {
