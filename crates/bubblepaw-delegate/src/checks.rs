@@ -219,22 +219,9 @@ async fn finish_tail(task: JoinHandle<Vec<u8>>) -> Vec<u8> {
     }
 }
 
-/// Run every check in order; later checks still run after a failure.
-pub async fn run_all(workspace: &Path, commands: &[String]) -> Vec<CheckResult> {
-    run_all_until(workspace, commands, &CancellationToken::default()).await
-}
-
 /// Run every check in order until `cancellation` fires. The check it interrupts is killed
 /// with its process tree and not returned, and no later check starts, so fewer results than
 /// commands means the checks were cancelled.
-pub async fn run_all_until(
-    workspace: &Path,
-    commands: &[String],
-    cancellation: &CancellationToken,
-) -> Vec<CheckResult> {
-    run_all_with_environment(workspace, commands, cancellation, None).await
-}
-
 pub async fn run_all_with_environment(
     workspace: &Path,
     commands: &[String],
@@ -355,7 +342,10 @@ mod tests {
         };
         let commands = vec![slow.to_owned(), "echo later > later.txt".to_owned()];
         let started = Instant::now();
-        let (results, ()) = tokio::join!(run_all_until(dir.path(), &commands, &token), cancel);
+        let (results, ()) = tokio::join!(
+            run_all_with_environment(dir.path(), &commands, &token, None),
+            cancel
+        );
         assert!(results.is_empty(), "{results:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(!dir.path().join("later.txt").exists());

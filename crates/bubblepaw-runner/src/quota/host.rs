@@ -200,16 +200,6 @@ impl QuotaHost {
             .collect()
     }
 
-    /// The freshest known account balance and its observation time, in memory
-    /// or restored from the last stored change row.
-    pub fn latest_balance(&self, account: &str) -> Option<(String, String)> {
-        self.balances
-            .lock()
-            .unwrap()
-            .get(account)
-            .map(|known| (known.balance.clone(), known.observed_at.clone()))
-    }
-
     pub fn observe(&self, provider: &str, account: &str, readings: &[QuotaReading]) -> Result<()> {
         let mut latest = self.latest.lock().unwrap();
         let mut balances = self.balances.lock().unwrap();

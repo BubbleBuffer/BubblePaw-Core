@@ -84,9 +84,6 @@ impl RelaySession {
     pub fn session_id(&self) -> u64 {
         self.id
     }
-    pub fn peer_public_key(&self) -> [u8; 32] {
-        self.peer
-    }
 }
 
 impl Drop for SessionGuard {

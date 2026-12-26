@@ -390,7 +390,6 @@ impl Store {
     }
 
     pub(super) fn write_serving<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let started = std::time::Instant::now();
         let result = (|| {
             let conn = self.0.connection.lock().unwrap();
             let started_buffer = conn.is_autocommit();
@@ -412,10 +411,6 @@ impl Store {
                 }
             }
         })();
-        self.0.write_nanoseconds.fetch_add(
-            started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
         result
     }
 

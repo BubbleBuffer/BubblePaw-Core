@@ -24,17 +24,6 @@ pub struct AgentProfile {
     pub approval: Option<bubblepaw_core::ApprovalPolicy>,
 }
 
-/// Add isolated per-session JS to a nonrecursive child tool set.
-pub fn profile_harness(
-    store: Store,
-    provider: Arc<dyn Provider>,
-    tools: ToolRegistry,
-    repl: &Arc<CodeMode>,
-    config: HarnessConfig,
-) -> Result<Arc<Harness>> {
-    profile_harness_with_agents(store, provider, tools, repl, config, None)
-}
-
 /// Validate the base capabilities before deliberately adding host-authorized
 /// nested child controls. The compatibility entry point never adds them.
 pub(crate) fn profile_harness_with_agents(
@@ -99,21 +88,6 @@ pub(crate) fn profile_harness_with_agents(
         }));
     }
     Ok(Arc::new(Harness::new(store, provider, tools, config)))
-}
-
-/// The standard workspace profiles, inheriting any explicit harness round limit.
-pub fn workspace_profiles(
-    store: Store,
-    provider: Arc<dyn Provider>,
-    tools: &ToolRegistry,
-    repl: &Arc<CodeMode>,
-    config: &HarnessConfig,
-    workspace: &Path,
-    writable: bool,
-) -> Result<Vec<AgentProfile>> {
-    workspace_profiles_with_agents(
-        store, provider, tools, repl, config, workspace, writable, None,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

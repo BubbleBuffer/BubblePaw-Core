@@ -261,8 +261,7 @@ Batches containing several attempts are applied in observation-time groups;
 a later group does not supply the balance for an earlier group. Missing balance
 metadata carries forward the last stored account balance on the required row.
 
-`QuotaHost.latest_balance(account)` exposes the fresher in-memory value and its
-observation time. The standalone
+The standalone
 `bubblepaw quota` command shows the most recent stored balance across the account's
 windows as `balance 12.34 as of <time>`. Selection uses the last stored balance
 row, even when a late completion has an older observation timestamp. The time is

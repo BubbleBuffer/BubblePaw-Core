@@ -65,13 +65,8 @@ Built 2026-10-19 ([cache_accounting.rs](../crates/bubblepaw-core/src/cache_accou
   `summary_fork`, `decider`) is a reporting dimension. Summary forks are
   compared with every earlier request of the same provider/model, so a fork
   reading less than the shared main prefix shows as an unexplained miss. Only
-  the main loop must be append-only. Chat decider calls (`llm/` candidates) are
-  accounted the same way: the decider observer rebuilds the request with
-  `LlmDecisions::model_request` and shapes it through
-  `ProviderRegistry::decision_wire_shape`, and each sample's metrics merge into
-  its `episode_model_call` record. Deciders never declare or cause a break.
-  Dedicated decision adapters (for example OpenAI logprob deciders) have no
-  wire shape and are not accounted.
+  the main loop must be append-only. Decider calls are not accounted and never
+  declare or cause a break.
 - **Expected cacheable** is the longest common boundary prefix with any of the
   last 16 requests in the group. A fully repeated earlier request counts its
   measured input tokens exactly; a partial repeat is prorated by wire bytes.

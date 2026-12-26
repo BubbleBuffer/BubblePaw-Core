@@ -4,8 +4,8 @@ use super::{RetryPolicy, metering::record_model_result};
 use anyhow::{Result, ensure};
 use bubblepaw_ai::Router;
 use bubblepaw_core::{
-    CancellationToken, DecisionProvider, DecisionRequest, ModelRequest, ModelResponse, Provider,
-    RequestKind, Store, StreamCallback,
+    CancellationToken, DecisionProvider, ModelRequest, ModelResponse, Provider, RequestKind, Store,
+    StreamCallback,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -185,32 +185,6 @@ impl ProviderRegistry {
             Some((id, _)) => self.get_decision(id).is_some() && !self.router.is_removed(model),
             None => false,
         }
-    }
-
-    /// Model name forwarded to a selected decision adapter.
-    pub fn decision_model_name(&self, model: &str) -> String {
-        match model.split_once('/') {
-            Some(("llm", model)) => self.route(model).2,
-            Some((_, model)) => model.into(),
-            None => model.into(),
-        }
-    }
-
-    pub fn decision_uses_llm(&self, model: &str) -> bool {
-        model.starts_with("llm/")
-    }
-
-    /// Wire shape of the chat request an `llm/` decision candidate sends, for
-    /// prompt-cache accounting. Dedicated decision adapters have no shape.
-    pub fn decision_wire_shape(
-        &self,
-        candidate: &str,
-        request: &DecisionRequest,
-    ) -> Option<bubblepaw_core::WireShape> {
-        let model = candidate.strip_prefix("llm/")?;
-        let mut request = request.clone();
-        request.model = model.to_owned();
-        self.wire_shape(&super::LlmDecisions::model_request(&request).ok()?)
     }
 
     /// Auxiliary role work retries the actual candidate route, rather than

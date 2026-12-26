@@ -70,7 +70,6 @@ impl AgentTools {
                     repl: weak_repl.as_ref().and_then(Weak::upgrade),
                     processes: weak_processes.as_ref().and_then(Weak::upgrade),
                     registry,
-                    _nested: Vec::new(),
                     cancel_on_drop: false,
                 };
                 let child = match weak_child.upgrade() {

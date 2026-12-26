@@ -104,7 +104,6 @@ struct Inner {
     host: Option<Weak<Inner>>,
     path: Option<PathBuf>,
     transactions: Arc<AtomicU64>,
-    write_nanoseconds: Arc<AtomicU64>,
     runtime: Arc<crate::runtime::RuntimeState>,
     pending_usage: Arc<Mutex<Vec<RequestUsage>>>,
     // Last: flush and drop all store state before releasing ownership.
@@ -344,7 +343,6 @@ impl Store {
             host: None,
             path,
             transactions: Arc::new(AtomicU64::new(0)),
-            write_nanoseconds: Arc::new(AtomicU64::new(0)),
             runtime: Arc::default(),
             pending_usage: Arc::default(),
             _lock: None,
@@ -376,7 +374,6 @@ impl Store {
         if self.is_layout() {
             return self.write_serving(f);
         }
-        let started = std::time::Instant::now();
         let result = (|| {
             let mut conn = self.0.connection.lock().unwrap();
             let before = if self.host().is_some() {
@@ -410,10 +407,6 @@ impl Store {
             };
             Ok((value, telemetry, indexed, before, operations))
         })();
-        self.0.write_nanoseconds.fetch_add(
-            started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
         if result.is_ok() {
             self.refresh_catalog_best_effort();
         }
@@ -426,13 +419,6 @@ impl Store {
             self.save_telemetry_best_effort(&telemetry);
             value
         })
-    }
-
-    /// Application write-boundary wall time since opening, including lock wait,
-    /// validation, commit and failed/rolled-back attempts; excludes event journal
-    /// and schema initialization. Nested inside worker/compaction durations.
-    pub fn write_seconds(&self) -> f64 {
-        self.0.write_nanoseconds.load(Ordering::Relaxed) as f64 / 1_000_000_000.0
     }
 
     /// A resume may reaffirm its persisted policy, but cannot change it.

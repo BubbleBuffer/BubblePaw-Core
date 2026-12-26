@@ -160,9 +160,6 @@ impl Catalog {
     pub fn embedded() -> Self {
         serde_json::from_str(super::EMBEDDED_JSON).expect("embedded price table is valid")
     }
-    pub fn from_json(text: &str) -> anyhow::Result<Self> {
-        Ok(serde_json::from_str(text)?)
-    }
     /// Whether a model name resolves to a list-priced entry.
     pub fn is_priced(&self, model: &str) -> bool {
         self.entry(model)

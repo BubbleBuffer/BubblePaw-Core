@@ -58,14 +58,6 @@ pub fn write_jsonl(rows: &[QuotaReading], writer: &mut impl Write) -> Result<()>
     Ok(())
 }
 
-pub fn write_latest(
-    rows: &[QuotaReading],
-    now: DateTime<Utc>,
-    writer: &mut impl Write,
-) -> Result<()> {
-    write_latest_with_balances(rows, rows, now, writer)
-}
-
 pub fn write_latest_with_balances(
     rows: &[QuotaReading],
     balance_rows: &[QuotaReading],
