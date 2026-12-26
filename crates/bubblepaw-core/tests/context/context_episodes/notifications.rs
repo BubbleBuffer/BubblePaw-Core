@@ -200,7 +200,7 @@ async fn rejected_central_apply_projection_writes_no_fact_or_notification() -> R
     let session = store.create_session("rejected projection")?;
     let history = canonical_history(&store, &session.id, 1).await?;
     let first = episode(&session.id, 1, &history);
-    store.save_episode(&first, None)?;
+    store.save_episode_with_events(&first, None, &[])?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),
@@ -258,7 +258,7 @@ async fn canonical_commit_failure_restores_only_the_staged_view_without_publishi
     let session = store.create_session("failed canonical commit")?;
     let history = canonical_history(&store, &session.id, 1).await?;
     let first = episode(&session.id, 1, &history);
-    store.save_episode(&first, None)?;
+    store.save_episode_with_events(&first, None, &[])?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),
@@ -321,7 +321,7 @@ async fn central_apply_journal_can_reread_the_new_view_before_broadcast() -> Res
     let session = store.create_session("visible apply projection")?;
     let history = canonical_history(&store, &session.id, 1).await?;
     let first = episode(&session.id, 1, &history);
-    store.save_episode(&first, None)?;
+    store.save_episode_with_events(&first, None, &[])?;
     let saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),

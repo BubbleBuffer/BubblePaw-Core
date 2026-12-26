@@ -370,7 +370,9 @@ async fn search_order_legacy_cutoff_pagination_and_validation() {
         created_at: m0.created_at,
         usage: None,
     };
-    lf.store.save_context_checkpoint(&cp).unwrap();
+    let conn = lf.chat_conn(&lf.session);
+    crate::legacy_checkpoint::insert_context_checkpoint(&conn, &cp).unwrap();
+    drop(conn);
     let cid = lf.chapter(1, &m1, &m1, "First");
     let chapters = lf.call(&lf.session, "history_chapters", json!({})).await;
     assert!(chapters["legacy_cutoff"] == 0 && chapters["chapters"][0]["id"] == cid);

@@ -324,7 +324,7 @@ async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without
     let first = Message::new(&own.id, Role::User, "question".into());
     let last = Message::new(&own.id, Role::Assistant, "answer".into());
     store.append_batch(&[first.clone(), last.clone()])?;
-    store.save_episode(
+    store.save_episode_with_events(
         &ContextEpisode {
             id: "episode".into(),
             session_id: own.id.clone(),
@@ -343,6 +343,7 @@ async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without
             chapter_id: String::new(),
         },
         None,
+        &[],
     )?;
     let ctx = HostCtx::for_store(store.clone(), root.path());
     let summary = json!({"session_id":own.id,"kind":"episode","id":"episode"});

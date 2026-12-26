@@ -110,10 +110,10 @@ pub use runtime::{
 use serde::{Deserialize, Serialize};
 pub use store::{
     CHECKPOINT_PREFIX, ChapterSection, CheckpointRecord, ContextChapter, ContextCheckpoint,
-    ContextDecision, ContextEpisode, ContextSubjectChapter, ContextView, DecisionKind, InputKind,
-    QueuedInput, RelatedEvidence, RootStoragePolicy, SearchHit, SearchIndexProgress,
-    SessionCleanup, SessionRecord, SessionSnapshot, StorageStats, Store, StoreError, StoreOptions,
-    StoreSchemaError, SubjectChapterStatus,
+    ContextEpisode, ContextSubjectChapter, ContextView, InputKind, QueuedInput, RelatedEvidence,
+    RootStoragePolicy, SearchHit, SearchIndexProgress, SessionCleanup, SessionRecord,
+    SessionSnapshot, StorageStats, Store, StoreError, StoreOptions, StoreSchemaError,
+    SubjectChapterStatus,
 };
 
 // The unit-test modules reach these through `crate::*` and `super::*`.

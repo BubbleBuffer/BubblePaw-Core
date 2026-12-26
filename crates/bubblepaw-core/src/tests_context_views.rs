@@ -45,12 +45,14 @@ fn classical_captured_view_survives_checkpoint_advance_but_rejects_uncovered_or_
         blocks_estimated: true,
     };
     assert!(store.save_context_view(&captured).is_err());
-    store.save_context_checkpoint(&checkpoint)?;
+    store
+        .write_context(|tx| super::legacy_checkpoint::insert_context_checkpoint(tx, &checkpoint))?;
     // The worker replaces C1 after preparation captured its summary and frontier.
     checkpoint.id = id();
     checkpoint.through_message_id = output.id.clone();
     checkpoint.summary = "newer second summary".into();
-    store.save_context_checkpoint(&checkpoint)?;
+    store
+        .write_context(|tx| super::legacy_checkpoint::insert_context_checkpoint(tx, &checkpoint))?;
     store.save_context_view(&captured)?;
     let saved = serde_json::to_value(&captured)?;
     assert_eq!(

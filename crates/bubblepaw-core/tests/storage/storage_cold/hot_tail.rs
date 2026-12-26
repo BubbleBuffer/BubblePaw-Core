@@ -14,16 +14,21 @@ fn advancing_hot_tail_processes_only_newly_cold_rows_and_changed_refs_revisit_re
         store.create_session_with_strategy("incremental cold pass", ContextStrategy::Classical)?;
     let messages: Vec<_> = (0..80).map(|index| message(&root.id, index)).collect();
     store.append_batch(&messages)?;
-    store.save_context_checkpoint(&ContextCheckpoint {
-        id: "incremental-summary".into(),
-        session_id: root.id.clone(),
-        through_message_id: messages[79].id.clone(),
-        model: "synthetic".into(),
-        summary: "Synthetic summary".into(),
-        files_touched: vec![],
-        created_at: "2026-10-12T00:00:00Z".into(),
-        usage: None,
-    })?;
+    let conn = Connection::open(store.chat_path(&root.id)?.unwrap())?;
+    insert_context_checkpoint(
+        &conn,
+        &ContextCheckpoint {
+            id: "incremental-summary".into(),
+            session_id: root.id.clone(),
+            through_message_id: messages[79].id.clone(),
+            model: "synthetic".into(),
+            summary: "Synthetic summary".into(),
+            files_touched: vec![],
+            created_at: "2026-10-12T00:00:00Z".into(),
+            usage: None,
+        },
+    )?;
+    drop(conn);
     let mut view = ContextView {
         session_id: root.id.clone(),
         frontier: Some(store.message_seq(&root.id, &messages[79].id)?),

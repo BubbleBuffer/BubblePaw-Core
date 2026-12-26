@@ -6,6 +6,8 @@ mod checkpoint_write;
 mod eventually;
 #[path = "../support/fixture_binary.rs"]
 mod fixture_binary;
+#[path = "../../../bubblepaw-core/tests/support/legacy_checkpoint.rs"]
+mod legacy_checkpoint;
 #[path = "../support/notice_fixture.rs"]
 mod notice_fixture;
 #[cfg(unix)]

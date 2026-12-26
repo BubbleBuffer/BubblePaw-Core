@@ -71,7 +71,7 @@ async fn context_view_and_token_reads_need_no_core_escape_hatch() -> Result<()> 
 
     // Seed an already-summarized range through the episode API. The runner's
     // scripted tests exercise automatic construction of these facts.
-    store.save_episode(
+    store.save_episode_with_events(
         &ContextEpisode {
             id: "sdk-episode".into(),
             session_id: session.id.clone(),
@@ -90,6 +90,7 @@ async fn context_view_and_token_reads_need_no_core_escape_hatch() -> Result<()> 
             chapter_id: String::new(),
         },
         None,
+        &[],
     )?;
     let view = ContextView {
         session_id: session.id.clone(),

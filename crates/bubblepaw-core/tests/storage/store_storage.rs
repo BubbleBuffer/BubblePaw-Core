@@ -4,6 +4,7 @@ use anyhow::Result;
 use bubblepaw_core::{ContextCheckpoint, ContextStrategy, ContextView, Role, Store};
 use rusqlite::Connection;
 use serde_json::json;
+use support::insert_context_checkpoint;
 use support::stored_message;
 const DATE: &str = "2026-10-12T00:00:00Z";
 #[test]
@@ -136,7 +137,10 @@ fn view_uses_ranges_and_immutable_summary_refs_with_exact_roundtrip() -> Result<
         created_at: DATE.into(),
         usage: None,
     };
-    store.save_context_checkpoint(&checkpoint)?;
+    {
+        let conn = Connection::open(store.chat_path(&session.id)?.unwrap())?;
+        insert_context_checkpoint(&conn, &checkpoint)?;
+    }
     let view = ContextView {
         session_id: session.id.clone(),
         frontier: Some(store.message_seq(&session.id, &first.id)?),
@@ -165,12 +169,18 @@ fn view_uses_ranges_and_immutable_summary_refs_with_exact_roundtrip() -> Result<
         blocks_estimated: true,
     };
     // Saving a captured view after the worker replaces its latest checkpoint must retain C1.
-    store.save_context_checkpoint(&ContextCheckpoint {
-        id: "summary-new".into(),
-        through_message_id: "second".into(),
-        summary: "new summary".into(),
-        ..checkpoint.clone()
-    })?;
+    {
+        let conn = Connection::open(store.chat_path(&session.id)?.unwrap())?;
+        insert_context_checkpoint(
+            &conn,
+            &ContextCheckpoint {
+                id: "summary-new".into(),
+                through_message_id: "second".into(),
+                summary: "new summary".into(),
+                ..checkpoint.clone()
+            },
+        )?;
+    }
     store.save_context_view(&view)?;
     store.flush_serving()?;
     let conn = Connection::open(Store::legacy_data_dir(&path).join("serving.db"))?;
@@ -285,7 +295,7 @@ fn frozen_episode_view_survives_later_episode_appends() -> Result<()> {
         created_at: DATE.into(),
         chapter_id: String::new(),
     };
-    store.save_episode(&episode, None)?;
+    store.save_episode_with_events(&episode, None, &[])?;
     let view = ContextView {
         session_id: session.id.clone(),
         frontier: Some(store.message_seq(&session.id, &first.id)?),
@@ -306,7 +316,7 @@ fn frozen_episode_view_survives_later_episode_appends() -> Result<()> {
         blocks_estimated: true,
     };
     store.save_context_view(&view)?;
-    store.save_episode(
+    store.save_episode_with_events(
         &ContextEpisode {
             id: "episode-2".into(),
             ordinal: 2,
@@ -317,6 +327,7 @@ fn frozen_episode_view_survives_later_episode_appends() -> Result<()> {
             ..episode
         },
         Some(&first.id),
+        &[],
     )?;
     assert_eq!(
         serde_json::to_value(store.context_view(&session.id)?.unwrap())?,

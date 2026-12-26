@@ -8,6 +8,8 @@ mod context_views;
 mod harness_reopen;
 #[path = "tests_harness.rs"]
 mod harness_tests;
+#[path = "../tests/support/legacy_checkpoint.rs"]
+mod legacy_checkpoint;
 #[path = "tests_policy.rs"]
 mod policy;
 
@@ -127,15 +129,20 @@ fn context_view_masks_and_clips_only_canonical_raw_tool_records() -> Result<()> 
             )
             .is_err()
     );
-    store.save_context_checkpoint(&ContextCheckpoint {
-        files_touched: Vec::new(),
-        id: id(),
-        session_id: session.id.clone(),
-        through_message_id: output.id.clone(),
-        model: "fixture".into(),
-        summary: "legacy fixture".into(),
-        created_at: now(),
-        usage: None,
+    store.write_context(|tx| {
+        legacy_checkpoint::insert_context_checkpoint(
+            tx,
+            &ContextCheckpoint {
+                files_touched: Vec::new(),
+                id: id(),
+                session_id: session.id.clone(),
+                through_message_id: output.id.clone(),
+                model: "fixture".into(),
+                summary: "legacy fixture".into(),
+                created_at: now(),
+                usage: None,
+            },
+        )
     })?;
     let frontier = Some(store.message_seq(&session.id, &output.id)?);
     for bad in [
@@ -330,15 +337,20 @@ fn legacy_session_and_checkpoint_default_without_rewriting_archive() -> Result<(
     let session = store.create_session("legacy")?;
     let message = Store::message(&session.id, Role::User, "original".into());
     store.append(&message)?;
-    store.save_context_checkpoint(&ContextCheckpoint {
-        id: id(),
-        session_id: session.id.clone(),
-        through_message_id: message.id.clone(),
-        model: "old-summary".into(),
-        summary: "Legacy summary".into(),
-        files_touched: Vec::new(),
-        created_at: now(),
-        usage: None,
+    store.write_context(|tx| {
+        legacy_checkpoint::insert_context_checkpoint(
+            tx,
+            &ContextCheckpoint {
+                id: id(),
+                session_id: session.id.clone(),
+                through_message_id: message.id.clone(),
+                model: "old-summary".into(),
+                summary: "Legacy summary".into(),
+                files_touched: Vec::new(),
+                created_at: now(),
+                usage: None,
+            },
+        )
     })?;
     let record_path = store.chat_path(&session.id)?.unwrap();
     drop(store);
@@ -420,42 +432,5 @@ fn removed_context_strategy_is_rejected_without_rewriting_persisted_sessions() -
         |row| row.get(0),
     )?;
     assert_eq!(after, original);
-    Ok(())
-}
-
-#[test]
-fn classical_checkpoint_rejects_partial_tool_round_and_persists_file_trail() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session_with_strategy("classical", ContextStrategy::Classical)?;
-    let mut assistant = Store::message(&session.id, Role::Assistant, String::new());
-    assistant.tool_calls = vec![call("complete")];
-    store.append(&assistant)?;
-    let mut checkpoint = ContextCheckpoint {
-        id: id(),
-        session_id: session.id.clone(),
-        through_message_id: assistant.id.clone(),
-        model: "summary".into(),
-        summary: "rolling summary".into(),
-        files_touched: vec!["src/main.rs".into()],
-        created_at: now(),
-        usage: None,
-    };
-    let before = store.storage_stats()?.transaction_count;
-    assert!(store.save_context_checkpoint(&checkpoint).is_err());
-    assert_eq!(store.storage_stats()?.transaction_count, before);
-    assert!(store.context_checkpoint(&session.id)?.is_none());
-    let mut output = Store::message(&session.id, Role::Tool, "complete result".into());
-    output.tool_call_id = Some("complete".into());
-    store.append(&output)?;
-    assert!(store.save_context_checkpoint(&checkpoint).is_err());
-    checkpoint.through_message_id = output.id;
-    store.save_context_checkpoint(&checkpoint)?;
-    assert_eq!(
-        store
-            .context_checkpoint(&session.id)?
-            .unwrap()
-            .files_touched,
-        vec!["src/main.rs"]
-    );
     Ok(())
 }

@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+#[path = "legacy_checkpoint.rs"]
+pub mod legacy_checkpoint;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -6,6 +8,7 @@ use bubblepaw_core::{
     ObservationRecord, ObservationSink, Provider, Role, Store, StreamCallback, StreamEvent, Tool,
     ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
+pub use legacy_checkpoint::insert_context_checkpoint;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,

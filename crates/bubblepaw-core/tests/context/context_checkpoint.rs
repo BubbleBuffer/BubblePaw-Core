@@ -1,3 +1,4 @@
+use crate::support::insert_context_checkpoint;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
@@ -74,15 +75,15 @@ async fn checkpoint_restart_reads_and_fork_preserve_the_original_archive() -> Re
     assert!(store.context_checkpoint(&session.id)?.is_none());
     assert_eq!(store.storage_stats()?.chat_transaction_count, before);
     let first = checkpoint(&session.id, &messages[0], "first");
-    store.save_context_checkpoint(&first)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
     let latest = checkpoint(&session.id, &messages[1], "latest");
-    store.save_context_checkpoint(&latest)?;
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 2);
+    let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &first)?;
+    insert_context_checkpoint(&conn, &latest)?;
+    drop(conn);
     for _ in 0..5 {
         assert_eq!(store.context_checkpoint(&session.id)?.unwrap().id, "latest");
     }
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before + 2);
+    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
     assert_eq!(
         serde_json::to_value(store.messages(&session.id)?)?,
         original
@@ -108,52 +109,6 @@ async fn checkpoint_restart_reads_and_fork_preserve_the_original_archive() -> Re
             .get::<_, i64>(0))?,
         1
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn invalid_foreign_and_regressing_cutoffs_never_replace_a_checkpoint() -> Result<()> {
-    let store = Store::in_memory()?;
-    let session = store.create_session("source")?;
-    let foreign = store.create_session("foreign")?;
-    let agent = harness(&store);
-    agent
-        .prompt(&session.id, "one", RunOptions::default())
-        .await?;
-    agent
-        .prompt(&foreign.id, "other", RunOptions::default())
-        .await?;
-    let messages = store.messages(&session.id)?;
-    let valid = checkpoint(&session.id, &messages[1], "valid");
-    store.save_context_checkpoint(&valid)?;
-    let before = store.storage_stats()?.chat_transaction_count;
-    let mut bad = valid.clone();
-    bad.through_message_id = messages[0].id.clone();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad.through_message_id = store.messages(&foreign.id)?[1].id.clone();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad.through_message_id = "missing".into();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad = valid.clone();
-    bad.summary = " ".into();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad.summary = "x".repeat(65537);
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad = valid.clone();
-    bad.id.clear();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad = valid.clone();
-    bad.model.clear();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    bad = valid.clone();
-    bad.session_id = "missing".into();
-    assert!(store.save_context_checkpoint(&bad).is_err());
-    assert_eq!(store.storage_stats()?.chat_transaction_count, before);
-    assert_eq!(
-        serde_json::to_value(store.context_checkpoint(&session.id)?.unwrap())?,
-        serde_json::to_value(valid)?
-    );
-    assert!(store.context_checkpoint(&foreign.id)?.is_none());
     Ok(())
 }
 
@@ -368,7 +323,8 @@ impl Provider for FailedProvider {
 #[tokio::test]
 async fn preparation_and_provider_failures_preserve_existing_history_and_checkpoint() -> Result<()>
 {
-    let store = Store::in_memory()?;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path().join("failures.sqlite"))?;
     let session = store.create_session("failures")?;
     let setup = harness(&store);
     setup
@@ -376,7 +332,9 @@ async fn preparation_and_provider_failures_preserve_existing_history_and_checkpo
         .await?;
     let original = store.messages(&session.id)?;
     let saved = checkpoint(&session.id, &original[1], "saved");
-    store.save_context_checkpoint(&saved)?;
+    let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &saved)?;
+    drop(conn);
     let provider = Arc::new(RecordingProvider::default());
     let failed_preparation = Harness::new(
         store.clone(),
