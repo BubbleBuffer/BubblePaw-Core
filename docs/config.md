@@ -258,23 +258,16 @@ See [MCP lifecycle and tools](mcp.md).
 
 ### Provider setup writes
 
-Provider setup writes providers and `[model] main` to the launch-time custom file
-(`--config` or `BUBBLEPAW_CONFIG`), otherwise `~/.bubblepaw/config.toml`; it never
-writes the workspace layer. Edits preserve comments and unrelated TOML and
+`config.set` and `roles.set_main` write providers and `[model] main` to the launch-time
+custom file (`--config` or `BUBBLEPAW_CONFIG`), otherwise `~/.bubblepaw/config.toml`;
+they never write the workspace layer. Edits preserve comments and unrelated TOML and
 replace the target through a temporary file in the same directory. Keys are
 referenced only by environment-variable name; responses show only their presence.
+Writes validate and prepare the effective configuration, write the target file and
+apply it to the running host immediately. Main selection applies the same way. A
+failed apply preserves the active settings.
 
-Provider tables merge recursively, arrays replace, and empty tables clear
-inherited tables. Omitting or emptying an optional scalar removes it from the
-target table. If defaults would supply it again, the save fails with a specific
-400 error; `inherited_fields` identifies fields supplied below the target. A later
-project, environment or CLI layer masking the saved settings produces a 409.
-Saving validates and prepares the effective provider configuration, writes the
-target file and applies it to the running host immediately. Main selection applies
-the same way. A failed apply preserves the active settings. Tests use non-generating
-HTTP requests.
-
-Startup, explicit reload, Save and Test (including drafts and saved providers being tested) require HTTPS
+Startup, explicit reload and config writes require HTTPS
 for non-loopback `base_url` hosts. HTTP is allowed for `localhost`, `*.localhost`,
 `127.0.0.0/8` and `[::1]`. Base URLs cannot contain credentials, queries or fragments.
 A violation returns 400 with
@@ -283,7 +276,7 @@ A violation returns 400 with
 `key_env` must retain its identifier shape and end in `_API_KEY`, `_KEY` or `_TOKEN`.
 Other names return 400 with
 `key_env NAME is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN`.
-Startup and reload share these provider URL and key-variable validation rules with setup.
+Startup, reload and config writes share these provider URL and key-variable validation rules.
 
 ## Session names and retention (built 2026-10-15)
 
@@ -337,7 +330,7 @@ and local HTTP fixture tests cover this path; no live llama-server run is claime
 
 ## Live configuration (2026-10-14)
 
-Provider saves, deletes and main selection apply immediately. External
+Provider changes through `config.set`, `roles.set_main` and other live config edits apply immediately. External
 TOML edits apply at the next turn start, after a stat of each original config
 file's mtime and size. There is no watcher. Use `tools.reload({server?})` inside
 `js`, `/reload [server]`, `POST /api/config/reload` or stdio JSON-RPC
@@ -377,7 +370,7 @@ Changes have no config approval gate. See [live config](live-config.md) and
 [MCP lifecycle](mcp.md) for server generations and removed-tool errors.
 
 The provider payload retains `restart_needed` for nonprovider disk changes that
-require a host restart; provider-only saves leave it false. Its
+require a host restart; provider-only changes leave it false. Its
 `reload_needed` says the effective disk provider configuration differs from the
 active one. `active_main` is the current qualified route; `launched_main` retains
 the startup value; `main` represents the effective disk setting. Clients can show the
@@ -465,7 +458,7 @@ Any other table (`agents`, `mcp`, `mcp.servers`) still refuses an object, as it
 refuses `null`, and a non-object, non-null value for an entry key is refused too.
 Removing an MCP server also deletes its stored secrets, while replacing one keeps them
 except OAuth tokens whose URL no longer applies ([mcp](mcp.md#header-secrets)). The steps, all under the host
-update lock that serializes reloads and provider saves (`config_set.rs`):
+update lock that serializes reloads and config writes (`config_set.rs`):
 
 1. The key must be a leaf (or free-form table) in the schema, or, with `null`, a map
    entry. Map keys are settable
