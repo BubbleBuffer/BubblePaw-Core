@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use bubblepaw_core::*;
 use bubblepaw_runner::{
     episode_models::{EpisodeModels, SummaryInput, SummaryResult},
-    lcm::{HISTORY_RETRIEVAL_INSTRUCTION, SummaryConfig},
+    lcm::{HISTORY_RETRIEVAL_INSTRUCTION, RESUME_AFTER_COMPACTION, SummaryConfig},
     lcm_context::LcmContext,
     provider::MessagesProvider,
     runtime_note::RuntimeNotes,
@@ -133,6 +133,12 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
             && after.messages[memory_pos]
                 .text()
                 .contains(HISTORY_RETRIEVAL_INSTRUCTION)
+    );
+    assert!(
+        after.messages[memory_pos + 1..]
+            .iter()
+            .any(|m| m.text().contains(RESUME_AFTER_COMPACTION)),
+        "the summary must be followed by the instruction to go on"
     );
     assert!(
         after.messages[memory_pos + 1..]

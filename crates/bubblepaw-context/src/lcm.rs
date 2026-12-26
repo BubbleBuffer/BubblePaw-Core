@@ -22,6 +22,10 @@ pub const HISTORY_RETRIEVAL_WITHOUT_TOOLS: &str = "History lookup: history retri
 
 pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. Original messages remain available through the history_search and history_read tools. Retrieve only when a needed detail is missing, ambiguous or conflicting, or original wording is required; a fact being summarized does not itself require a lookup.";
 
+/// Follows the runtime inventory after an applied compaction, so the last thing
+/// the model reads is to go on and not a status line that invites a recap.
+pub const RESUME_AFTER_COMPACTION: &str = "The conversation was just summarized to save space. That is not the end of the task, and the messages after the summary are newer than it. Carry on with the user's latest request from where you were until it is finished. Do not stop to recap.";
+
 /// Input policy for span summary calls.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
