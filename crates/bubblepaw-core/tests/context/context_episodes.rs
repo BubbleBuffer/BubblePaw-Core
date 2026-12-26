@@ -187,6 +187,9 @@ async fn scripted_two_hundred_episodes_and_twenty_views_have_bounded_storage() -
     );
     assert!(stats.page_bytes < 6 * 1024 * 1024);
     assert!(stats.database_bytes < 6 * 1024 * 1024);
+    // A checkpoint runs at the commit that reaches 256 pages, so the file holds
+    // up to 255 frames plus that transaction. A frame is a page and 24 bytes.
+    let wal_limit = 32 + (256 + 64) * (4096 + 24);
     for database in [
         store.chat_path(&session.id)?.unwrap(),
         Store::legacy_data_dir(&path).join("serving.db"),
@@ -195,7 +198,7 @@ async fn scripted_two_hundred_episodes_and_twenty_views_have_bounded_storage() -
         let wal = std::path::PathBuf::from(format!("{}-wal", database.display()));
         let bytes = std::fs::metadata(&wal).map_or(0, |metadata| metadata.len());
         assert!(
-            bytes <= 1024 * 1024,
+            bytes <= wal_limit,
             "retained WAL {}: {bytes} bytes",
             wal.display()
         );
