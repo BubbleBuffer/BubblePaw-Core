@@ -63,7 +63,6 @@ async fn write_command<S: AsyncRead + AsyncWrite + Unpin>(
 /// One routed ciphertext stream. Dropping it closes only its own session.
 pub struct RelaySession {
     id: u64,
-    peer: [u8; 32],
     outgoing: mpsc::Sender<Command>,
     incoming: mpsc::Receiver<Vec<u8>>,
     limits: Limits,
@@ -376,7 +375,6 @@ where
     });
     Ok(RelaySession {
         id,
-        peer,
         guard: Arc::new(SessionGuard {
             id,
             outgoing: outgoing.clone(),
@@ -410,7 +408,7 @@ async fn host_loop<S>(
             tokio::select! {
                 _ = keepalive.tick() => wire::ping(&mut ws, &limits).await?,
                 frame = wire::recv(&mut ws, &limits), if !lanes.blocked() => match frame? {
-                    Wire::Incoming(id, peer) => {
+                    Wire::Incoming(id, _) => {
                         if sessions.len() >= limits.sessions_per_host || sessions.contains_key(&id) {
                             return Err(Error::Limit("host sessions"));
                         }
@@ -421,7 +419,7 @@ async fn host_loop<S>(
                             closes: Some(closes.clone()),
                         });
                         let session = RelaySession {
-                            id, peer, outgoing: outgoing.clone(), incoming: receiver,
+                            id, outgoing: outgoing.clone(), incoming: receiver,
                             limits: limits.clone(), guard,
                         };
                         if incoming.try_send(session).is_err() {

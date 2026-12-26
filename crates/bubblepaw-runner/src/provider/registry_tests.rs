@@ -2,8 +2,8 @@ use super::*;
 use crate::provider::MessagesProvider;
 use async_trait::async_trait;
 use bubblepaw_core::{
-    Branch, BranchView, Harness, HarnessConfig, LastRequestUsage, ProviderError, ProviderErrorKind,
-    Question, QuestionKind, Role, RunOptions, ToolRegistry, Usage,
+    Branch, BranchView, DecisionRequest, Harness, HarnessConfig, LastRequestUsage, ProviderError,
+    ProviderErrorKind, Question, QuestionKind, Role, RunOptions, ToolRegistry, Usage,
 };
 use serde_json::json;
 use std::collections::VecDeque;
