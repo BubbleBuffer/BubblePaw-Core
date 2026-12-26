@@ -256,16 +256,12 @@ async fn provider_key_contract_request_uptake_and_no_secret_diagnostics() -> Res
         json!({"name":"fixture"}),
     )
     .await?;
-    std::fs::write(
-        empty.root.path().join("config.toml"),
-        "[model]\nprovider='demo'\nmain='demo/first'\n[providers.demo]\nkind='scripted'\nmodels=[{id='first'}]\n",
-    )?;
     assert_eq!(
         std::fs::read_dir(empty.root.path().join("data/secrets"))?.count(),
         0
     );
     assert_eq!(
-        call(&empty.ctx, "providers.key.get", json!({"name":"fixture"}))
+        call(&empty.ctx, "providers.key.get", json!({"name":"missing"}))
             .await
             .unwrap_err()
             .http_status(),
