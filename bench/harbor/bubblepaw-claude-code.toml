@@ -1,0 +1,29 @@
+# BubblePaw through its Claude Code extension, on a Claude subscription.
+# The login comes from CLAUDE_CODE_OAUTH_TOKEN; never store it here.
+
+[model]
+main = "claude-code/claude-haiku-5-5"
+fallbacks = []
+
+[extensions.claude-code]
+command = "/installed-agent/claude-code/bun"
+args = ["run", "src/main.ts"]
+cwd = "/installed-agent/claude-code/extension"
+env = { BUBBLEPAW_CC_SYSTEM_PROMPT = "replace", CLAUDE_CONFIG_DIR = "/tmp/bubblepaw-claude" }
+
+[roles]
+summary = { models = ["main"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
+
+[context]
+memory_files = false
+compact_threshold_tokens = 200000
+window_tokens = 200000
+
+[context.lcm]
+summary_input = "episode"
+
+[skills]
+enabled = false
+
+[approvals]
+confirm = "allow"
