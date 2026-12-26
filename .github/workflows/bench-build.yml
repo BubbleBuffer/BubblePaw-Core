@@ -37,17 +37,53 @@ jobs:
 
   linux:
     name: build linux
-    # A pinned image: its glibc (2.39) must not be newer than the benchmark container's (Debian trixie, 2.41).
+    # Build in the oldest supported glibc (Debian bullseye, 2.31) so the binary
+    # also runs in older task containers; the benchmark image is Debian trixie (2.41).
     runs-on: ubuntu-24.04
+    container: rust:bullseye
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            binutils build-essential ca-certificates git pkg-config
+          rm -rf /var/lib/apt/lists/*
+          gcc --version >/dev/null
+          g++ --version >/dev/null
+          make --version >/dev/null
+          pkg-config --version >/dev/null
+          objdump --version >/dev/null
       - name: toolchain
         run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-gnu && rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: build
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p bubblepaw-runner --bin bubblepaw
+      - name: check glibc requirement
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=target/x86_64-unknown-linux-gnu/release/bubblepaw
+          versions=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu || true)
+          printf 'Required glibc versions:\n%s\n' "$versions"
+          newest=$(printf '%s\n' "$versions" | tail -n1)
+          if [ -z "$newest" ]; then
+            echo "no versioned GLIBC symbols found in $bin" >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$newest" 2.31 | sort -V -C; then
+            echo "binary requires glibc $newest, newer than 2.31" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bubblepaw-linux
