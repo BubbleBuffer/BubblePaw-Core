@@ -3,7 +3,7 @@ use crate::{
     CatalogWindowResolver, ContextLive, RuntimeInventory,
     episode_models::{EpisodeFork, EpisodeModels},
     history_snapshot::HistorySnapshot,
-    lcm::SummaryConfig,
+    lcm::{RESUME_AFTER_COMPACTION, SummaryConfig},
     lcm_tokens::{
         IMAGE_ATTACHMENT_TOKENS, TokenCache, canonical_message_tokens, message_fingerprint,
         source_reasoning_tokens,
@@ -370,6 +370,9 @@ impl LcmContext {
                 .is_some_and(|reason| reason == "lcm_apply")
             {
                 writer.remind_fresh("runtime_inventory", &notes.note(session, mode));
+                // Its own kind: inside the inventory it would change that text,
+                // and the plain inventory would be sent again a step later.
+                writer.remind_fresh("resume", RESUME_AFTER_COMPACTION);
             } else if self.automatic() || view.is_some() {
                 writer.remind("runtime_inventory", &notes.live_note(session, mode));
             }

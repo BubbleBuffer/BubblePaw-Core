@@ -17,6 +17,7 @@ its per-request context goes. The cache rules behind this are in
 | Live facts that change between requests (current project, processes) | tail reminder | `ContextWriter::remind(kind, text)` |
 | Instructions that depend on the applied view | end of the cold tier, as a user-role harness block | `ContextWriter::cold_note(kind, text)` |
 | Runtime inventory | tail reminder `runtime_inventory` | written by the runner's `SummarizingContext` through `ContextWriter::remind`, and `remind_fresh` once after an LCM apply |
+| Instruction to carry on after an automatic compaction | tail reminder `resume`, right after the runtime inventory | `remind_fresh` once per LCM apply; a manual compaction sends none, because the user's next message follows it |
 
 The runner's root prompt always ends with a short runtime-notes block, even when
 `agent.system_prompt` replaces the instruction body. It tells the model that

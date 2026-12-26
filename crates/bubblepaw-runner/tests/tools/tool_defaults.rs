@@ -134,6 +134,9 @@ async fn read_ranges_multi_paths_size_caps_search_and_hardline() -> Result<()> {
         s2.body(),
         "src/lib.rs:1: fn needle() {}\nsrc/lib.rs-2- // two\n"
     );
+    let alternatives = json!({"pattern":"needle|absent"});
+    let literal = run(&store, &reg, "search", alternatives, &def).await?;
+    assert!(literal.text_has("[no matches]") && literal.text_has("set regex"));
 
     let cfg = HarnessConfig {
         approval: ApprovalPolicy {

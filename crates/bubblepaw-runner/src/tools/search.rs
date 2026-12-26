@@ -232,6 +232,9 @@ impl WorkspaceTools {
         let more = total - shown;
         let mut result =
             json!({"more":more,"truncated":more > 0 || walk_cut,"walkLimitReached":walk_cut});
+        if entries.is_empty() && !flag(input, "regex")? && query.is_some_and(|q| q.contains('|')) {
+            result["literalPattern"] = json!(true);
+        }
         result[if listing { "files" } else { "matches" }] = Value::Array(entries);
         Ok(result)
     }
@@ -279,6 +282,9 @@ pub(super) fn render(value: &Value) -> String {
     let noun = if files.is_some() { "files" } else { "matches" };
     if entries.is_empty() {
         out.push_str(&format!("[no {noun}]"));
+        if value["literalPattern"] == true {
+            out.push_str(" [`|` was matched as plain text; set regex to search for alternatives]");
+        }
     } else if left_out > 0 {
         out.push_str(&format!(
             "[{left_out} more {noun} not shown; narrow with path, glob or pattern, or raise maxResults]"
