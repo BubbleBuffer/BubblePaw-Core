@@ -1,5 +1,5 @@
 //! Scripted host-only coverage: real local commands, no model/provider calls.
-use bubblepaw_core::ToolRegistry;
+use bubblepaw_core::{CancellationToken, Harness, HarnessConfig, RunOptions, Store, ToolRegistry};
 use bubblepaw_runner::{
     config::ExecConfig,
     tools::{ProcessTools, WorkspaceTools},
@@ -221,6 +221,71 @@ async fn unix_cwd_reset_note_and_missing_marker() {
         .get("note")
         .is_none()
     );
+    f.processes.shutdown().await;
+}
+
+/// The model reads a finished command as plain text. What scripts get is covered
+/// by the CodeMode tests, which read the object's fields.
+#[tokio::test]
+async fn a_finished_command_reads_as_plain_text_for_the_model() {
+    let f = Fixture::new(ExecConfig::default());
+    let store = Store::in_memory().unwrap();
+    let session = store.create_session("plain text").unwrap().id;
+    let harness = Harness::new(
+        store,
+        Arc::new(crate::test_support::NoProvider),
+        f.registry.clone(),
+        HarnessConfig::default(),
+    );
+    let exec = |input: Value| {
+        harness.call_tool(
+            &session,
+            "exec",
+            input,
+            RunOptions::default(),
+            CancellationToken::new(),
+        )
+    };
+    let failing = if cfg!(windows) {
+        "echo out& echo bad>&2& exit 2"
+    } else {
+        "echo out; echo bad >&2; exit 2"
+    };
+    for (input, text, is_error) in [
+        (json!({"command":ECHO}), "hello\n[stderr]\nproblem", false),
+        (
+            json!({"command":failing}),
+            "out\n[stderr]\nbad\n[exit code 2]",
+            true,
+        ),
+        (json!({"command":"exit 0"}), "[no output]", false),
+        (
+            json!({"command":SLEEP,"timeoutMs":200}),
+            "[timed out and was terminated; increase timeoutMs only if appropriate]",
+            true,
+        ),
+    ] {
+        let result = exec(input).await.unwrap();
+        assert_eq!(result.body().replace("\r\n", "\n"), text);
+        assert_eq!(result.is_error, is_error, "{text}");
+        let facts = result.details.unwrap();
+        assert!(facts["handle"].is_string() && facts.get("stdout").is_none());
+    }
+
+    // Above the 16 KiB preview and below the 64 KiB at which scripts get a file.
+    let big: String = (0..4000).map(|line| format!("line {line:04}\n")).collect();
+    std::fs::write(f._ws.path().join("big.txt"), &big).unwrap();
+    let print = if cfg!(windows) {
+        "type big.txt"
+    } else {
+        "cat big.txt"
+    };
+    let cut = exec(json!({"command":print})).await.unwrap();
+    let body = cut.body();
+    let (_, path) = body.split_once("; full output: ").expect(&body);
+    let (path, _) = path.split_once(" (use read").unwrap();
+    assert!(!body.contains("line 2000") && !cut.is_error);
+    assert!(std::fs::read_to_string(path).unwrap().contains(&big));
     f.processes.shutdown().await;
 }
 

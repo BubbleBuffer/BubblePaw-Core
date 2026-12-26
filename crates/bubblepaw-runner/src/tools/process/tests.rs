@@ -69,7 +69,12 @@ async fn exec_sees_exactly_the_inherited_snapshot_and_host_inheritance_returns_o
         ("CLIENT_ONLY".into(), "from-client".into()),
     ]));
     let value = processes
-        .execute("exec", context.clone(), json!({"command": ENV_SCRIPT}))
+        .execute(
+            "exec",
+            context.clone(),
+            json!({"command": ENV_SCRIPT}),
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -81,7 +86,7 @@ async fn exec_sees_exactly_the_inherited_snapshot_and_host_inheritance_returns_o
     // Without a snapshot the command inherits the host environment as before.
     processes.set_inherited_env(None);
     let value = processes
-        .execute("exec", context, json!({"command": ENV_SCRIPT}))
+        .execute("exec", context, json!({"command": ENV_SCRIPT}), false)
         .await
         .unwrap();
     let home = std::env::var("HOME").unwrap_or_else(|_| "unset".into());
@@ -141,6 +146,7 @@ async fn deleting_a_session_with_a_running_job_prints_no_notice_error() {
             "exec",
             context,
             json!({"command": "sleep 30", "background": true}),
+            false,
         )
         .await
         .unwrap();

@@ -26,7 +26,7 @@ mod scratch;
 
 #[path = "../process_diagnostic.rs"]
 mod diagnostic;
-use diagnostic::{failed_exit, process_diagnostic, with_process_diagnostic};
+use diagnostic::{failed_exit, finished_text, process_diagnostic, with_process_diagnostic};
 
 #[path = "../process_reminders.rs"]
 mod reminder_notices;
