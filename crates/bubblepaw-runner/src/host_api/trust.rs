@@ -7,6 +7,12 @@ use crate::{
     workspace_trust::{self, TrustRecord, TrustStatus},
 };
 
+methods! {
+    "workspace_trust.list" => (Full, None, raw list),
+    "workspace_trust.trust" => (Full, None, raw trust),
+    "workspace_trust.revoke" => (Full, None, raw revoke),
+}
+
 /// Host-state key (and event key) holding the skipped-config notice.
 pub const STATE_KEY: &str = "workspace_trust";
 
@@ -78,48 +84,43 @@ pub(super) fn note_untrusted(ctx: &HostCtx, session_id: &str) {
     }
 }
 
-pub(super) async fn command(
-    ctx: &HostCtx,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
+fn local(ctx: &HostCtx, name: &str) -> Result<(), HostError> {
     if ctx.remote_caller {
-        return Err(HostError::denied(&format!(
-            "{} (local callers only)",
-            method.name()
-        )));
+        return Err(HostError::denied(&format!("{name} (local callers only)")));
     }
-    match method {
-        MethodId::WorkspaceTrustList => {
-            let _: EmptyParams = decode(params)?;
-            let workspaces = workspace_trust::list(&home(ctx)?)
-                .map_err(|error| HostError::internal(error.to_string()))?;
-            let workspace = ctx
-                .active_providers()
-                .map(|active| json!(active.snapshot().effective.workspace_trust()));
-            encode(ListResult {
-                workspaces,
-                workspace,
-            })
-        }
-        MethodId::WorkspaceTrustTrust => {
-            let input: PathParams = decode(params)?;
-            let trusted = workspace_trust::trust(&home(ctx)?, &root(&input.path)?)
-                .map_err(|error| HostError::internal(error.to_string()))?;
-            encode(TrustResult {
-                trusted,
-                reload: reloaded(ctx).await,
-            })
-        }
-        MethodId::WorkspaceTrustRevoke => {
-            let input: PathParams = decode(params)?;
-            let removed = workspace_trust::untrust(&home(ctx)?, &root(&input.path)?)
-                .map_err(|error| HostError::internal(error.to_string()))?;
-            encode(RevokeResult {
-                removed,
-                reload: reloaded(ctx).await,
-            })
-        }
-        _ => unreachable!("workspace trust method table"),
-    }
+    Ok(())
+}
+
+async fn list(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+    local(ctx, "workspace_trust.list")?;
+    let _: EmptyParams = decode(params)?;
+    let workspaces = workspace_trust::list(&home(ctx)?)
+        .map_err(|error| HostError::internal(error.to_string()))?;
+    let workspace = ctx
+        .active_providers()
+        .map(|active| json!(active.snapshot().effective.workspace_trust()));
+    encode(ListResult {
+        workspaces,
+        workspace,
+    })
+}
+async fn trust(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+    local(ctx, "workspace_trust.trust")?;
+    let input: PathParams = decode(params)?;
+    let trusted = workspace_trust::trust(&home(ctx)?, &root(&input.path)?)
+        .map_err(|error| HostError::internal(error.to_string()))?;
+    encode(TrustResult {
+        trusted,
+        reload: reloaded(ctx).await,
+    })
+}
+async fn revoke(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+    local(ctx, "workspace_trust.revoke")?;
+    let input: PathParams = decode(params)?;
+    let removed = workspace_trust::untrust(&home(ctx)?, &root(&input.path)?)
+        .map_err(|error| HostError::internal(error.to_string()))?;
+    encode(RevokeResult {
+        removed,
+        reload: reloaded(ctx).await,
+    })
 }

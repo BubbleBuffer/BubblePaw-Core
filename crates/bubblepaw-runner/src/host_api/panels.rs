@@ -2,6 +2,10 @@ use super::*;
 use crate::panel;
 use std::collections::BTreeMap;
 
+methods! {
+    "panel.act" => (Edit, Some("panel"), future act),
+}
+
 const MAX_FIELD_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -338,15 +342,4 @@ async fn deliver(ctx: &HostCtx, session_id: &str, text: String) -> Result<(), Ho
         .await?;
     }
     Ok(())
-}
-
-pub(super) async fn command(
-    ctx: &HostCtx,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
-    match method {
-        MethodId::PanelAct => encode(act(ctx, decode(params)?).await?),
-        _ => unreachable!("panel method table"),
-    }
 }

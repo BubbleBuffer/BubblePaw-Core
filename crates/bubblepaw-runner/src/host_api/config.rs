@@ -1,4 +1,11 @@
 use super::*;
+methods! {
+    // Protocol 0.1 ignored params entirely for this no-argument method.
+    "initialize" => (Read, None, raw initialize_wire),
+    "config.get" => (Read, None, blocking get),
+    "config.set" => (Full, None, future set),
+    "config.reload" => (Full, Some("config_reload"), future reload),
+}
 #[derive(Serialize, Deserialize)]
 pub struct ReloadParams {
     pub server: Option<String>,
@@ -40,9 +47,9 @@ pub fn initialize(ctx: &HostCtx, _input: EmptyParams) -> InitializeResult {
     ];
     let mut features = legacy
         .into_iter()
-        .filter(|feature| METHODS.iter().any(|method| method.feature == Some(feature)))
+        .filter(|feature| methods().any(|method| method.feature == Some(feature)))
         .collect::<Vec<_>>();
-    for method in METHODS {
+    for method in methods() {
         if !features.contains(&method.name) {
             features.push(method.name);
         }
@@ -185,22 +192,6 @@ pub async fn reload(ctx: &HostCtx, input: ReloadParams) -> Result<ReloadResult, 
         .reload(input.server.as_deref())
         .await)
 }
-pub(super) async fn command(
-    ctx: &HostCtx,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
-    match method {
-        // Protocol 0.1 ignored params entirely for this no-argument method.
-        MethodId::Initialize => encode(initialize(ctx, EmptyParams {})),
-        MethodId::ConfigGet => {
-            let (ctx, input) = (ctx.clone(), decode(params)?);
-            tokio::task::spawn_blocking(move || get(&ctx, input))
-                .await
-                .map_err(|e| HostError::internal(e.to_string()))?
-        }
-        MethodId::ConfigSet => set(ctx, decode(params)?).await,
-        MethodId::ConfigReload => encode(reload(ctx, decode(params)?).await?),
-        _ => unreachable!("config method table"),
-    }
+async fn initialize_wire(ctx: &HostCtx, _: Profile, _: Value) -> Result<Value, HostError> {
+    encode(initialize(ctx, EmptyParams {}))
 }

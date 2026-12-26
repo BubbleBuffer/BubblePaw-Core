@@ -19,7 +19,7 @@ async fn call(ctx: &HostCtx, method: &str, params: Value) -> Result<Value> {
 async fn descriptors_gate_every_mutation_before_decoding_and_advertise_methods() -> Result<()> {
     let (_root, ctx, _id) = fixture()?;
     let initialized = call(&ctx, "initialize", json!({})).await?;
-    for method in METHODS {
+    for method in methods() {
         assert!(
             initialized["features"]
                 .as_array()

@@ -2,7 +2,7 @@
 use anyhow::Result;
 use bubblepaw_sdk::{
     HostBuilder, Profile, dispatch,
-    host_api::{METHODS, SessionParams},
+    host_api::{SessionParams, methods},
     providers::{ProviderRegistry, ScriptedProvider},
     store::Store,
 };
@@ -19,7 +19,7 @@ async fn sdk_dispatches_the_shared_table() -> Result<()> {
     .workspace(directory.path())
     .todo(true)
     .build()?;
-    assert!(METHODS.iter().any(|method| method.name == "run.start"));
+    assert!(methods().any(|method| method.name == "run.start"));
     let denied = dispatch(host.api(), Profile::Read, "session.open", json!({})).await;
     assert_eq!(denied.unwrap_err().rpc_code(), -32003);
     assert!(host.store.list_sessions()?.is_empty());

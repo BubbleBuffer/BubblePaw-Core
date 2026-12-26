@@ -1,4 +1,8 @@
 use super::*;
+methods! {
+    "approval.list" => (Read, Some("approvals"), blocking list),
+    "approval.decide" => (Edit, None, blocking decide),
+}
 #[derive(Deserialize, Serialize)]
 pub struct DecideParams {
     pub approval_id: String,
@@ -74,11 +78,4 @@ pub fn deny_unattended(
             }
         }
     }))
-}
-pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
-    if method == MethodId::ApprovalList {
-        encode(list(ctx, decode(params)?)?)
-    } else {
-        encode(decide(ctx, decode(params)?)?)
-    }
 }

@@ -1,6 +1,16 @@
 use super::*;
 use crate::session_control::SlashCommand;
 use bubblepaw_core::MessageOrigin;
+
+methods! {
+    "run.start" => (Edit, Some("tools"), raw run_start),
+    "run.resume" => (Edit, Some("paragraphs"), future resume),
+    "run.steer" => (Edit, Some("steer"), raw run_steer),
+    "run.follow_up" => (Edit, Some("follow_up"), raw run_follow_up),
+    "run.cancel" => (Edit, Some("cancel"), future cancel),
+    "run.wait" => (Read, None, future wait),
+}
+
 pub type StartParams = RunParams;
 #[derive(Deserialize, Serialize)]
 pub struct ResumeParams {
@@ -128,18 +138,20 @@ pub async fn steer(ctx: &HostCtx, input: SteerParams) -> Result<SteerResult, Hos
 pub async fn follow_up(ctx: &HostCtx, input: FollowUpParams) -> Result<FollowUpResult, HostError> {
     queue(ctx, input, false).await
 }
-pub(super) async fn command(
+
+#[derive(Clone, Copy)]
+enum RunKind {
+    Start,
+    Steer,
+    FollowUp,
+}
+
+async fn run_text(
     ctx: &HostCtx,
     profile: Profile,
-    method: MethodId,
     params: Value,
+    kind: RunKind,
 ) -> Result<Value, HostError> {
-    match method {
-        MethodId::RunWait => return encode(wait(ctx, decode(params)?).await?),
-        MethodId::RunCancel => return encode(cancel(ctx, decode(params)?).await?),
-        MethodId::RunResume => return encode(resume(ctx, decode(params)?).await?),
-        _ => {}
-    }
     let input: RunParams = decode(params)?;
     let text = input
         .text
@@ -158,7 +170,7 @@ pub(super) async fn command(
     {
         return super::runtime::slash(ctx, profile, Some(&input.session_id), command).await;
     }
-    if method == MethodId::RunStart {
+    if matches!(kind, RunKind::Start) {
         return encode(start(ctx, input).await?);
     }
     let input = TextParams {
@@ -167,9 +179,18 @@ pub(super) async fn command(
         attachments: input.attachments,
         client: input.client,
     };
-    if method == MethodId::RunSteer {
+    if matches!(kind, RunKind::Steer) {
         encode(steer(ctx, input).await?)
     } else {
         encode(follow_up(ctx, input).await?)
     }
+}
+async fn run_start(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+    run_text(ctx, profile, params, RunKind::Start).await
+}
+async fn run_steer(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+    run_text(ctx, profile, params, RunKind::Steer).await
+}
+async fn run_follow_up(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+    run_text(ctx, profile, params, RunKind::FollowUp).await
 }
