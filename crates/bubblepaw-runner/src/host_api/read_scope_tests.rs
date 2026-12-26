@@ -31,13 +31,8 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
         "context.summary",
         "context.events",
         "history.range",
-        "environment.inspect",
-        "process.list",
         "approval.list",
         "todo.list",
-        "attachments.read",
-        "artifacts.list",
-        "artifacts.read",
         "events.after",
         "run.wait",
     ] {
@@ -69,8 +64,8 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
         foreign.id
     );
     assert_eq!(
-        read(&host, "process.list", json!({"session_id":foreign.id})).await?,
-        json!({"jobs":[]})
+        read(&host, "approval.list", json!({"session_id":foreign.id})).await?,
+        json!([])
     );
     assert_eq!(
         read(
@@ -97,7 +92,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     let mut diff_ws = scoped.clone();
     diff_ws.workspace = b;
     assert_eq!(
-        read(&diff_ws, "process.list", json!({"session_id":foreign.id}))
+        read(&diff_ws, "approval.list", json!({"session_id":foreign.id}))
             .await
             .unwrap_err()
             .http_status(),

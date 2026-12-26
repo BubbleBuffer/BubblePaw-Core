@@ -43,7 +43,7 @@ fn assert_no_provider(result: Result<Value, ClientError>) {
             for key in [
                 "model.provider",
                 "providers.<id>",
-                "providers.save",
+                "config.set",
                 "roles.set_main",
             ] {
                 assert!(message.contains(key), "{key} missing from: {message}");
@@ -64,7 +64,7 @@ async fn no_provider_refuses_model_work_until_live_configured() -> Result<()> {
     assert!(
         providers["main_unavailable"]
             .as_str()
-            .is_some_and(|reason| reason.contains("providers.save")),
+            .is_some_and(|reason| reason.contains("config.set")),
         "{providers}"
     );
     assert!(owner.call("config.get", json!({})).await?["model"].is_string());
@@ -91,11 +91,11 @@ async fn no_provider_refuses_model_work_until_live_configured() -> Result<()> {
 
     owner
         .call(
-            "providers.save",
-            json!({"name":"demo","input":{"kind":"scripted","models":[{"id":"first"}]}}),
+            "config.set",
+            json!({"key":"providers.demo","value":{"kind":"scripted","models":[{"id":"first"}]}}),
         )
         .await?;
-    // Saving a provider leaves the main route open until it is selected.
+    // Setting a provider leaves the main route open until it is selected.
     assert_no_provider(
         owner
             .call("run.start", json!({"session_id":id,"text":"hello"}))

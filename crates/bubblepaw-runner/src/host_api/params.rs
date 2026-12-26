@@ -72,19 +72,6 @@ pub struct ChildQuestionParams {
     pub text: String,
 }
 #[derive(Deserialize, Serialize)]
-pub struct ReadFileParams {
-    pub session_id: String,
-    pub id: String,
-}
-/// JSON transports encode binary bytes as base64; HTTP adapters can use this
-/// same structure after decoding their binary request body.
-#[derive(Deserialize, Serialize)]
-pub struct AddFileParams {
-    pub session_id: String,
-    pub name: String,
-    pub data: String,
-}
-#[derive(Deserialize, Serialize)]
 pub struct EventsParams {
     #[serde(default)]
     pub after: Option<u64>,

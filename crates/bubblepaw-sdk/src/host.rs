@@ -258,7 +258,6 @@ impl HostBuilder {
                 .register(&mut support)
                 .context("cannot register the question tool")?;
         }
-        let mut artifact_store = None;
         let code_mode = match code_mode {
             Some(artifacts_dir) => {
                 let artifacts = Arc::new(
@@ -266,10 +265,9 @@ impl HostBuilder {
                         .context("cannot open artifact storage")?,
                 );
                 let code_mode = Arc::new(
-                    CodeMode::new(workspace.clone(), artifacts.clone())
+                    CodeMode::new(workspace.clone(), artifacts)
                         .context("cannot start the JavaScript adapter")?,
                 );
-                artifact_store = Some(artifacts);
                 code_mode
                     .register(&mut support, &store)
                     .context("cannot register the JavaScript adapter")?;
@@ -350,7 +348,6 @@ impl HostBuilder {
         let mut api = HostCtx::new(harness.clone(), store.clone(), workspace.clone());
         api.read_scope = ReadScope::Workspace(workspace);
         api.repl = code_mode.clone();
-        api.artifacts = artifact_store;
         api.questions = questions;
         Ok(Host {
             harness,

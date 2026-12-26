@@ -7,9 +7,9 @@ async fn paired_provider_keys_require_full_and_return_only_status() -> Result<()
     fixture
         .host
         .call(
-            "providers.save",
+            "config.set",
             json!({
-                "name":"key-fixture", "input": {
+                "key":"providers.key-fixture", "value": {
                     "kind":"chat-completions", "base_url":"https://example.invalid/v1",
                     "models":[{"id":"fixture"}]
                 }

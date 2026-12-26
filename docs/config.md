@@ -71,7 +71,7 @@ See [host API](host-api.md) and [SDK](sdk.md) for the write and reload results.
 
 A host starts without a usable main provider (no key variable set, no readable
 Codex auth file, or an empty `base_url` on the selected route). Configure one with
-the `providers.*` and `roles.set_main` host methods, or by editing `model.provider`
+the `config.set` and `roles.set_main` host methods, or by editing `model.provider`
 and `providers.<id>`; until then model work fails with the typed error described in
 [host API](host-api.md). `bubblepaw run` reports it with the matching flags.
 
