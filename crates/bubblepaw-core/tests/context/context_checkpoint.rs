@@ -1,4 +1,4 @@
-use crate::support::insert_context_checkpoint;
+use crate::support::legacy_checkpoint::insert_context_checkpoint;
 use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{

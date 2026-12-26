@@ -1,5 +1,5 @@
 //! Synthetic cold-storage acceptance. No model or private transcript input.
-use crate::support::insert_context_checkpoint;
+use crate::support::legacy_checkpoint::insert_context_checkpoint;
 use anyhow::Result;
 use bubblepaw_core::{
     ContextCheckpoint, ContextStrategy, ContextView, Message, ModelRequest, Role, Store,

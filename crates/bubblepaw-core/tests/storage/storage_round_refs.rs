@@ -1,5 +1,5 @@
 //! Boundary validation uses references while canonical bodies remain lazy.
-use crate::support::insert_context_checkpoint;
+use crate::support::legacy_checkpoint::insert_context_checkpoint;
 use anyhow::Result;
 use bubblepaw_core::{
     ContextCheckpoint, ContextStrategy, Message, Role, Store, StoreOptions, ToolCall,

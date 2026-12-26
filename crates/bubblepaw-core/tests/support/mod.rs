@@ -8,7 +8,6 @@ use bubblepaw_core::{
     ObservationRecord, ObservationSink, Provider, Role, Store, StreamCallback, StreamEvent, Tool,
     ToolCall, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
 };
-pub use legacy_checkpoint::insert_context_checkpoint;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,

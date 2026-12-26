@@ -21,7 +21,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     store.update_host_state(&child.id, "fixture", "question", |_| {
         Ok(json!({"id":"pending","status":"pending","text":"foreign question","options":[],"parent_session_id":foreign.id}))
     })?;
-    let mut scoped = HostCtx::for_store(store, &a);
+    let scoped = HostCtx::for_store(store, &a);
     let params = json!({"session_id":foreign.id,"id":"missing","kind":"episode","limit":10});
     for method in [
         "session.state",

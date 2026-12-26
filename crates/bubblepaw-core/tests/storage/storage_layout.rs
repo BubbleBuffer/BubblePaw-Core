@@ -17,7 +17,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use support::insert_context_checkpoint;
+use support::legacy_checkpoint::insert_context_checkpoint;
 use support::stored_message;
 const DATE: &str = "2026-10-12T00:00:00Z";
 fn chat_path(store: &Store, session: &str) -> Result<PathBuf> {

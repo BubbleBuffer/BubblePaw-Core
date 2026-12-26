@@ -4,7 +4,7 @@ use anyhow::Result;
 use bubblepaw_core::{ContextCheckpoint, ContextStrategy, ContextView, Role, Store};
 use rusqlite::Connection;
 use serde_json::json;
-use support::insert_context_checkpoint;
+use support::legacy_checkpoint::insert_context_checkpoint;
 use support::stored_message;
 const DATE: &str = "2026-10-12T00:00:00Z";
 #[test]

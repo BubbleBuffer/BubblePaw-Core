@@ -1,7 +1,7 @@
 #[path = "context_episodes/facts.rs"]
 mod facts;
 use crate::support;
-use crate::support::insert_context_checkpoint;
+use crate::support::legacy_checkpoint::insert_context_checkpoint;
 use anyhow::Result;
 use bubblepaw_core::{
     ContextCheckpoint, ContextEpisode, ContextView, InputKind, Message, MessageOrigin, Role,

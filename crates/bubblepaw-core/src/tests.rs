@@ -337,7 +337,8 @@ fn legacy_session_and_checkpoint_default_without_rewriting_archive() -> Result<(
     let session = store.create_session("legacy")?;
     let message = Store::message(&session.id, Role::User, "original".into());
     store.append(&message)?;
-    store.write_context(|tx| {
+    let chat = store.scoped(&session.id)?.unwrap();
+    chat.write_context(|tx| {
         legacy_checkpoint::insert_context_checkpoint(
             tx,
             &ContextCheckpoint {
@@ -353,6 +354,7 @@ fn legacy_session_and_checkpoint_default_without_rewriting_archive() -> Result<(
         )
     })?;
     let record_path = store.chat_path(&session.id)?.unwrap();
+    drop(chat);
     drop(store);
     let conn = rusqlite::Connection::open(&record_path)?;
     conn.execute(
