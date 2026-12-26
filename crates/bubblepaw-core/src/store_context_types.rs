@@ -56,45 +56,6 @@ pub struct RelatedEvidence {
     pub origin: Option<crate::MessageOrigin>,
 }
 
-impl From<String> for RelatedEvidence {
-    fn from(quote: String) -> Self {
-        Self {
-            quote,
-            related_quote_matched: None,
-            origin: None,
-        }
-    }
-}
-
-impl From<&str> for RelatedEvidence {
-    fn from(quote: &str) -> Self {
-        Self::from(quote.to_owned())
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    Split,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContextDecision {
-    pub id: String,
-    pub session_id: String,
-    pub kind: DecisionKind,
-    pub episode_ordinal: usize,
-    pub option_message_ids: Vec<String>,
-    /// In option order, followed by the probability of choosing none.
-    pub probabilities: Vec<f64>,
-    pub choice: Option<String>,
-    pub model: String,
-    pub usage: Option<Usage>,
-    #[serde(default)]
-    pub reasoning: Option<String>,
-    pub created_at: String,
-}
-
 /// A named contiguous range of legacy chapter episode ordinals.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChapterSection {

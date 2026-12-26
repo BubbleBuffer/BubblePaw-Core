@@ -97,7 +97,7 @@ async fn apply_fact_uses_validation_transaction_and_survives_serving_wipe() -> R
     let session = store.create_session("apply facts")?;
     let history = canonical_history(&store, &session.id, 1).await?;
     let first = episode(&session.id, 1, &history);
-    store.save_episode(&first, None)?;
+    store.save_episode_with_events(&first, None, &[])?;
     let mut saved = view(
         &session.id,
         Some(store.message_seq(&session.id, &history[1].id)?),

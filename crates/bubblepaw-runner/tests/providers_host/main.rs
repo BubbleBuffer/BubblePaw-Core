@@ -5,6 +5,8 @@ mod chat_messages;
 mod hook;
 #[path = "../support/http_server.rs"]
 mod http_server;
+#[path = "../../../bubblepaw-core/tests/support/legacy_checkpoint.rs"]
+mod legacy_checkpoint;
 #[path = "../support/worker_jobs.rs"]
 mod worker_jobs;
 

@@ -742,7 +742,7 @@ Each totals object contains `tokens` (`input_tokens`, `output_tokens`,
 `recorded_entries`, `entries_without_usage`, `entries_without_pricing`,
 `estimated_cost_usd` and `partial`. Cache input counts are subsets of input;
 reasoning counts are subsets of output. Run totals and the runner's separately
-recorded episode, chapter, decision and latest rolling-checkpoint usage are
+recorded episode, chapter and latest rolling-checkpoint usage are
 included. The runner's context policies do not duplicate summary usage into run
 totals. Failed and cancelled runs retain usage from their accepted responses
 and known usage carried by classified provider errors. Malformed billable

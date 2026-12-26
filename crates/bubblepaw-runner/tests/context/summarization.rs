@@ -212,7 +212,8 @@ impl Fixture {
                 chapter_id: String::new(),
             };
             let prev = self.store.episode_coverage_token(&self.session)?;
-            self.store.save_episode(&episode, prev.as_deref())?;
+            self.store
+                .save_episode_with_events(&episode, prev.as_deref(), &[])?;
         }
         Ok(())
     }

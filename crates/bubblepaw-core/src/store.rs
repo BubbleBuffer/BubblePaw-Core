@@ -93,8 +93,8 @@ mod view_codec;
 mod view_sources;
 use context_tables::ContextTables;
 pub use context_types::{
-    ChapterSection, ContextChapter, ContextDecision, ContextEpisode, ContextSubjectChapter,
-    DecisionKind, RelatedEvidence, SubjectChapterStatus,
+    ChapterSection, ContextChapter, ContextEpisode, ContextSubjectChapter, RelatedEvidence,
+    SubjectChapterStatus,
 };
 use ownership::{FileLock, Owner, OwnershipLease};
 struct Inner {

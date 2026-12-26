@@ -1,4 +1,5 @@
 //! Boundary validation uses references while canonical bodies remain lazy.
+use crate::support::insert_context_checkpoint;
 use anyhow::Result;
 use bubblepaw_core::{
     ContextCheckpoint, ContextStrategy, Message, Role, Store, StoreOptions, ToolCall,
@@ -63,7 +64,10 @@ fn advancing_complete_classical_checkpoint_does_not_decode_covered_bodies() -> R
         created_at: "2026-10-12T00:00:00Z".into(),
         usage: None,
     };
-    store.save_context_checkpoint(&checkpoint("first", &messages[69]))?;
+    {
+        let connection = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+        insert_context_checkpoint(&connection, &checkpoint("first", &messages[69]))?;
+    }
     assert!(store.compress_cold_messages(&session.id)? > 40);
     let connection = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
     connection.execute(
@@ -88,7 +92,9 @@ fn advancing_complete_classical_checkpoint_does_not_decode_covered_bodies() -> R
     assert_eq!(headers.len(), 80);
     assert_eq!(headers[2].tool_calls[0].id, call().id);
     assert_eq!(headers[3].tool_call_id.as_deref(), Some(call().id.as_str()));
-    store.save_context_checkpoint(&checkpoint("next", &messages[79]))?;
+    let connection = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&connection, &checkpoint("next", &messages[79]))?;
+    drop(connection);
     assert_eq!(store.context_checkpoint(&session.id)?.unwrap().id, "next");
     Ok(())
 }
