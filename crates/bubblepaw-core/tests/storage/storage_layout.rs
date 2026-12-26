@@ -17,6 +17,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use support::legacy_checkpoint::insert_context_checkpoint;
 use support::stored_message;
 const DATE: &str = "2026-10-12T00:00:00Z";
 fn chat_path(store: &Store, session: &str) -> Result<PathBuf> {
@@ -224,7 +225,9 @@ fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history
             created_at: DATE.into(),
             usage: None,
         };
-        store.save_context_checkpoint(&checkpoint)?;
+        let conn = Connection::open(chat_path(&store, &classical.id)?)?;
+        insert_context_checkpoint(&conn, &checkpoint)?;
+        drop(conn);
         let mut episode = ContextEpisode {
             id: "lcm-episode".into(),
             session_id: lcm.id.clone(),
@@ -242,7 +245,7 @@ fn deleting_serving_keeps_classical_and_lcm_derived_records_and_original_history
             created_at: DATE.into(),
             chapter_id: String::new(),
         };
-        store.save_episode(&episode, None)?;
+        store.save_episode_with_events(&episode, None, &[])?;
         episode.chapter_id = store.context_episodes(&lcm.id)?[0].chapter_id.clone();
         for (session, summary) in [
             (&classical, checkpoint.summary.as_str()),

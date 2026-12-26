@@ -824,6 +824,8 @@ Release note: **stores and configs written by older versions are no longer read.
 
 2026-11-13: two more leftovers are removed on the same rule. The rewind checkpoint sweep (`Store::sweep_legacy_checkpoints`, `rewind::install_checkpoint_sweep`, the chat-open hook registry it used, the `unrestorable` checkpoint mark and the rewind refusal on a missing upgrade marker) is gone: checkpoint rows from the earlier attachment layout are not migrated. Matching of old-format reminder and host-notice text is gone too (`DeliveryMarker.legacy`, `ReminderMetadata.legacy_sources`, `Store::reminder_legacy_eligible` and the two migration watermarks): delivery recovery reads structured reminder metadata only, so unannotated `[host notice]` records from older versions are not counted as delivered (and the typed-user prefix fallback): a user message with no origin now counts as typed, and the `Task:`/`Explicit context` text guess is gone. Current: [rewind](rewind.md), [prefix-cache-design](prefix-cache-design.md).
 
+2026-12-26: the old context writers are removed with the single-stage compactor: `Store::save_context_checkpoint`, `Store::save_episode`, the decision usage loop and the `ContextDecision`/`DecisionKind` types are gone; stored checkpoints and episodes stay readable with `save_episode_with_events` and the unchanged schema.
+
 ## Closed-chapter summaries are capped in the served view (2026-11-12)
 
 Closed chapters had no bound on count or total size, so a long session's served view grew by a whole summary per chapter. `context.lcm.chapter_budget_percent` (default 10, `0` = off) now limits the closed-chapter summaries to that percent of the view threshold. When over, the oldest chapters' summaries are left out of the view, oldest first; the newest closed chapter always stays. Only whole closed-chapter summaries are cut. A left-out chapter keeps its index row, marked as left out, and its originals stay reachable through the history tools. The cut is computed when a view is built at apply and is not stored, so it adds no prompt-cache change beyond what apply already causes. Current: [LCM contract](lcm-contract.md), [config](config.md).
@@ -940,3 +942,11 @@ The two-level episode/chapter machinery, background episode worker, and `context
 ## 2026-12-26: web search and fetch are removed for now
 
 `web_search`, `web_fetch`, the `research` child profile and the `bubblepaw-net` crate are gone: it is too early for them, and Core is being slimmed down before it gets an extension interface. MCP servers can still provide web access. An old `[web]` table is ignored with one warning, and a saved toolset that names `category:web` still loads and matches nothing. The `--web`, `--web-search` and `--web-expose` flags are now errors. Provider key variables must end in `_API_KEY`, `_KEY` or `_TOKEN`, because the extra allowlist lived in `[web]`.
+
+## 2026-12-26: unused session read and fork host methods removed
+
+`session.view`, `session.sidebar`, `session.fork` and `history.messages` are removed from the host API together with the disposable views cache; `Store::fork`, `Store::messages_before` and `Store::snapshot` remain for their other callers.
+
+## 2026-12-26: unused host-API service methods are removed
+
+`providers.save`, `providers.remove`, `providers.test`, `providers.reload`, `environment.inspect`, `environment.control`, `process.background`, `process.list`, `attachments.add`, `attachments.read`, `artifacts.list` and `artifacts.read` are gone from the host API. Their stores and tools stay, as do `providers.list`, `roles.set_main` and `config.set` for configuring providers. See [host API](host-api.md).

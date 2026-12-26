@@ -32,10 +32,6 @@ impl Store {
             .collect())
     }
 
-    /// Bounded metadata for ordinary host projections, filtering before the limit.
-    pub fn visible_session_summaries(&self, limit: usize) -> Result<Vec<SessionRecord>> {
-        self.session_summaries_impl(limit, true)
-    }
     /// Change a session's title; `updated_at` moves too.
     pub fn rename_session(&self, session_id: &str, title: impl Into<String>) -> Result<Session> {
         if let Some(store) = self.scoped(session_id)? {

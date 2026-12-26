@@ -1,4 +1,5 @@
 //! Synthetic cold-storage acceptance. No model or private transcript input.
+use crate::support::legacy_checkpoint::insert_context_checkpoint;
 use anyhow::Result;
 use bubblepaw_core::{
     ContextCheckpoint, ContextStrategy, ContextView, Message, ModelRequest, Role, Store,
@@ -26,16 +27,21 @@ fn dictionary_pins_survive_open_readers_and_expire_with_the_reader() -> Result<(
             })
             .collect();
         store.append_batch(&messages)?;
-        store.save_context_checkpoint(&ContextCheckpoint {
-            id: format!("pin-summary-{file}"),
-            session_id: root.id.clone(),
-            through_message_id: messages[23].id.clone(),
-            model: "synthetic".into(),
-            summary: "Synthetic summary".into(),
-            files_touched: vec![],
-            created_at: "2026-10-12T00:00:00Z".into(),
-            usage: None,
-        })?;
+        let conn = Connection::open(store.chat_path(&root.id)?.unwrap())?;
+        insert_context_checkpoint(
+            &conn,
+            &ContextCheckpoint {
+                id: format!("pin-summary-{file}"),
+                session_id: root.id.clone(),
+                through_message_id: messages[23].id.clone(),
+                model: "synthetic".into(),
+                summary: "Synthetic summary".into(),
+                files_touched: vec![],
+                created_at: "2026-10-12T00:00:00Z".into(),
+                usage: None,
+            },
+        )?;
+        drop(conn);
         assert!(store.compress_cold_messages(&root.id)? > 0);
         assert_eq!(store.messages(&root.id)?, messages);
         if file == 0 {
@@ -140,7 +146,9 @@ fn dictionary_rows_preserve_requests_view_references_and_hot_tail() -> Result<()
         created_at: "2026-10-12T00:00:00Z".into(),
         usage: None,
     };
-    store.save_context_checkpoint(&checkpoint)?;
+    let conn = Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &checkpoint)?;
+    drop(conn);
     let frontier = store.message_seq(&session.id, &messages[69].id)?;
     let mut summary = message(&session.id, 100);
     summary.role = Role::System;
@@ -305,7 +313,9 @@ fn completed_cold_pass_skips_covered_rows_and_invalidates_only_on_eligibility_ch
         created_at: "2026-10-12T00:00:00Z".into(),
         usage: None,
     };
-    store.save_context_checkpoint(&checkpoint)?;
+    let conn = Connection::open(store.chat_path(&root.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &checkpoint)?;
+    drop(conn);
     let mut view = ContextView {
         session_id: root.id.clone(),
         frontier: Some(store.message_seq(&root.id, &messages[79].id)?),
@@ -374,7 +384,9 @@ fn completed_cold_pass_skips_covered_rows_and_invalidates_only_on_eligibility_ch
     assert_eq!(commits + 1, store.storage_stats()?.chat_transaction_count);
     checkpoint.id = "replacement-summary-same-boundary".into();
     checkpoint.summary = "Replacement synthetic summary".into();
-    store.save_context_checkpoint(&checkpoint)?;
+    let conn = Connection::open(store.chat_path(&root.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &checkpoint)?;
+    drop(conn);
     let commits = store.storage_stats()?.chat_transaction_count;
     store.compress_cold_messages_with_options(&root.id, changed)?;
     assert_eq!(commits + 1, store.storage_stats()?.chat_transaction_count);

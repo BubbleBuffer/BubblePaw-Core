@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 #[allow(unused_imports)]
 use crate::hook;
+use crate::legacy_checkpoint::insert_context_checkpoint;
 use hook::prepare_fresh;
 
 struct NoSummary;
@@ -107,7 +108,9 @@ async fn signed_http_request_bytes_match_after_dictionary_compression_and_archiv
     let session = store.create_session("synthetic wire")?;
     let messages: Vec<_> = (0..81).map(|index| message(&session.id, index)).collect();
     store.append_batch(&messages)?;
-    store.save_context_checkpoint(&checkpoint(&session.id, &messages[69].id))?;
+    let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &checkpoint(&session.id, &messages[69].id))?;
+    drop(conn);
     let (provider, captured, server) = server().await?;
     send(&provider, request(store.messages(&session.id)?)).await?;
     assert!(store.compress_cold_messages(&session.id)? > 40);
@@ -133,7 +136,9 @@ async fn frozen_runtime_request_skips_unreadable_cold_rows_and_keeps_exact_wire_
     let messages: Vec<_> = (0..81).map(|index| message(&session.id, index)).collect();
     store.append_batch(&messages)?;
     let checkpoint = checkpoint(&session.id, &messages[69].id);
-    store.save_context_checkpoint(&checkpoint)?;
+    let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &checkpoint)?;
+    drop(conn);
     let mut summary = message(&session.id, 100);
     summary.id = "context:synthetic-summary".into();
     summary.role = Role::System;

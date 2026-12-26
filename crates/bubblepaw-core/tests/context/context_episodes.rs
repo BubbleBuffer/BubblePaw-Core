@@ -1,6 +1,7 @@
 #[path = "context_episodes/facts.rs"]
 mod facts;
 use crate::support;
+use crate::support::legacy_checkpoint::insert_context_checkpoint;
 use anyhow::Result;
 use bubblepaw_core::{
     ContextCheckpoint, ContextEpisode, ContextView, InputKind, Message, MessageOrigin, Role,
@@ -19,10 +20,11 @@ async fn context_views_replace_atomically_freeze_restart_and_start_empty_on_fork
     let session = store.create_session("views")?;
     let history = canonical_history(&store, &session.id, 3).await?;
     let canonical = serde_json::to_value(&history)?;
-    store.save_episode(&episode(&session.id, 1, &history[..2]), None)?;
-    store.save_episode(
+    store.save_episode_with_events(&episode(&session.id, 1, &history[..2]), None, &[])?;
+    store.save_episode_with_events(
         &episode(&session.id, 2, &history[2..4]),
         Some(&history[1].id),
+        &[],
     )?;
     let seq = store.message_seq(&session.id, &history[1].id)?;
     assert_eq!(
@@ -136,7 +138,6 @@ async fn context_views_replace_atomically_freeze_restart_and_start_empty_on_fork
     assert!(store.context_chapters(&fork.id)?.is_empty());
     assert!(store.context_episodes(&fork.id)?.is_empty());
     assert!(store.context_subject_chapters(&fork.id)?.is_empty());
-    assert!(store.context_decisions(&fork.id)?.is_empty());
     drop(store);
     let reopened = Store::open(&path)?;
     assert_eq!(
@@ -166,7 +167,7 @@ async fn scripted_two_hundred_episodes_and_twenty_views_have_bounded_storage() -
         let mut next = episode(&session.id, ordinal, &history[start..start + 2]);
         next.summary = "S".repeat(8_000);
         let prev = start.checked_sub(1).map(|index| history[index].id.as_str());
-        store.save_episode(&next, prev)?;
+        store.save_episode_with_events(&next, prev, &[])?;
         if ordinal % 10 == 0 {
             let mut prefix = history[0].clone();
             prefix.content = bubblepaw_core::text_blocks("P".repeat(96_000));
@@ -293,13 +294,13 @@ async fn episodes_extend_reopen_fork_and_reject_invalid_ranges_atomically() -> R
 
     let before = store.storage_stats()?.chat_transaction_count;
     let first = episode(&session.id, 1, &history[..2]);
-    store.save_episode(&first, None)?;
+    store.save_episode_with_events(&first, None, &[])?;
     assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
 
     let next = episode(&session.id, 2, &history[2..4]);
     let baseline = persisted_context(&store, &session.id)?;
     let reject = |bad: &ContextEpisode, prev: Option<&str>| -> Result<()> {
-        assert!(store.save_episode(bad, prev).is_err());
+        assert!(store.save_episode_with_events(bad, prev, &[]).is_err());
         assert_eq!(persisted_context(&store, &session.id)?, baseline);
         assert_eq!(store.storage_stats()?.chat_transaction_count, before + 1);
         Ok(())
@@ -332,7 +333,7 @@ async fn episodes_extend_reopen_fork_and_reject_invalid_ranges_atomically() -> R
     bad.title = "first\nsecond".into();
     reject(&bad, Some(&history[1].id))?;
 
-    store.save_episode(&next, Some(&history[1].id))?;
+    store.save_episode_with_events(&next, Some(&history[1].id), &[])?;
     assert_eq!(
         store.episode_coverage_token(&session.id)?,
         Some(history[3].id.clone())
@@ -364,9 +365,9 @@ async fn episode_coverage_can_start_after_checkpoint_and_closed_legacy_chapters(
         created_at: history[1].created_at.clone(),
         usage: None,
     };
-    store.save_context_checkpoint(&checkpoint)?;
-    // Seed a closed legacy subject chapter to verify save_episode adds an open FK placeholder.
+    // Seed a closed legacy subject chapter to verify episode writes add an open FK placeholder.
     let conn = rusqlite::Connection::open(store.chat_path(&session.id)?.unwrap())?;
+    insert_context_checkpoint(&conn, &checkpoint)?;
     let closed_json = serde_json::json!({
         "id": "closed-1",
         "session_id": session.id,
@@ -387,9 +388,10 @@ async fn episode_coverage_can_start_after_checkpoint_and_closed_legacy_chapters(
     )?;
     drop(conn);
 
-    store.save_episode(
+    store.save_episode_with_events(
         &episode(&session.id, 1, &history[2..4]),
         Some(&history[1].id),
+        &[],
     )?;
     let chapters = store.context_subject_chapters(&session.id)?;
     assert_eq!(chapters.len(), 2);

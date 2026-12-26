@@ -382,15 +382,13 @@ optional: embedding the Rust library requires no process boundary.
 {"jsonrpc":"2.0","id":2,"method":"run.start","params":{"session_id":"SESSION_ID","text":"Read README.md"}}
 ```
 
-Methods, grouped (24 in all):
+Methods, grouped (20 in all):
 
 - Host: `initialize`, `config.reload`, `storage.stats`, `shutdown`
 - Sessions: `session.open`, `session.list`, `session.state`, `session.rename`,
   `session.rewind`, `session.compact`, `session.delete`
 - Events: `events.after`
 - Runs: `run.start`, `run.resume`, `run.steer`, `run.follow_up`, `run.cancel`
-- Environments and processes: `environment.inspect`, `environment.control`,
-  `process.list`, `process.background`
 - Approvals and questions: `approval.list`, `approval.decide`, `question.answer`
 
 Tool calls that wait for a person are described in [approvals](docs/approvals.md).

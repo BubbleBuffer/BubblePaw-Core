@@ -261,7 +261,6 @@ pub(super) async fn execute(
     ctx.live_config = Some(live_config.clone());
     ctx.agents = Some(agents.clone());
     ctx.repl = Some(repl.clone());
-    ctx.artifacts = Some(artifacts.clone());
     ctx.input_files = Some(input_files.clone());
     ctx.processes = Some(processes.clone());
     ctx.questions = Some(questions.clone());

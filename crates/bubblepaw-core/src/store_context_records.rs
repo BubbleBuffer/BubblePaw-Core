@@ -186,10 +186,6 @@ impl Store {
         self.context_records("context_subject_chapters", "ordinal", session_id)
     }
 
-    pub fn context_decisions(&self, session_id: &str) -> Result<Vec<ContextDecision>> {
-        self.context_records("context_decisions", "episode_ordinal,rowid", session_id)
-    }
-
     fn context_records<T: serde::de::DeserializeOwned>(
         &self,
         table: &str,
@@ -261,66 +257,5 @@ impl Store {
             )?)
         };
         Ok((ordinal, last, token))
-    }
-
-    /// Replace the session's checkpoint atomically, without deleting or copying history.
-    pub fn save_context_checkpoint(&self, checkpoint: &ContextCheckpoint) -> Result<()> {
-        if let Some(store) = self.scoped(&checkpoint.session_id)? {
-            return store.save_context_checkpoint(checkpoint);
-        }
-        anyhow::ensure!(!checkpoint.id.trim().is_empty(), "Checkpoint ID is empty");
-        anyhow::ensure!(
-            !checkpoint.session_id.trim().is_empty(),
-            "Checkpoint session ID is empty"
-        );
-        anyhow::ensure!(
-            !checkpoint.through_message_id.trim().is_empty(),
-            "Checkpoint cutoff is empty"
-        );
-        anyhow::ensure!(
-            !checkpoint.model.trim().is_empty(),
-            "Checkpoint model is empty"
-        );
-        anyhow::ensure!(
-            !checkpoint.summary.trim().is_empty() && checkpoint.summary.len() <= 64 * 1024,
-            "Checkpoint summary must be nonempty and at most 65536 bytes"
-        );
-        self.write_context(|tx| {
-            let cutoff: Option<i64> = tx.query_row(
-                "SELECT seq FROM messages WHERE session_id=?1 AND message_id=?2",
-                params![checkpoint.session_id, checkpoint.through_message_id],
-                |row| row.get(0),
-            ).optional()?;
-            let cutoff = cutoff.context("Checkpoint cutoff does not belong to the session")?;
-            let session = Self::session_from_connection(tx, &checkpoint.session_id)?;
-            if session.context_strategy == ContextStrategy::Classical {
-                Self::validate_complete_frontier(tx, &checkpoint.session_id, cutoff)?;
-            }
-            let previous: Option<i64> = tx.query_row(
-                "SELECT through_message_seq FROM context_checkpoints WHERE session_id=?1",
-                [&checkpoint.session_id],
-                |row| row.get(0),
-            ).optional()?;
-            anyhow::ensure!(previous.is_none_or(|previous| cutoff >= previous), "Checkpoint cutoff cannot regress");
-            // Chapters and episodes start after the legacy cutoff, freezing it.
-            let chapters: i64 = tx.query_row(
-                "SELECT (SELECT COUNT(*) FROM context_chapters WHERE session_id=?1)+(SELECT COUNT(*) FROM context_episodes WHERE session_id=?1)",
-                [&checkpoint.session_id],
-                |row| row.get(0),
-            )?;
-            anyhow::ensure!(chapters == 0, "Legacy checkpoint is frozen once context chapters or episodes exist");
-            // Preserve the previous immutable summary before replacing the latest pointer.
-            Self::archive_current_checkpoint(tx, &checkpoint.session_id)?;
-            let hash = Self::archive_checkpoint(tx, checkpoint)?;
-            let mut data = serde_json::to_value(checkpoint)?;
-            data["summary"] = serde_json::Value::String(String::new());
-            data["_summary_blob"] = serde_json::Value::String(hash);
-            let data = serde_json::to_string(&data)?;
-            tx.execute(
-                "INSERT INTO context_checkpoints(session_id,id,through_message_seq,data) VALUES(?1,?2,?3,?4) ON CONFLICT(session_id) DO UPDATE SET id=excluded.id,through_message_seq=excluded.through_message_seq,data=excluded.data",
-                params![checkpoint.session_id, checkpoint.id, cutoff, data],
-            )?;
-            Ok(())
-        })
     }
 }

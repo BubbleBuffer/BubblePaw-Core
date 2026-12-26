@@ -171,27 +171,6 @@ pub fn history(ctx: &HostCtx, input: SessionHistoryParams) -> Result<HistoryPage
         next_seq,
     })
 }
-pub fn messages(ctx: &HostCtx, input: HistoryParams) -> Result<MessagesPage, HostError> {
-    ctx.ensure_read_session(&input.session_id)?;
-    let limit = input.limit.unwrap_or(100);
-    if !(1..=200).contains(&limit) {
-        return Err(HostError::invalid("Limit must be between 1 and 200"));
-    }
-    let rows = ctx
-        .store
-        .messages_before(&input.session_id, input.before.as_deref(), limit + 1)?
-        .ok_or_else(|| HostError::invalid("Unknown before message id"))?;
-    let has_more = rows.len() > limit;
-    let messages = rows
-        .into_iter()
-        .skip(usize::from(has_more))
-        .map(|(_, mut m)| {
-            m.provider_state = None;
-            m
-        })
-        .collect();
-    Ok(MessagesPage { messages, has_more })
-}
 pub fn archive(ctx: &HostCtx, input: SessionParams) -> Result<ArchiveResult, HostError> {
     ctx.ensure_session(&input.session_id)?;
     let (changed, worktrees) = crate::worktrees::archive_chat(&ctx.store, &input.session_id)?;

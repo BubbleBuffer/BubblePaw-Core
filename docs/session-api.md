@@ -221,7 +221,7 @@ suggested answers. The original tool call returns the answered question object.
 One unanswered question is allowed per session. Question and answer text are
 bounded to 16 KiB; options to 16 strings of at most 1024 bytes each.
 
-`session.state` and the web `SessionView` expose `todo` (default `[]`) and
+`session.state` exposes `todo` (default `[]`) and
 `question` (pending object or `null`). A durable `host_state_changed {key,
 value}` event carries `key: "todo"` or `key: "question"` for each change,
 including question resolution/cancellation. Clients can resnapshot after it.
@@ -575,15 +575,11 @@ result shown; errors are JSON-RPC errors. Host commands typed as the text of
   message whose tool returned it (data for interfaces; additive, never sent to a model).
 - `events.after {after?, session_id?, limit?}`: `{events, last_seq, resync}`, at most
   1000 events per call (see Catching up).
-- `environment.inspect {session_id}` and `environment.control {session_id, control}`
-  (`control` defaults to `{action: "inspect"}`).
 - `run.start {session_id, text, options?, script?, client?}`: the admitted run.
 - `run.resume {session_id, options?, client?}`: the admitted run.
 - `run.steer {session_id, text, client?}` and `run.follow_up {session_id, text, client?}`:
   the queued input.
 - `run.cancel {session_id, client?}`: `{requested}`.
-- `process.list {session_id}` and `process.background {session_id, handle}`: the
-  process jobs, and the backgrounded process snapshot.
 - `approval.list {session_id}`: pending approvals.
 - `approval.decide {approval_id, decision, reason?, client?}`: the decided approval.
 - `question.answer {session_id, question_id, text, client?}`: `{question, live}`.
@@ -742,7 +738,7 @@ Each totals object contains `tokens` (`input_tokens`, `output_tokens`,
 `recorded_entries`, `entries_without_usage`, `entries_without_pricing`,
 `estimated_cost_usd` and `partial`. Cache input counts are subsets of input;
 reasoning counts are subsets of output. Run totals and the runner's separately
-recorded episode, chapter, decision and latest rolling-checkpoint usage are
+recorded episode, chapter and latest rolling-checkpoint usage are
 included. The runner's context policies do not duplicate summary usage into run
 totals. Failed and cancelled runs retain usage from their accepted responses
 and known usage carried by classified provider errors. Malformed billable
@@ -790,7 +786,7 @@ it, and a tool result's budget footer ("N tool calls left") is a text block afte
 the images. An image block is `{"type":"image","image":{"id","session_id","mime_type","bytes"}}`.
 Image bytes are never part of a message and never cross the host protocol; the
 runner reads them from the attachment store when it builds a provider request.
-Every host method that returns messages (`session.history`, `history.messages`,
+Every host method that returns messages (`session.history`,
 `history.range`, session snapshots and events) uses the list form. Inputs are
 unchanged: `session.start`, `session.steer` and the other methods that take
 text still take plain strings. Clients that read `content` as a string must read

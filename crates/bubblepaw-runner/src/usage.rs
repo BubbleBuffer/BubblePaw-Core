@@ -336,13 +336,6 @@ fn own_usage(store: &Store, session: &str, settings: &UsageSettings) -> Result<C
             own.record(&model, chapter.usage.as_ref(), None);
         }
     }
-    for decision in store.context_decisions(session)? {
-        own.record(
-            &decision.model,
-            decision.usage.as_ref(),
-            instant(&decision.created_at),
-        );
-    }
     if let Some(checkpoint) = store.context_checkpoint(session)? {
         own.record(
             &checkpoint.model,

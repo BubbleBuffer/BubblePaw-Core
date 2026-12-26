@@ -42,10 +42,6 @@ pub struct ProviderGeneration {
 }
 
 impl ProviderGeneration {
-    pub(crate) fn id(&self) -> u64 {
-        self.id
-    }
-
     /// Why the main model's route cannot serve a request, or `None` when it can.
     /// An unavailable generation still answers configuration and read methods.
     pub fn unavailable(&self) -> Option<&NoProviderConfigured> {

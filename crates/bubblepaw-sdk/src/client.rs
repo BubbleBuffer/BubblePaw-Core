@@ -262,7 +262,7 @@ impl Client {
     /// never do, and `open` and `open_configured` return one that embedded the
     /// host (`false`) or found its owner (`true`). An attached client's
     /// `close` ends its own session only, and a host that has no provider yet
-    /// is configured through `providers.*` calls on either kind of client.
+    /// is configured through `config.set` and `roles.set_main` calls on either kind of client.
     pub fn is_attached(&self) -> bool {
         #[cfg(feature = "host")]
         {

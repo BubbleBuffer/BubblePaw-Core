@@ -34,8 +34,8 @@ Mutations continue to enforce the execution workspace regardless of read scope.
 Embedders can set the context's read scope explicitly; HTTP embedders can override
 its default with `WebServices.read_scope`.
 
-Workspace-filtered search and sidebar retain the existing bounded global query
-and ordering, then filter its results. A page can therefore contain fewer rows
+Workspace-filtered search retains the existing bounded global query
+and ordering, then filters its results. A page can therefore contain fewer rows
 when other projects occupy the query window. Session-list filtering happens
 before pagination.
 
@@ -53,7 +53,7 @@ re-exported through the SDK's `host_api` module.
 
 Profiles are cumulative: `Read` permits reads, `Edit` also permits model runs,
 session changes and approval/question answers, and `Full` also permits provider
-and configuration changes, process/environment control and deletion. All local
+and configuration changes and deletion. All local
 adapters pass `Full`. A profile refusal uses JSON-RPC code `-32003` and HTTP 403
 before a handler can perform effects. A later remote adapter can supply the paired
 device's profile without introducing another host implementation.
@@ -68,10 +68,6 @@ device's profile without introducing another host implementation.
 | `providers.key.get` | Read |
 | `providers.key.set` | Full |
 | `providers.key.remove` | Full |
-| `providers.save` | Full |
-| `providers.remove` | Full |
-| `providers.test` | Full |
-| `providers.reload` | Full |
 | `roles.set_main` | Full |
 | `mcp.servers.list` | Read |
 | `mcp.auth.start` | Full |
@@ -87,8 +83,6 @@ device's profile without introducing another host implementation.
 | `workspace_trust.revoke` | Full; local callers only |
 | `session.open` | Edit |
 | `session.list` | Read |
-| `session.view` | Read |
-| `session.sidebar` | Read |
 | `session.rename` | Edit |
 | `session.rewind` | Edit |
 | `session.compact` | Edit |
@@ -96,7 +90,6 @@ device's profile without introducing another host implementation.
 | `session.archive` | Edit |
 | `session.unarchive` | Edit |
 | `session.search` | Read |
-| `session.fork` | Edit |
 | `session.state` | Read |
 | `session.history` | Read |
 | `todo.list` | Read |
@@ -108,9 +101,6 @@ device's profile without introducing another host implementation.
 | `context.summary` | Read |
 | `context.events` | Read |
 | `history.range` | Read |
-| `history.messages` | Read |
-| `environment.inspect` | Read |
-| `environment.control` | Full |
 | `run.start` | Edit |
 | `run.resume` | Edit |
 | `run.steer` | Edit |
@@ -119,16 +109,10 @@ device's profile without introducing another host implementation.
 | `run.wait` | Read |
 | `panel.act` | Edit |
 | `child.cancel` | Edit |
-| `process.background` | Full |
-| `process.list` | Read |
 | `approval.list` | Read |
 | `approval.decide` | Edit |
 | `question.answer` | Edit |
 | `question.answer_child` | Edit |
-| `attachments.add` | Edit |
-| `attachments.read` | Read |
-| `artifacts.list` | Read |
-| `artifacts.read` | Read |
 | `tools.list` | Read |
 | `skills.list` | Read |
 | `storage.stats` | Read |
@@ -341,8 +325,7 @@ SSE events named `mcp.server` on `/api/events`.
 ## Capability modules
 
 The modules under `host_api/` separate sessions, runs, approvals, questions,
-providers, context, processes, events, environments, attachments, forks, artifacts
-and configuration, plus bounded session views and their SQLite cache. `HostCtx` contains the harness/store/workspace and optional
+providers, context, events and configuration. `HostCtx` contains the harness/store/workspace and optional
 host services. Reduced hosts expose the same table and return a shared error
 when a required service is unavailable. `HostCtx::for_store` creates an offline
 context for store commands without starting providers or MCP servers.

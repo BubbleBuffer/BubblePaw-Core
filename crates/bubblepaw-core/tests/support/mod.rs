@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+#[path = "legacy_checkpoint.rs"]
+pub mod legacy_checkpoint;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bubblepaw_core::{

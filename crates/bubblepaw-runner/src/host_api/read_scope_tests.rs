@@ -21,26 +21,18 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     store.update_host_state(&child.id, "fixture", "question", |_| {
         Ok(json!({"id":"pending","status":"pending","text":"foreign question","options":[],"parent_session_id":foreign.id}))
     })?;
-    let mut scoped = HostCtx::for_store(store, &a);
-    scoped.views = Some(Arc::new(std::sync::Mutex::new(views::ServingView::new()?)));
+    let scoped = HostCtx::for_store(store, &a);
     let params = json!({"session_id":foreign.id,"id":"missing","kind":"episode","limit":10});
     for method in [
         "session.state",
-        "session.view",
         "session.history",
-        "history.messages",
         "context.view",
         "context.structure",
         "context.summary",
         "context.events",
         "history.range",
-        "environment.inspect",
-        "process.list",
         "approval.list",
         "todo.list",
-        "attachments.read",
-        "artifacts.list",
-        "artifacts.read",
         "events.after",
         "run.wait",
     ] {
@@ -72,12 +64,8 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
         foreign.id
     );
     assert_eq!(
-        read(&host, "session.view", json!({"session_id":foreign.id})).await?["view"]["session"]["id"],
-        foreign.id
-    );
-    assert_eq!(
-        read(&host, "process.list", json!({"session_id":foreign.id})).await?,
-        json!({"jobs":[]})
+        read(&host, "approval.list", json!({"session_id":foreign.id})).await?,
+        json!([])
     );
     assert_eq!(
         read(
@@ -104,7 +92,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     let mut diff_ws = scoped.clone();
     diff_ws.workspace = b;
     assert_eq!(
-        read(&diff_ws, "process.list", json!({"session_id":foreign.id}))
+        read(&diff_ws, "approval.list", json!({"session_id":foreign.id}))
             .await
             .unwrap_err()
             .http_status(),
@@ -112,7 +100,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     );
 
     assert_eq!(
-        read(&host, "session.sidebar", json!({}))
+        read(&host, "session.list", json!({}))
             .await?
             .as_array()
             .unwrap()
@@ -120,7 +108,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
         4
     );
     assert_eq!(
-        read(&scoped, "session.sidebar", json!({}))
+        read(&scoped, "session.list", json!({}))
             .await?
             .as_array()
             .unwrap()
@@ -144,7 +132,7 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     assert_eq!(ids, expected);
     assert!(next["next_cursor"].is_null());
     assert_eq!(
-        read(&host, "session.sidebar", json!({}))
+        read(&host, "session.list", json!({}))
             .await?
             .as_array()
             .unwrap()
@@ -336,7 +324,7 @@ async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without
     let first = Message::new(&own.id, Role::User, "question".into());
     let last = Message::new(&own.id, Role::Assistant, "answer".into());
     store.append_batch(&[first.clone(), last.clone()])?;
-    store.save_episode(
+    store.save_episode_with_events(
         &ContextEpisode {
             id: "episode".into(),
             session_id: own.id.clone(),
@@ -355,6 +343,7 @@ async fn context_reads_reject_cross_session_summaries_and_invalid_ranges_without
             chapter_id: String::new(),
         },
         None,
+        &[],
     )?;
     let ctx = HostCtx::for_store(store.clone(), root.path());
     let summary = json!({"session_id":own.id,"kind":"episode","id":"episode"});

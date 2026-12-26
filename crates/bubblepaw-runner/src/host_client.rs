@@ -34,7 +34,7 @@ pub enum ClientError {
     },
     /// The call needs a model and the host has no usable provider for the main
     /// model's route (`-32004`). The message names the config keys and host
-    /// methods (`providers.*`, `roles.*`) that configure one; the host stays up
+    /// methods (`config.set`, `roles.set_main`) that configure one; the host stays up
     /// and the same client can configure a provider and retry.
     NoProviderConfigured { message: String },
     /// The session ended before the reply arrived. The request may have run;

@@ -3,15 +3,11 @@
 #[cfg(test)]
 mod approval_tests;
 pub mod approvals;
-pub mod artifacts;
-pub mod attachments;
 pub mod catalog;
 pub mod config;
 pub mod context;
-pub mod environments;
 mod error;
 pub mod events;
-pub mod fork;
 pub mod mcp;
 pub mod panels;
 mod params;
@@ -19,9 +15,6 @@ mod read_scope;
 pub use read_scope::ReadScope;
 #[cfg(test)]
 mod panel_tests;
-pub mod processes;
-#[cfg(test)]
-mod provider_tests;
 pub mod providers;
 pub mod questions;
 #[cfg(test)]
@@ -40,10 +33,6 @@ pub mod sessions;
 #[cfg(test)]
 mod tests;
 pub mod trust;
-#[cfg(test)]
-mod view_tests;
-pub mod views;
-mod views_cache;
 
 use bubblepaw_core::{ContextStrategy, Harness, RootStoragePolicy, Store};
 pub use error::HostError;
@@ -81,12 +70,10 @@ pub struct HostCtx {
     pub live_config: Option<Arc<crate::live_config::LiveConfig>>,
     pub agents: Option<Arc<crate::agents::AgentTools>>,
     pub repl: Option<Arc<crate::codemode::CodeMode>>,
-    pub artifacts: Option<Arc<crate::artifacts::ArtifactStore>>,
     pub input_files: Option<Arc<crate::input_files::InputFiles>>,
     pub processes: Option<Arc<crate::tools::ProcessTools>>,
     pub questions: Option<Arc<crate::question::QuestionTools>>,
     pub wake: Option<Arc<crate::wake::WakeCoordinator>>,
-    pub views: Option<Arc<std::sync::Mutex<views::ServingView>>>,
 }
 
 impl HostCtx {
@@ -122,12 +109,10 @@ impl HostCtx {
             live_config: None,
             agents: None,
             repl: None,
-            artifacts: None,
             input_files: None,
             processes: None,
             questions: None,
             wake: None,
-            views: None,
         }
     }
     pub(crate) fn active_providers(&self) -> Option<&Arc<crate::provider::LiveProviderConfig>> {
@@ -207,7 +192,6 @@ enum Group {
     Runtime,
     Services,
     Events,
-    Views,
     Mcp,
     RemoteSettings,
     Trust,
@@ -234,10 +218,6 @@ methods! {
     ProvidersKeyGet => ("providers.key.get", Read, Services, None),
     ProvidersKeySet => ("providers.key.set", Full, Services, None),
     ProvidersKeyRemove => ("providers.key.remove", Full, Services, None),
-    ProvidersSave => ("providers.save", Full, Services, None),
-    ProvidersRemove => ("providers.remove", Full, Services, None),
-    ProvidersTest => ("providers.test", Full, Services, None),
-    ProvidersReload => ("providers.reload", Full, Services, None),
     RolesSetMain => ("roles.set_main", Full, Services, Some("roles.set_main")),
     McpServersList => ("mcp.servers.list", Read, Mcp, None),
     McpAuthStart => ("mcp.auth.start", Full, Mcp, None),
@@ -253,8 +233,6 @@ methods! {
     WorkspaceTrustRevoke => ("workspace_trust.revoke", Full, Trust, None),
     SessionOpen => ("session.open", Edit, Sessions, Some("sessions")),
     SessionList => ("session.list", Read, Sessions, Some("session.list.pagination")),
-    SessionView => ("session.view", Read, Views, None),
-    SessionSidebar => ("session.sidebar", Read, Views, None),
     SessionRename => ("session.rename", Edit, Runtime, None),
     SessionRewind => ("session.rewind", Edit, Runtime, Some("rewind")),
     SessionCompact => ("session.compact", Edit, Runtime, Some("compact")),
@@ -262,7 +240,6 @@ methods! {
     SessionArchive => ("session.archive", Edit, Sessions, None),
     SessionUnarchive => ("session.unarchive", Edit, Sessions, None),
     SessionSearch => ("session.search", Read, Sessions, None),
-    SessionFork => ("session.fork", Edit, Sessions, None),
     SessionState => ("session.state", Read, Sessions, None),
     SessionHistory => ("session.history", Read, Sessions, None),
     TodoList => ("todo.list", Read, Sessions, Some("todo")),
@@ -274,9 +251,6 @@ methods! {
     ContextSummary => ("context.summary", Read, Sessions, None),
     ContextEvents => ("context.events", Read, Sessions, None),
     HistoryRange => ("history.range", Read, Sessions, None),
-    HistoryMessages => ("history.messages", Read, Sessions, None),
-    EnvironmentInspect => ("environment.inspect", Read, Services, Some("environments")),
-    EnvironmentControl => ("environment.control", Full, Services, Some("codemode")),
     RunStart => ("run.start", Edit, Runtime, Some("tools")),
     RunResume => ("run.resume", Edit, Runtime, Some("paragraphs")),
     RunSteer => ("run.steer", Edit, Runtime, Some("steer")),
@@ -285,16 +259,10 @@ methods! {
     RunWait => ("run.wait", Read, Runtime, None),
     PanelAct => ("panel.act", Edit, Runtime, Some("panel")),
     ChildCancel => ("child.cancel", Edit, Runtime, Some("child.cancel")),
-    ProcessBackground => ("process.background", Full, Services, None),
-    ProcessList => ("process.list", Read, Services, Some("processes")),
     ApprovalList => ("approval.list", Read, Services, Some("approvals")),
     ApprovalDecide => ("approval.decide", Edit, Services, None),
     QuestionAnswer => ("question.answer", Edit, Runtime, Some("question")),
     QuestionAnswerChild => ("question.answer_child", Edit, Runtime, Some("question.answer_child")),
-    AttachmentsAdd => ("attachments.add", Edit, Services, None),
-    AttachmentsRead => ("attachments.read", Read, Services, None),
-    ArtifactsList => ("artifacts.list", Read, Services, Some("outputs")),
-    ArtifactsRead => ("artifacts.read", Read, Services, None),
     StorageStats => ("storage.stats", Read, Services, None),
     ToolsList => ("tools.list", Read, Services, None),
     SkillsList => ("skills.list", Read, Services, None),
@@ -342,12 +310,6 @@ async fn invoke(
         Group::Events => {
             let ctx = ctx.clone();
             tokio::task::spawn_blocking(move || events::after(&ctx, params))
-                .await
-                .map_err(|e| HostError::internal(e.to_string()))?
-        }
-        Group::Views => {
-            let ctx = ctx.clone();
-            tokio::task::spawn_blocking(move || views::command(&ctx, method, params))
                 .await
                 .map_err(|e| HostError::internal(e.to_string()))?
         }

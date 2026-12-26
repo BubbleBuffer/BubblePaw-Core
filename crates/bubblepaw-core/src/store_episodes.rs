@@ -2,15 +2,6 @@
 use super::*;
 
 impl Store {
-    /// Append one immutable summary episode atomically, verifying coverage contiguity.
-    pub fn save_episode(
-        &self,
-        episode: &ContextEpisode,
-        expected_previous_coverage: Option<&str>,
-    ) -> Result<()> {
-        self.save_episode_with_events(episode, expected_previous_coverage, &[])
-    }
-
     /// Append one immutable summary episode alongside its context events in one transaction.
     pub fn save_episode_with_events(
         &self,

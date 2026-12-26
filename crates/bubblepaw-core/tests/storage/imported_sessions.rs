@@ -56,7 +56,7 @@ fn imported_session_serves_summary_plus_tail_exports_provenance_and_compacts() -
     assert_eq!(served[1].id, "m4");
 
     // A view embeds the summary by reference, and a native episode compacts the tail.
-    store.save_episode(
+    store.save_episode_with_events(
         &ContextEpisode {
             id: "e1".into(),
             session_id: session.id.clone(),
@@ -75,6 +75,7 @@ fn imported_session_serves_summary_plus_tail_exports_provenance_and_compacts() -
             chapter_id: String::new(),
         },
         store.episode_coverage_token(&session.id)?.as_deref(),
+        &[],
     )?;
     let captured = ContextView {
         session_id: session.id.clone(),
