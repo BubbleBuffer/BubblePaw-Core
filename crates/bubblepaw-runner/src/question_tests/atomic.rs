@@ -74,6 +74,11 @@ async fn user_and_parent_answers_share_one_atomic_resolution_and_unicode_preview
         );
     }
 
+    // Recovery scans every session in the store. The children above that the
+    // user answered still have undelivered parent notices, so isolate the
+    // preview and single-delivery scenario from them.
+    let store = Store::in_memory()?;
+    let parent = store.create_session("parent")?.id;
     let uchild = store.fork(&parent, "unicode-child")?.id;
     let question = json!({
         "id": "saved-user-answer",
