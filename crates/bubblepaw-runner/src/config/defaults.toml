@@ -87,22 +87,6 @@ auto_wake = true
 wake_debounce_ms = 1500
 worker_retention_days = 7
 worker_keep_all = false
-[web]
-enabled = false
-search = ["deepseek", "ddg"]
-fetch_backend = ["direct"]
-key_env = "BRAVE_API_KEY"
-deepseek_key_env = "DEEPSEEK_API_KEY"
-deepseek_base_url = "https://api.deepseek.com/v1/tools"
-provider_key_envs = []
-allow_private = false
-user_agent = "BubblePaw/0.1"
-cache_ttl_secs = 86400
-cache_max_bytes = 67108864
-cooldown_secs = 300
-[web.expose]
-fetch = true
-search = true
 [mcp]
 [extensions]
 [delegate]

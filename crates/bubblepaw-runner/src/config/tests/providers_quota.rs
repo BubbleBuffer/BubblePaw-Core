@@ -1,4 +1,4 @@
-//! Config secret/credential redaction across providers, extensions, MCP, attach and web/crawl.
+//! Config secret/credential redaction across providers, extensions, MCP and attach.
 use super::*;
 
 #[test]
@@ -161,13 +161,11 @@ fn config_render_and_errors_redact_provider_extension_mcp_and_attach_secrets() {
             ("OPENAI_API_KEY".into(), "private-client-credential".into()),
             ("BP_FAKE_STEP_LOG".into(), "client-log".into()),
             ("ATTACH_MCP_TOKEN".into(), "private-mcp-credential".into()),
-            ("CRAWL4AI_API_TOKEN".into(), "client-crawl-token".into()),
             ("BUBBLEPAW_STORAGE__DATA_DIR".into(), "records".into()),
         ],
     );
     attach.cli = vec![
         Override::set("skills.dirs=['skills']").unwrap(),
-        Override::set("web.fetch_backend=['direct','crawl4ai:http://127.0.0.1:11235']").unwrap(),
         Override::set("mcp.servers.fixture.command='fixture'").unwrap(),
         Override::set("mcp.servers.fixture.env_from.TOKEN='ATTACH_MCP_TOKEN'").unwrap(),
         Override::set("mcp.servers.fixture.env_from.SHARED='OPENAI_API_KEY'").unwrap(),
@@ -188,10 +186,6 @@ fn config_render_and_errors_redact_provider_extension_mcp_and_attach_secrets() {
         assert_eq!(s.storage.data_dir, root.path().join("records"));
         assert_eq!(s.skills.dirs, vec![root.path().join("skills")]);
         assert_eq!(cfg.environment("CODEX_HOME"), None);
-        assert_eq!(
-            cfg.environment("CRAWL4AI_API_TOKEN").as_deref(),
-            Some("client-crawl-token")
-        );
         assert_eq!(
             s.providers["codex"].auth_file,
             Some(root.path().join("credentials/auth.json"))
@@ -229,94 +223,4 @@ fn config_render_and_errors_redact_provider_extension_mcp_and_attach_secrets() {
                 .any(|(k, _)| k == "OPENAI_API_KEY")
         );
     }
-}
-
-#[cfg(feature = "net")]
-#[test]
-fn web_and_crawl_credentials_are_redacted_and_rejected() {
-    use crate::net::SearchBackend;
-    use crate::provider::LiveProviderConfig;
-
-    let root = tempfile::tempdir().unwrap();
-    let file = root.path().join("web.toml");
-    write(
-        &file,
-        "[web]\nenabled=true\nsearch=['brave','deepseek']\n\
-         key_env='BUBBLEPAW_SYNTHETIC_BRAVE_SECRET'\n\
-         deepseek_key_env='BUBBLEPAW_SYNTHETIC_DEEPSEEK_SECRET'\n",
-    );
-    let mut opts = options_with_env(
-        root.path(),
-        vec![
-            (
-                "BUBBLEPAW_SYNTHETIC_BRAVE_SECRET".into(),
-                "never-render-brave".into(),
-            ),
-            (
-                "BUBBLEPAW_SYNTHETIC_DEEPSEEK_SECRET".into(),
-                "never-render-deepseek".into(),
-            ),
-        ],
-    );
-    opts.custom_file = Some(file);
-    let effective = EffectiveConfig::load(opts).unwrap();
-    let rendered = effective.render().unwrap();
-    assert!(rendered.contains("BUBBLEPAW_SYNTHETIC_BRAVE_SECRET"));
-    assert!(rendered.contains("BUBBLEPAW_SYNTHETIC_DEEPSEEK_SECRET"));
-    assert!(!rendered.contains("never-render-brave"));
-    assert!(!rendered.contains("never-render-deepseek"));
-    let web_cfg = effective
-        .settings()
-        .unwrap()
-        .web
-        .net_config_with_env(&|name| effective.environment(name))
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        web_cfg.search.as_slice(),
-        [
-            SearchBackend::Brave { api_key: b },
-            SearchBackend::DeepSeek { api_key: d, .. }
-        ] if b == "never-render-brave" && d == "never-render-deepseek"
-    ));
-
-    // Embedded credential keys and invalid URLs in [web] are rejected even when disabled.
-    for entry in [
-        "web.api_key=secret",
-        "web.deepseek_api_key=secret",
-        "web.deepseek_key_env=''",
-        "web.deepseek_base_url=file:///tmp/search",
-        "web.deepseek_base_url=https://user:secret@example.org",
-        "web.search=searxng:https://user:secret@example.org",
-        "web.fetch_backend=crawl4ai:https://user:secret@example.org",
-    ] {
-        let mut bad = options(root.path());
-        bad.cli = vec![Override::set(entry).unwrap()];
-        assert!(EffectiveConfig::load(bad).is_err(), "{entry}");
-    }
-
-    // LiveProviderConfig redacts CRAWL4AI_API_TOKEN from Debug and rejects invalid header tokens.
-    let crawl = |token: &str| {
-        let mut opts = options_with_env(
-            root.path(),
-            vec![("CRAWL4AI_API_TOKEN".into(), token.into())],
-        );
-        opts.cli = vec![
-            Override::set("model.main='demo/first'").unwrap(),
-            Override::set("providers.demo={kind='scripted'}").unwrap(),
-            Override::set("web.enabled=true").unwrap(),
-            Override::set("web.fetch_backend=['crawl4ai:https://example.com']").unwrap(),
-        ];
-        EffectiveConfig::load(opts).unwrap()
-    };
-    let live = LiveProviderConfig::new(crawl("invocation-fixture-token")).unwrap();
-    let debug = format!("{:?}", live.snapshot().net);
-    assert!(!debug.contains("invocation-fixture-token"), "{debug}");
-    let before = live.snapshot();
-    let error = live
-        .prepare(crawl("invalid\nfixture-private-token"))
-        .err()
-        .expect("invalid token header must fail preparation");
-    assert_eq!(error.to_string(), "invalid Crawl4AI API token header");
-    assert!(Arc::ptr_eq(&before, &live.snapshot()));
 }

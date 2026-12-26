@@ -37,7 +37,7 @@ Other agent hosts need a restart to pick up config changes. BubblePaw applies
 them inside a running session: a config edit by the user or by an agent takes
 effect on the next turn, or right away through a `reload` tool. This covers the
 everyday settings an agent might change mid-session: MCP servers, providers and
-roles, web backends, approval modes, agent settings and exec settings.
+roles, approval modes, agent settings and exec settings.
 
 BubblePaw is internal-only with no sandbox for now. Config changes have no
 approval gate or access control, whether an agent or the user makes them.
@@ -54,7 +54,7 @@ Permissions and auto mode are a separate, later topic. Keep it simple.
   - `notifications/tools/list_changed` is not handled
     (`protocol.rs:269-271`, `http.rs:561-567`).
 - **Config.** Layered TOML is loaded at startup (`config.rs:188`).
-  - Providers, roles and web backends already apply live through
+  - Providers and roles already apply live through
     `config.reload` and `POST /api/config/reload`, with no file watcher.
   - MCP, approval, agents, exec and extensions are restart-only and set
     `restart_needed` ([config](config.md)).
@@ -95,7 +95,7 @@ the model.
 
 Every live section is applied from the new config:
 
-- **Providers, roles and web:** the existing live apply. Session model reporting and
+- **Providers and roles:** the existing live apply. Session model reporting and
   context-window lookup use the current model.
 - **Context controls:** `context.window_tokens`, `context.compact_threshold_tokens`
   and `context.auto_summarize` apply to subsequent context preparation. Other
@@ -118,7 +118,7 @@ Every live section is applied from the new config:
   filters apply to registration and `list_changed` refreshes. Other servers
   keep running.
 
-Storage, extensions, web cache settings and the remaining context settings stay
+Storage, extensions and the remaining context settings stay
 restart-only. Context diff notices name each changed frozen key and mark it
 `restart needed`; changes to the three live context controls do not set that flag.
 `config.get` reads the accepted live snapshot for model, provider, read-only

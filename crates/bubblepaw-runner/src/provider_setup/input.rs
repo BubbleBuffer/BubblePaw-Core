@@ -32,10 +32,7 @@ pub(crate) fn loopback_url(base: &reqwest::Url) -> bool {
     })
 }
 /// Apply before reading any credential, including for providers loaded from disk.
-pub(super) fn validate_setup(
-    provider: &ProviderSettings,
-    allowed_key_envs: &[String],
-) -> ApiResult<()> {
+pub(super) fn validate_setup(provider: &ProviderSettings) -> ApiResult<()> {
     if let Some(base) = &provider.base_url {
         let base = reqwest::Url::parse(base).map_err(|_| bad())?;
         if !matches!(base.scheme(), "http" | "https")
@@ -61,12 +58,11 @@ pub(super) fn validate_setup(
         if !["_API_KEY", "_KEY", "_TOKEN"]
             .iter()
             .any(|suffix| name.ends_with(suffix))
-            && !allowed_key_envs.contains(name)
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "key_env {name} is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN, or be listed in [web] provider_key_envs"
+                    "key_env {name} is not an allowed key variable; names must end in _API_KEY, _KEY or _TOKEN"
                 ),
             ));
         }

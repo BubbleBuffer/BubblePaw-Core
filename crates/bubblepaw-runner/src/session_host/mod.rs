@@ -82,10 +82,6 @@ pub(super) async fn execute(
     macro_rules! diagnostic {
         ($($arg:tt)*) => { output.stderr(format!("{}\n", format_args!($($arg)*)))? };
     }
-    #[cfg(feature = "net")]
-    let web = settings
-        .web
-        .net_config_with_env(&|name| effective.environment(name))?;
     let mut tools = ToolRegistry::new();
     let processes = register_native_tools_with_exec(
         &mut tools,
@@ -208,10 +204,6 @@ pub(super) async fn execute(
             .with_scope(scope.clone())
             .with_output(output.clone()),
     );
-    #[cfg(feature = "net")]
-    let web_ref = web.as_ref();
-    #[cfg(not(feature = "net"))]
-    let web_ref = None;
     let agents = child_agent_host_live(
         store.clone(),
         model_provider.clone(),
@@ -220,7 +212,6 @@ pub(super) async fn execute(
         &live_config.child_harness_config(&config),
         &workspace,
         true,
-        web_ref,
         settings.agents.clone(),
         registry.clone(),
         processes.clone(),

@@ -48,7 +48,7 @@ Apps reach the host in one of three ways: BubblePaw Desktop starts it as a child
 | `bubblepaw-ai` | [crates/bubblepaw-ai](crates/bubblepaw-ai) | The model-facing layer: messages, requests, replies, streaming events and the `Provider` trait. It depends on no other crate of this workspace and knows no store, run or tool. `bubblepaw-core` re-exports it. |
 | `bubblepaw-agent` | [crates/bubblepaw-agent](crates/bubblepaw-agent) | The in-memory run loop and tool dispatcher: one run, its tools and the traits a host implements for storage, approval and live events. It depends only on `bubblepaw-ai` and knows no database or HTTP client; its API is unstable. `bubblepaw-core` re-exports it. |
 | `bubblepaw-core` | [crates/bubblepaw-core](crates/bubblepaw-core) | The library: a native agent loop with durable SQLite history and effects, transient presentation, approvals and context preparation. It has no provider, file-tool or product code. |
-| `bubblepaw-runner` | [crates/bubblepaw-runner](crates/bubblepaw-runner) | The `bubblepaw` binary and its library: provider adapters, workspace tools, CodeMode and the optional web host. Features: `web`, `bench`, `test-fixtures`. |
+| `bubblepaw-runner` | [crates/bubblepaw-runner](crates/bubblepaw-runner) | The `bubblepaw` binary and its library: provider adapters, workspace tools and CodeMode. Features: `host`, `delegate`, `test-fixtures`. |
 | `bubblepaw-mcp` | [crates/bubblepaw-mcp](crates/bubblepaw-mcp) | The host-owned MCP client over stdio and Streamable HTTP. |
 | `bubblepaw-process` | [crates/bubblepaw-process](crates/bubblepaw-process) | The process-tree helper. Each child starts in an owned tree: a process group on Unix, a kill-on-close job object on Windows. |
 | `bubblepaw-sdk` | [crates/bubblepaw-sdk](crates/bubblepaw-sdk) | Re-exports the core surface for Rust embedders and adds `HostBuilder`. |
@@ -109,8 +109,8 @@ bun test
 ```
 
 The same Rust commands work in PowerShell. Pushing a `v*` tag builds `bubblepaw` for
-Linux and Windows, with and without the `web` feature, and attaches the archives to a
-GitHub release (`.github/workflows/release.yml`). macOS is not tested. See
+Linux and Windows and attaches the archives to a GitHub release
+(`.github/workflows/release.yml`). macOS is not tested. See
 [verification](docs/verification.md) for how the project is checked and
 [decisions](docs/decisions.md) for the agreed boundaries.
 
@@ -196,24 +196,6 @@ in a build with that feature.
 | `remote tunnel` | `install` downloads the pinned `cloudflared` and checks its SHA-256; `login` runs `cloudflared tunnel login`; `token` stores a Cloudflare API token from stdin. |
 | `delegate` | Run one delegated assignment (Markdown with TOML front matter). |
 | `delegations report` | Cost per accepted outcome by category, class, model and route reason. |
-
-## Web search
-
-Enable native web access with `--web`. This adds `web_search`, `web_fetch` and
-the visible `research` child profile on the ordinary agents path. `--web-expose
-fetch,search` selects which of the two tools the parent gets. Research children
-inherit the parent's active run model and support follow-ups in the same saved
-session. Both tools share a disposable SQLite cache and persisted chat source IDs.
-See [web tools and agent profiles](docs/web.md) for configuration, embedding and
-address safety.
-
-Search backends are tried in the order of `web.search`, which defaults to
-`["deepseek", "ddg"]`. DeepSeek is skipped when `DEEPSEEK_API_KEY` is unset (the
-variable named by `web.deepseek_key_env`). DuckDuckGo (`ddg`) needs no setup, so
-search works with no keys at all. `--web-search <backend>` sets one backend
-instead: `searxng:<url>`, `brave` (reads `BRAVE_API_KEY`), `deepseek` or `ddg`.
-For an ordered list on the command line, use
-`--set 'web.search=["deepseek", "ddg"]'`.
 
 ## Configuration
 
@@ -306,8 +288,8 @@ State changes/reset produce compact model-context notices. `state.reset()` clear
 saved state data in the current cell. Independent reads/checks are encouraged to
 run together in JS batches, reducing model round trips.
 `tools.agent({task, context, profile})` starts a child with separate history/state.
-The default profile is `read-only`; `workspace` is available to writable hosts
-and `research` when web access is enabled. `wait({handle})` retrieves its final answer; the parent
+The default profile is `read-only`; `workspace` is available to writable hosts.
+`wait({handle})` retrieves its final answer; the parent
 can publish it with `text(result.text)`. Explicit workspace access, cancellation
 and background waits use the same JS API. Saved child chats use ordinary sessions;
 orchestration stays in the runner above the core harness.
@@ -325,8 +307,7 @@ and cause no database writes. Reconnecting refreshes saved state rather than
 replaying a durable stream log.
 
 Use `--read-only` for review-only workspace tools or `--provider demo` for an
-explicit scripted fixture. The web dependencies are optional; ordinary CLI and
-library builds do not need the server feature.
+explicit scripted fixture.
 
 ## Embed
 

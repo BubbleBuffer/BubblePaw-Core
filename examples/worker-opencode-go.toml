@@ -42,12 +42,7 @@ summary_target_tokens = 2000
 child_compact_threshold_tokens = 100000
 output_reserve_tokens = 16000
 
-[web]
-enabled = true
-deepseek_key_env = "DEEPSEEK_MODEL_API_KEY"
-search = ["deepseek", "ddg"]
-
 # Unattended worker: the caller authorizes the workspace task before launching.
-# For research without commands or edits, add --read-only.
+# For read-only work, add --read-only.
 [approvals]
 confirm = "allow"

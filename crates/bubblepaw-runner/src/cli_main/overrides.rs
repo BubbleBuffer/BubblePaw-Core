@@ -1,5 +1,5 @@
 //! Ordered CLI override extraction and layered config resolution.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use bubblepaw_runner::{
     cli::{Cli, ProviderChoice},
     config::{EffectiveConfig, Override},
@@ -62,25 +62,6 @@ pub(crate) fn config_overrides(
             }
             "--no-auto-summarize" => {
                 Some(Override::value("context.auto_summarize", T::Boolean(false)))
-            }
-            "--web" => Some(Override::value("web.enabled", T::Boolean(true))),
-            "--web-search" => Some(Override::value("web.search", T::String(value()?))),
-            "--web-expose" => {
-                let methods: Vec<String> =
-                    value()?.split(',').map(|s| s.trim().to_owned()).collect();
-                ensure!(
-                    methods
-                        .iter()
-                        .all(|m| matches!(m.as_str(), "fetch" | "search")),
-                    "web-expose accepts fetch and search"
-                );
-                for method in ["fetch", "search"] {
-                    overrides.push(Override::value(
-                        format!("web.expose.{method}"),
-                        T::Boolean(methods.iter().any(|m| m == method)),
-                    ));
-                }
-                None
             }
             "--read-only" => Some(Override::value("approvals.read_only", T::Boolean(true))),
             "--approve-all" => Some(Override::value(

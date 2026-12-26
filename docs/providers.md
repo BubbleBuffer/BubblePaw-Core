@@ -148,12 +148,6 @@ extension transport does not filter the list again; standalone `Provider`
 callers supply their desired declarations in `ModelRequest.tools`.
 See [execution modes and embedder APIs](codemode.md).
 
-With `--web`, the runner also registers always-shown `research` and `web_fetch`
-host capabilities; `web_search` requires explicit exposure. Their signatures
-appear in the generated JS reference. A research child can select another
-`provider/model` through its profile's model override; otherwise it inherits the
-parent's active run model, including a per-run override. See [web tools and profiles](web.md).
-
 ## Several providers
 
 - The harness holds a provider registry keyed by provider id (`codex`, `anthropic`, `claude-code`, `deepseek`, `scripted`). A model is named `provider/model`; a session has a default, and a run may override it.
@@ -577,9 +571,8 @@ The metadata is transient and does not enlarge saved provider state. See
 Offline tests in `structured_output.rs` and `provider_structured.rs` cover serde
 compatibility, nested validation, exact request shapes, effort defaults and
 overrides, ordinary-request omission, rejection before HTTP and mock typed
-round trips through all three adapters. The dedicated research-child probe in
-[thinking replay](thinking-tool-loop.md) also exercises native structured output
-live; the separate one-call smoke below remains unrun.
+round trips through all three adapters. The separate one-call smoke below remains
+unrun.
 
 Explicit opt-in acceptance (one paid model call, not run during offline gates):
 
@@ -699,9 +692,9 @@ Built 2026-10-19; live qualification pending (the limit error itself was seen li
 The runner's `provider::LiveProviderConfig` owns immutable generations. Embedders
 share its `Arc` as their `Provider`, bind setup with `ProviderSetup::with_live`,
 and bind each request through `HarnessConfig.provider_resolver`. Explicit
-`RunOptions.model` overrides stay pinned. `HttpEpisodeModels::from_live` and the
-live store-aware web helpers use the same generation; ordinary constructors
-remain available for fixed configurations. `AutoApprovalConfig.resolve` captures
+`RunOptions.model` overrides stay pinned. `HttpEpisodeModels::from_live` uses the
+same generation; ordinary constructors remain available for fixed
+configurations. `AutoApprovalConfig.resolve` captures
 one complete approver model/threshold configuration at each approval gate.
 
 Long-lived web and stdio hosts apply provider setup changes immediately. External
@@ -721,14 +714,13 @@ provider route and endpoint when recorded. A recorded different endpoint cannot
 receive those opaque artifacts; absent route tags inherit the current route while
 native adapter/model compatibility checks still apply.
 
-Startup and reload share web setup validation: HTTPS except machine loopback,
+Startup and reload share provider setup validation: HTTPS except machine loopback,
 base URLs without credentials/query/fragment, and key-variable identifiers ending
-in `_API_KEY`, `_KEY` or `_TOKEN` or explicitly allowed by `[web] provider_key_envs`.
-Named model roles (including effort and approver threshold) and web search/fetch
-backends, credential variable and cooldown also apply live. The runner's
-`LiveConfig` coordinates those generations with live approval, agents, exec,
-web exposure/policy and MCP inventory; core only provides generic turn/registry
-and policy hooks. Storage, context, web caches and extensions remain restart-only. See
+in `_API_KEY`, `_KEY` or `_TOKEN`.
+Named model roles (including effort and approver threshold) also apply live. The runner's
+`LiveConfig` coordinates those generations with live approval, agents, exec
+and MCP inventory; core only provides generic turn/registry
+and policy hooks. Storage, context and extensions remain restart-only. See
 [configuration](config.md#live-configuration-2026-10-14) and [live config](live-config.md)
 for exact scope and status fields.
 

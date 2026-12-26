@@ -41,8 +41,8 @@ impl ProviderSetup {
             .map_err(|_| bad())?;
         let _guard = self.0.files.lock().map_err(|_| io_error())?;
         let _update = self.0.provider_update_guard()?;
-        let settings = self.0.load()?.settings().map_err(|_| bad())?;
-        validate_setup(&provider, &settings.web.provider_key_envs)?;
+        self.0.load()?;
+        validate_setup(&provider)?;
         let mut doc = self.0.document()?;
         let lower = self.0.lower()?;
         for (field, clearing) in [

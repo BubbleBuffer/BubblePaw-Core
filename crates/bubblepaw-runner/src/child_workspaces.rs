@@ -78,9 +78,6 @@ pub(crate) fn install(
     config: &HarnessConfig,
     workspace: &Path,
     writable: bool,
-    #[cfg_attr(not(feature = "net"), allow(unused_variables))] live: Option<
-        Arc<crate::provider::LiveProviderConfig>,
-    >,
     root_processes: Arc<ProcessTools>,
 ) -> Result<()> {
     let weak_manager = Arc::downgrade(manager);
@@ -132,8 +129,7 @@ pub(crate) fn install(
                     rebind(current, &native)
                 }));
         }
-        #[cfg_attr(not(feature = "net"), allow(unused_mut))]
-        let mut profiles = workspace_profiles_with_agents(
+        let profiles = workspace_profiles_with_agents(
             store.clone(),
             provider.clone(),
             &bound,
@@ -143,21 +139,6 @@ pub(crate) fn install(
             writable,
             Some(&manager),
         )?;
-        #[cfg(feature = "net")]
-        if profile_name == "research" {
-            let default_web = crate::net::WebConfig::default();
-            let profile = crate::research::recursive_research_profile(
-                store.clone(),
-                provider.clone(),
-                &bound,
-                &repl,
-                &child_config,
-                &default_web,
-                live.clone(),
-                &manager,
-            )?;
-            profiles.push(profile);
-        }
         let profile = profiles
             .into_iter()
             .find(|profile| profile.name == profile_name)

@@ -32,10 +32,6 @@ sticks for that source session, avoiding repeated unavailable-free calls.
 Its API aliases can change upstream; successful calls do not attest a particular
 DeepSeek checkpoint.
 
-Search is enabled with DeepSeek first and DuckDuckGo fallback. This local profile
-reads `DEEPSEEK_MODEL_API_KEY`; the generic setting defaults to
-`DEEPSEEK_API_KEY`. Set `web.deepseek_key_env` to select another variable.
-
 Live qualification on 18 October: both Jev routes returned successful decisions.
 The free DeepSeek Flash route returned HTTP 403 `FreeTierError` for this client, so Go is
 the usable fallback. DeepSeek search initially returned HTTP 402
@@ -138,7 +134,7 @@ LCM operation modes and failures without enabling prompt/tool-content tracing.
 ## Remaining work
 
 - Built-in child profiles still inherit the parent's model. `read-only` and
-  `workspace` and web `research` inherit the optional root round limit; the
+  `workspace` inherit the optional root round limit; the
   default is unlimited. Named configurable child profiles would let one
   host route different worker jobs without launching separate processes.
 - LCM source, evidence, summary and serving allocations are now configurable in

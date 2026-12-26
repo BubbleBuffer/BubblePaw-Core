@@ -49,27 +49,13 @@ impl EffectiveConfig {
         environment.into_iter().collect()
     }
 
-    /// Credential names referenced outside `[mcp]`: provider and web keys,
-    /// plus the Crawl4AI token when that backend is configured.
+    /// Credential names referenced outside `[mcp]`: provider keys.
     fn non_mcp_environment_names(&self) -> BTreeSet<String> {
         let mut names = BTreeSet::new();
         if let Value::Table(table) = &self.value {
             for (key, value) in table.iter().filter(|(key, _)| key.as_str() != "mcp") {
                 collect_key_names(value, key, &mut names);
             }
-        }
-        if self
-            .value("web.fetch_backend")
-            .is_some_and(|backend| match backend {
-                Value::String(backend) => backend.starts_with("crawl4ai:"),
-                Value::Array(backends) => backends
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|backend| backend.starts_with("crawl4ai:")),
-                _ => false,
-            })
-        {
-            names.insert("CRAWL4AI_API_TOKEN".into());
         }
         names
     }

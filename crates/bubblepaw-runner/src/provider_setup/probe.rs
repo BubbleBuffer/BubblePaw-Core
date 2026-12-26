@@ -386,7 +386,7 @@ impl ProviderSetup {
                     .cloned()
                     .ok_or(ApiError(StatusCode::NOT_FOUND, "Unknown provider".into()))?,
             };
-            validate_setup(&provider, &settings.web.provider_key_envs)?;
+            validate_setup(&provider)?;
             if provider.validate(name).is_err() {
                 return Ok(ProbeResult::invalid("Invalid provider configuration"));
             }

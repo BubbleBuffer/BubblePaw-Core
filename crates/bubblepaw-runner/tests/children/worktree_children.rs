@@ -32,7 +32,6 @@ impl Host {
             &js_config(),
             ws,
             true,
-            None,
             Agents {
                 auto_wake: false,
                 ..Default::default()

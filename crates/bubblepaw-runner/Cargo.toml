@@ -11,7 +11,7 @@ publish.workspace = true
 autotests = false
 
 [features]
-default = ["host", "net", "delegate"]
+default = ["host", "delegate"]
 # The embedded host: the harness, store, tools, MCP, process control, the
 # host API and its serving side of remote access. Without it the crate keeps
 # only the client side (pairing, saved hosts, the device key, and a host-API
@@ -40,7 +40,6 @@ host = [
     "dep:futures-util",
     "dep:base64",
 ]
-net = ["host", "dep:bubblepaw-net"]
 delegate = ["host", "dep:bubblepaw-delegate"]
 # Builds native fixture binaries the integration tests spawn.
 test-fixtures = ["host"]
@@ -113,7 +112,6 @@ bubblepaw-context = { path = "../bubblepaw-context", optional = true }
 bubblepaw-core = { path = "../bubblepaw-core" }
 bubblepaw-delegate = { path = "../bubblepaw-delegate", optional = true }
 bubblepaw-mcp = { path = "../bubblepaw-mcp", optional = true }
-bubblepaw-net = { path = "../bubblepaw-net", optional = true }
 bubblepaw-process = { path = "../bubblepaw-process", optional = true }
 bubblepaw-remote = { path = "../bubblepaw-remote" }
 anyhow.workspace = true

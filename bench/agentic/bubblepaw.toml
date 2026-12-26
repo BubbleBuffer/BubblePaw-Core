@@ -30,8 +30,5 @@ summary_input = "episode"
 [skills]
 enabled = false
 
-[web]
-enabled = false
-
 [approvals]
 confirm = "allow"

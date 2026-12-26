@@ -24,7 +24,7 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 
 ## Runtime and API
 
-- [layering](layering.md) — The `bubblepaw-ai`, `bubblepaw-agent`, `bubblepaw-context`, `bubblepaw-net`, and `bubblepaw-delegate` crates, crate dependency boundaries and feature-word ceilings (`CODE_TOOL` centralized in `bubblepaw-agent`).
+- [layering](layering.md) — The `bubblepaw-ai`, `bubblepaw-agent`, `bubblepaw-context` and `bubblepaw-delegate` crates, crate dependency boundaries and feature-word ceilings (`CODE_TOOL` centralized in `bubblepaw-agent`).
 - [host-api](host-api.md) — One method table, caller read scopes, profiles and stdio/HTTP/CLI/SDK adapters; v0.13.0 provider key writes, sharing settings, trusted executable selection and validation, passive remote executable reads, and chat title search.
 - [remote](remote.md) — Device keys, encrypted Noise streams, explicit pairing, JSON peer stores and a multiplexed metadata-only WebSocket relay; built 2026-11-02: `bubblepaw remote serve | pair | devices`, the `[remote]` settings, profile-enforced host-API tunnels and the SDK remote client (`Client::connect_remote`, `serve_remote`). Also 2026-11-02: Cloudflare Tunnel reach (`remote.mode` relay | quick | domain, the host's own WebSocket endpoint, `remote tunnel install | login | token`), pairing and revoking while `remote serve` runs, the autostart rule, flow control, and the relay binary in releases. 2026-11-03: model traffic through a paired device (`providers.<name>.via`, `remote pair --egress`).
 - [host-context](host-context.md) — Built 2026-10-21: the host preparation hook and `ContextWriter`, where static, derived and live host context goes, and how frozen-tier edits and resolver changes are classified.
@@ -51,7 +51,6 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 - [mcp](mcp.md) — Built 2026-10-14: MCP client tools over stdio and Streamable HTTP (2026-07-28 with session-era fallback), env-only headers, approval by default, unknown outcomes never replayed. OAuth sign-in for HTTP servers (built 2026-10-31).
 - [live-config](live-config.md) — Updated 2026-10-30: live model, read-only and compaction controls with per-key restart notices; turn-start config refresh, shared reload commands, live settings, MCP generation draining and tool-list updates, and one-time durable diffs; hooks and plugins deferred.
 - [exec](exec.md) — Built through 2026-10-20: larger previews, five-minute sync default, ten-minute process waits, aliases, completion wake and process ownership; 2026-11-27 Windows shell selection (Git Bash preferred, `exec.shell`).
-- [web](web.md) — Research update 2026-10-13: visible research children, direct parent search/fetch, root-chat source IDs, numbered passages with BM25 and disposable shared SQLite cache.
 
 ## Verification and experiments
 
@@ -61,4 +60,4 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 
 ## Ideas
 
-- [ideas](ideas.md) — Idea status, including native web research promoted to host support.
+- [ideas](ideas.md) — Idea status; native web research remains parked after its earlier build was removed.
