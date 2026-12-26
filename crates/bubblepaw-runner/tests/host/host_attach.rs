@@ -1,13 +1,14 @@
 //! Attach integration: real `bubblepaw` processes share one data directory.
-#![cfg(unix)]
 
-use crate::common::unix_proc::{Proc, WAIT, host_json, result_record};
+use crate::common::proc::{Proc, WAIT, host_json, result_record};
 use crate::common::wait_until;
+#[cfg(unix)]
 use crate::proc_sockets;
 use bubblepaw_runner::{host_transport::connect, rpc_session::read_record_async};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::{
-    os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -97,7 +98,7 @@ impl Lab {
 }
 
 #[tokio::test]
-async fn attach_enforces_unix_permissions_protocol_9_profiles_and_clean_exit() {
+async fn attach_enforces_private_endpoint_protocol_9_profiles_and_clean_exit() {
     let lab = Lab::new();
     let (data, a) = (lab.0.path().join("data"), lab.dir("a"));
     let mut cmd = lab.cmd(&data, &a, "fake/code-model", &["stdio"]);
@@ -106,18 +107,36 @@ async fn attach_enforces_unix_permissions_protocol_9_profiles_and_clean_exit() {
     host.until("host.json", || host_json(&data).is_some()).await;
 
     let meta = host_json(&data).unwrap();
-    let ep = PathBuf::from(meta["endpoint"].as_str().unwrap());
-    let sock = std::fs::metadata(&ep).unwrap();
+    let endpoint = meta["endpoint"].as_str().unwrap();
     assert!(
         meta.as_object().unwrap().len() == 3
             && meta["pid"].is_u64()
             && meta["protocol_version"] == 9
-            && ep.file_name().unwrap() == "host.sock"
-            && sock.file_type().is_socket()
-            && proc_sockets::tcp_listeners(host.pid).is_empty()
-            && (sock.permissions().mode() & 0o777) == 0o600
-            && (std::fs::metadata(&data).unwrap().permissions().mode() & 0o777) == 0o700
     );
+    #[cfg(unix)]
+    {
+        let ep = Path::new(endpoint);
+        let sock = std::fs::metadata(ep).unwrap();
+        assert!(
+            ep.file_name().unwrap() == "host.sock"
+                && sock.file_type().is_socket()
+                && proc_sockets::tcp_listeners(host.pid).is_empty()
+                && (sock.permissions().mode() & 0o777) == 0o600
+                && (std::fs::metadata(&data).unwrap().permissions().mode() & 0o777) == 0o700
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert!(
+            endpoint.starts_with(r"\\.\pipe\bubblepaw-host-")
+                && endpoint
+                    .strip_prefix(r"\\.\pipe\bubblepaw-host-")
+                    .unwrap()
+                    .len()
+                    == 32
+                && !data.join("host.sock").exists()
+        );
+    }
 
     let raw = |profile: &'static str| {
         let data = &data;
@@ -162,11 +181,13 @@ async fn attach_enforces_unix_permissions_protocol_9_profiles_and_clean_exit() {
     .await;
     drop(host.child.stdin.take());
     assert!(host.finish().await.success());
-    assert!(!data.join("host.json").exists() && !data.join("host.sock").exists());
+    assert!(!data.join("host.json").exists());
+    #[cfg(unix)]
+    assert!(!data.join("host.sock").exists());
 }
 
 #[tokio::test]
-async fn lock_owner_pid_error_and_sigkill_interrupts_without_replay() {
+async fn lock_owner_pid_error_and_forced_kill_interrupts_without_replay() {
     let lab = Lab::new();
     let (data, a) = (lab.0.path().join("data"), lab.dir("a"));
     let mut host = lab.start_host(&data, &a, "hang").await;
@@ -189,7 +210,7 @@ async fn lock_owner_pid_error_and_sigkill_interrupts_without_replay() {
     victim
         .until("victim step", || lab.steps("hang victim").len() == 1)
         .await;
-    host.signal(libc::SIGKILL);
+    host.kill();
     host.finish().await;
     wait_until(WAIT, || lab.0.path().join("extension-exited").exists()).await;
     assert!(

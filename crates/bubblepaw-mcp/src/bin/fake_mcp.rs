@@ -2,7 +2,8 @@
 //! Flags: --log PATH (JSONL requests with pid), --pid-file PATH, --version V,
 //! --initialize-delay-ms N, --list-delay-ms N, --invalid-schema, --collision,
 //! --paginate, --repeat-cursor, --malformed-initialize, --exit-initialize,
-//! --stderr-env NAME, --child-pid-file PATH (Unix), --ignore-eof.
+//! --stderr-env NAME, --child-pid-file PATH (Unix), --ignore-eof,
+//! --env-dir DIR (write the inherited environment to DIR/<pid>.env at startup).
 //! Tools: echo {text}, fail/error, rpc_error, slow {ms}, crash, pid, cancelled,
 //! structured, image/binary, env {name}, cwd. Request handlers run concurrently.
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ struct Options {
     tools_file: Option<PathBuf>,
     pid_file: Option<PathBuf>,
     child_pid_file: Option<PathBuf>,
+    env_dir: Option<PathBuf>,
     version: String,
     initialize_delay_ms: u64,
     list_delay_ms: u64,
@@ -66,6 +68,7 @@ fn options() -> Options {
             "--tools-file" => options.tools_file = args.next().map(Into::into),
             "--pid-file" => options.pid_file = args.next().map(Into::into),
             "--child-pid-file" => options.child_pid_file = args.next().map(Into::into),
+            "--env-dir" => options.env_dir = args.next().map(Into::into),
             "--version" => options.version = args.next().unwrap_or_default(),
             "--initialize-delay-ms" => {
                 options.initialize_delay_ms = args.next().and_then(|a| a.parse().ok()).unwrap_or(0)
@@ -92,6 +95,24 @@ fn options() -> Options {
 
 fn main() {
     let options = options();
+    if let Some(dir) = &options.env_dir {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut vars: Vec<(String, String)> = std::env::vars_os()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        vars.sort();
+        let mut text = String::new();
+        for (key, value) in vars {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+        std::fs::write(dir.join(format!("{}.env", std::process::id())), text)
+            .expect("write fake MCP environment file");
+    }
     if let Some(path) = &options.pid_file {
         std::fs::write(path, std::process::id().to_string()).unwrap();
     }

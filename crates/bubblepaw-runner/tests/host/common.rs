@@ -1,6 +1,5 @@
 use anyhow::Result;
 use async_trait::async_trait;
-#[cfg(unix)]
 use axum::Router;
 use bubblepaw_core::*;
 use bubblepaw_mcp::McpHost;
@@ -17,7 +16,6 @@ use bubblepaw_runner::{
     tools::ProcessTools,
 };
 use serde_json::{Value, json};
-#[cfg(unix)]
 use std::process::Command;
 use std::{
     path::Path,
@@ -26,10 +24,8 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-#[cfg(unix)]
 use tokio::{net::TcpListener, task::JoinHandle};
 
-#[cfg(unix)]
 pub(crate) fn clean_std_command(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
     for (k, _) in std::env::vars_os() {
@@ -180,12 +176,10 @@ impl Provider for DoneProvider {
     }
 }
 
-#[cfg(unix)]
 pub(crate) struct HttpServer {
     pub(crate) base: String,
     task: JoinHandle<()>,
 }
-#[cfg(unix)]
 impl HttpServer {
     pub(crate) async fn spawn(app: Router) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -198,7 +192,6 @@ impl HttpServer {
         }
     }
 }
-#[cfg(unix)]
 impl Drop for HttpServer {
     fn drop(&mut self) {
         self.task.abort();
@@ -298,8 +291,7 @@ impl StdioHost {
     }
 }
 
-#[cfg(unix)]
-pub(crate) mod unix_proc {
+pub(crate) mod proc {
     use serde_json::Value;
     use std::{
         fs::File,
@@ -355,9 +347,15 @@ pub(crate) mod unix_proc {
         pub(crate) fn running(&mut self) -> bool {
             self.child.try_wait().unwrap().is_none()
         }
-        pub(crate) fn signal(&mut self, sig: libc::c_int) {
+        pub(crate) fn kill(&mut self) {
             assert!(self.running(), "{} exited: {}", self.name, self.stderr());
-            assert_eq!(unsafe { libc::kill(self.pid as libc::pid_t, sig) }, 0);
+            #[cfg(unix)]
+            assert_eq!(
+                unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+            #[cfg(windows)]
+            self.child.start_kill().unwrap();
         }
         pub(crate) async fn finish(&mut self) -> ExitStatus {
             tokio::time::timeout(WAIT, self.child.wait())
@@ -378,6 +376,31 @@ pub(crate) mod unix_proc {
                 assert!(Instant::now() < deadline, "timeout: {what}");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+        }
+    }
+
+    pub(crate) fn pid_alive(pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            // SAFETY: signal 0 only probes whether the pid exists.
+            unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+            };
+            // SAFETY: OpenProcess has no pointer arguments; a null handle is checked.
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            if handle.is_null() {
+                return false;
+            }
+            // SAFETY: the handle stays valid until CloseHandle below.
+            let alive = unsafe { WaitForSingleObject(handle, 0) == WAIT_TIMEOUT };
+            // SAFETY: the handle came from OpenProcess and is closed only here.
+            unsafe { CloseHandle(handle) };
+            alive
         }
     }
 }
