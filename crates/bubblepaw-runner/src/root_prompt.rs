@@ -28,6 +28,7 @@ pub fn root_system_prompt(
 ",
             "- Make changes with edit (write for new files), then run the relevant tests or checks with exec and read their exit codes. Use wait for long commands.
 ",
+            "- Do everything the request asks for. Leave a part out only when it cannot be done here, not because it is large. Before you finish, go through the request again point by point, including the cases it names, and check the actual result for each one.\n",
             "- When submit_result is available, finish by calling it with the required result.\n- When a call fails, fix it using the error. Never repeat an action whose outcome is unknown.
 ",
             "- When no submit_result tool is available, give the final answer as your last message: what changed, how it was verified, and anything left open.
@@ -48,6 +49,7 @@ pub fn root_system_prompt(
 ",
         "- Make changes with tools.edit, then run the relevant tests or checks and read their exit codes.
 ",
+        "- Do everything the request asks for. Leave a part out only when it cannot be done here, not because it is large. Before you finish, go through the request again point by point, including the cases it names, and check the actual result for each one.\n",
         "- When a call fails, fix it using the error. Never repeat an action whose outcome is unknown.
 ",
         "- Publish the final answer with text(markdown): what changed, how it was verified, and anything left open."
