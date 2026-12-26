@@ -4,6 +4,14 @@
 use super::*;
 use bubblepaw_mcp::{McpHost, McpServerStatus};
 
+methods! {
+    "mcp.servers.list" => (Read, None, raw servers_list),
+    "mcp.auth.start" => (Full, None, future auth_start),
+    "mcp.auth.complete" => (Full, None, future auth_complete),
+    "mcp.auth.sign_out" => (Full, None, future auth_sign_out),
+    "mcp.headers.set" => (Full, None, future headers_set),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ServerParams {
     pub server: String,
@@ -49,51 +57,43 @@ async fn publish(ctx: &HostCtx) {
     }
 }
 
-pub(super) async fn command(
-    ctx: &HostCtx,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
-    let fail = |error: anyhow::Error| HostError::invalid(error.to_string());
-    match method {
-        MethodId::McpServersList => encode(ServersListResult {
-            servers: host(ctx)?.servers(),
-        }),
-        MethodId::McpAuthStart => {
-            let input: ServerParams = decode(params)?;
-            let url = host(ctx)?.auth_start(&input.server).await.map_err(fail)?;
-            encode(AuthStartResult { url })
-        }
-        MethodId::McpAuthComplete => {
-            let input: AuthCompleteParams = decode(params)?;
-            let mcp = host(ctx)?;
-            mcp.auth_complete(&input.server, &input.redirect_url)
-                .await
-                .map_err(fail)?;
-            publish(ctx).await;
-            status(mcp, &input.server)
-        }
-        MethodId::McpAuthSignOut => {
-            let input: ServerParams = decode(params)?;
-            let mcp = host(ctx)?;
-            mcp.auth_sign_out(&input.server).await.map_err(fail)?;
-            publish(ctx).await;
-            status(mcp, &input.server)
-        }
-        MethodId::McpHeadersSet => {
-            let input: HeadersSetParams = decode(params)?;
-            let value = match &input.value {
-                Value::Null => None,
-                Value::String(value) => Some(value.as_str()),
-                _ => return Err(HostError::invalid("value must be a string or null")),
-            };
-            let mcp = host(ctx)?;
-            mcp.set_header(&input.server, &input.header, value)
-                .await
-                .map_err(fail)?;
-            publish(ctx).await;
-            status(mcp, &input.server)
-        }
-        _ => unreachable!("mcp method table"),
-    }
+fn fail(error: anyhow::Error) -> HostError {
+    HostError::invalid(error.to_string())
+}
+
+async fn servers_list(ctx: &HostCtx, _: Profile, _: Value) -> Result<Value, HostError> {
+    encode(ServersListResult {
+        servers: host(ctx)?.servers(),
+    })
+}
+async fn auth_start(ctx: &HostCtx, input: ServerParams) -> Result<AuthStartResult, HostError> {
+    let url = host(ctx)?.auth_start(&input.server).await.map_err(fail)?;
+    Ok(AuthStartResult { url })
+}
+async fn auth_complete(ctx: &HostCtx, input: AuthCompleteParams) -> Result<Value, HostError> {
+    let mcp = host(ctx)?;
+    mcp.auth_complete(&input.server, &input.redirect_url)
+        .await
+        .map_err(fail)?;
+    publish(ctx).await;
+    status(mcp, &input.server)
+}
+async fn auth_sign_out(ctx: &HostCtx, input: ServerParams) -> Result<Value, HostError> {
+    let mcp = host(ctx)?;
+    mcp.auth_sign_out(&input.server).await.map_err(fail)?;
+    publish(ctx).await;
+    status(mcp, &input.server)
+}
+async fn headers_set(ctx: &HostCtx, input: HeadersSetParams) -> Result<Value, HostError> {
+    let value = match &input.value {
+        Value::Null => None,
+        Value::String(value) => Some(value.as_str()),
+        _ => return Err(HostError::invalid("value must be a string or null")),
+    };
+    let mcp = host(ctx)?;
+    mcp.set_header(&input.server, &input.header, value)
+        .await
+        .map_err(fail)?;
+    publish(ctx).await;
+    status(mcp, &input.server)
 }

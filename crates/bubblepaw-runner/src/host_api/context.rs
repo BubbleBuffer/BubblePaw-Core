@@ -1,4 +1,11 @@
 use super::*;
+methods! {
+    "context.view" => (Read, Some("context"), blocking view),
+    "context.structure" => (Read, None, blocking structure),
+    "context.summary" => (Read, None, blocking summary),
+    "context.events" => (Read, None, blocking events),
+    "history.range" => (Read, None, blocking range),
+}
 #[derive(Serialize, Deserialize)]
 pub struct SummaryParams {
     pub session_id: String,
@@ -47,14 +54,4 @@ pub fn range(ctx: &HostCtx, input: RangeParams) -> Result<RangeResult, HostError
     ctx.ensure_read_session(&input.session_id)?;
     crate::context_reads::history_range(&ctx.store, &input.session_id, &input.range)
         .map_err(Into::into)
-}
-pub(super) fn read(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
-    match method {
-        MethodId::ContextView => encode(view(ctx, decode(params)?)?),
-        MethodId::ContextStructure => encode(structure(ctx, decode(params)?)?),
-        MethodId::ContextSummary => encode(summary(ctx, decode(params)?)?),
-        MethodId::ContextEvents => encode(events(ctx, decode(params)?)?),
-        MethodId::HistoryRange => encode(range(ctx, decode(params)?)?),
-        _ => unreachable!("context method table"),
-    }
 }

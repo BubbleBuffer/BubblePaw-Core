@@ -46,10 +46,12 @@ The shared JSON-RPC adapter retains the protocol 0.1 error envelope and codes.
 ## Table and profiles
 
 `Method` contains its wire name, minimum `Profile`, optional legacy feature flag
-and erased handler. `dispatch(&HostCtx, Profile, name, Value)` finds that entry,
-checks the caller profile, decodes parameters and invokes the shared handler.
-Typed parameters and results live beside their capability implementation and are
-re-exported through the SDK's `host_api` module.
+and erased handler. Each capability module declares its methods once with
+`methods!`, producing its own `METHODS` table; `methods()` chains those tables,
+and `dispatch(&HostCtx, Profile, name, Value)` finds the entry, checks the caller
+profile, then invokes the handler, which decodes parameters and encodes the
+result. Typed parameters and results live beside their capability implementation
+and are re-exported through the SDK's `host_api` module.
 
 Profiles are cumulative: `Read` permits reads, `Edit` also permits model runs,
 session changes and approval/question answers, and `Full` also permits provider
@@ -377,9 +379,10 @@ transient and external effects with unknown outcomes are never replayed.
 
 1. Add public serde parameter/result types and the implementation in the matching
    capability file. Keep new source files below 500 lines.
-2. Add one descriptor with a stable wire name, minimum profile, optional legacy
-   flag and handler. Keep authorization ahead of effects; a slash command must
-   also enforce the profile of the operation it invokes.
+2. Add one entry to that module's `methods!` block with a stable wire name,
+   minimum profile, optional legacy flag and handler. Keep authorization ahead
+   of effects; a slash command must also enforce the profile of the operation it
+   invokes.
 3. Add a demo/scripted behavior test and a fixture in the table-driven transport
    parity test. An uncovered descriptor fails that test explicitly.
 4. Add REST/CLI presentation only if needed, calling the descriptor through

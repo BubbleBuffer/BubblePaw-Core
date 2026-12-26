@@ -1,6 +1,12 @@
 use super::*;
 use anyhow::Context;
 
+methods! {
+    "question.pending_child" => (Read, Some("child_events"), blocking pending_child_wire),
+    "question.answer" => (Edit, Some("question"), blocking answer),
+    "question.answer_child" => (Edit, Some("question.answer_child"), future answer_child),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingChildQuestion {
     pub id: String,
@@ -59,6 +65,9 @@ pub fn pending_child(
         asked_at: value["asked_at"].as_str().map(str::to_owned),
         parent_session_id: parent.into(),
     }))
+}
+fn pending_child_wire(ctx: &HostCtx, input: SessionParams) -> Result<PendingResult, HostError> {
+    pending_child(ctx, &input.session_id)
 }
 pub async fn answer_child(
     ctx: &HostCtx,
@@ -125,22 +134,6 @@ pub fn answer(ctx: &HostCtx, input: QuestionParams) -> Result<AnswerResult, Host
         question: answer.question,
         live: answer.live,
     })
-}
-
-pub(super) async fn command(
-    ctx: &HostCtx,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
-    if method == MethodId::QuestionAnswerChild {
-        encode(answer_child(ctx, decode(params)?).await?)
-    } else {
-        let (ctx, input) = (ctx.clone(), decode(params)?);
-        let answer = tokio::task::spawn_blocking(move || answer(&ctx, input))
-            .await
-            .map_err(|e| HostError::internal(e.to_string()))??;
-        encode(answer)
-    }
 }
 
 #[cfg(test)]

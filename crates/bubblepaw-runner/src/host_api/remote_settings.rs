@@ -3,6 +3,13 @@ use super::*;
 use crate::remote::{self, CloudflaredInfo, RemotePaths, ShareState};
 use std::path::PathBuf;
 
+methods! {
+    "remote.cloudflare.sign_out" => (Full, None, blocking sign_out_wire),
+    "remote.cloudflared.info" => (Read, None, future info_wire),
+    "remote.cloudflared.set" => (Full, None, raw set_wire),
+    "remote.share.state" => (Read, None, future share_state_wire),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudflaredSetParams {
@@ -141,31 +148,21 @@ pub async fn share_state(ctx: &HostCtx) -> Result<ShareState, HostError> {
         .unwrap_or_default())
 }
 
-pub(super) async fn command(
-    ctx: &HostCtx,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
+fn sign_out_wire(ctx: &HostCtx, _input: EmptyParams) -> Result<SignOutResult, HostError> {
+    sign_out(ctx)
+}
+async fn info_wire(ctx: &HostCtx, _: EmptyParams) -> Result<CloudflaredResult, HostError> {
+    cloudflared_info(ctx).await
+}
+async fn set_wire(ctx: &HostCtx, _: Profile, params: Value) -> Result<Value, HostError> {
     // Locality precedes even parameter decoding and filesystem access.
-    if method == MethodId::RemoteCloudflaredSet && ctx.remote_caller {
+    if ctx.remote_caller {
         return Err(HostError::denied(
             "remote.cloudflared.set (local callers only)",
         ));
     }
-    match method {
-        MethodId::RemoteCloudflareSignOut => {
-            let _: EmptyParams = decode(params)?;
-            encode(sign_out(ctx)?)
-        }
-        MethodId::RemoteCloudflaredInfo => {
-            let _: EmptyParams = decode(params)?;
-            encode(cloudflared_info(ctx).await?)
-        }
-        MethodId::RemoteCloudflaredSet => encode(cloudflared_set(ctx, decode(params)?).await?),
-        MethodId::RemoteShareState => {
-            let _: EmptyParams = decode(params)?;
-            encode(share_state(ctx).await?)
-        }
-        _ => unreachable!("remote settings method table"),
-    }
+    encode(cloudflared_set(ctx, decode(params)?).await?)
+}
+async fn share_state_wire(ctx: &HostCtx, _input: EmptyParams) -> Result<ShareState, HostError> {
+    share_state(ctx).await
 }

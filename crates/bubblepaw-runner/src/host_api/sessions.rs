@@ -3,6 +3,17 @@ use anyhow::{Context, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
+methods! {
+    "session.open" => (Edit, Some("sessions"), blocking open_wire),
+    "session.list" => (Read, Some("session.list.pagination"), blocking list_wire),
+    "session.archive" => (Edit, None, blocking archive),
+    "session.unarchive" => (Edit, None, blocking unarchive),
+    "session.search" => (Read, None, blocking search),
+    "session.state" => (Read, None, blocking state),
+    "session.history" => (Read, None, blocking history),
+    "todo.list" => (Read, Some("todo"), blocking todo_wire),
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
@@ -156,6 +167,27 @@ fn list_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     let input: ListParams = decode(params)?;
     encode(list_inner(ctx, input, paged)?)
 }
+fn open_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
+    // Legacy aliases prefer a valid primary even when both are supplied.
+    let mut normalized = if params.is_object() {
+        params.clone()
+    } else {
+        json!({})
+    };
+    if let Some(object) = normalized.as_object_mut() {
+        let title = params["title"].as_str().or_else(|| params["name"].as_str());
+        let parent = params["parent_session_id"]
+            .as_str()
+            .or_else(|| params["parent_id"].as_str());
+        object.remove("name");
+        object.remove("parent_id");
+        object.insert("title".into(), json!(title));
+        object.insert("parent_session_id".into(), json!(parent));
+        object.insert("session_id".into(), json!(params["session_id"].as_str()));
+        object.insert("workspace".into(), json!(params["workspace"].as_str()));
+    }
+    encode(open(ctx, decode(normalized)?)?)
+}
 /// Omitting the limit, cursor and query requests the legacy array; any supplied
 /// option enables the creation-order page result. Title search respects the
 /// caller's read scope and includes archives just like ordinary listing.
@@ -250,52 +282,10 @@ fn list_inner(ctx: &HostCtx, input: ListParams, paged: bool) -> Result<ListResul
 }
 
 pub use super::session_ops::{archive, history, open, search, state, unarchive};
-pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
-    match method {
-        MethodId::SessionList => list_wire(ctx, params),
-        MethodId::SessionOpen => {
-            // Legacy aliases prefer a valid primary even when both are supplied.
-            let mut normalized = if params.is_object() {
-                params.clone()
-            } else {
-                json!({})
-            };
-            if let Some(object) = normalized.as_object_mut() {
-                let title = params["title"].as_str().or_else(|| params["name"].as_str());
-                let parent = params["parent_session_id"]
-                    .as_str()
-                    .or_else(|| params["parent_id"].as_str());
-                object.remove("name");
-                object.remove("parent_id");
-                object.insert("title".into(), json!(title));
-                object.insert("parent_session_id".into(), json!(parent));
-                object.insert("session_id".into(), json!(params["session_id"].as_str()));
-                object.insert("workspace".into(), json!(params["workspace"].as_str()));
-            }
-            encode(open(ctx, decode(normalized)?)?)
-        }
-        MethodId::SessionSearch => encode(search(ctx, decode(params)?)?),
-        MethodId::SessionState => state(ctx, decode(params)?),
-        MethodId::SessionHistory => encode(history(ctx, decode(params)?)?),
-        MethodId::SessionArchive => encode(archive(ctx, decode(params)?)?),
-        MethodId::SessionUnarchive => encode(unarchive(ctx, decode(params)?)?),
-        MethodId::TodoList => {
-            let input: SessionParams = decode(params)?;
-            encode(todo(ctx, &input.session_id)?)
-        }
-        MethodId::QuestionPendingChild => {
-            let input: SessionParams = decode(params)?;
-            encode(super::questions::pending_child(ctx, &input.session_id)?)
-        }
-        MethodId::ContextView
-        | MethodId::ContextStructure
-        | MethodId::ContextSummary
-        | MethodId::ContextEvents
-        | MethodId::HistoryRange => super::context::read(ctx, method, params),
-        _ => unreachable!("session method table"),
-    }
-}
 pub fn todo(ctx: &HostCtx, session_id: &str) -> Result<TodoResult, HostError> {
     ctx.ensure_read_session(session_id)?;
     crate::todo::list(&ctx.store, session_id).map_err(Into::into)
+}
+fn todo_wire(ctx: &HostCtx, input: SessionParams) -> Result<TodoResult, HostError> {
+    todo(ctx, &input.session_id)
 }

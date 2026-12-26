@@ -2,6 +2,11 @@
 use super::*;
 use crate::{live_config::SkillList, toolsets::ToolInfo};
 
+methods! {
+    "tools.list" => (Read, None, blocking tools),
+    "skills.list" => (Read, None, blocking skills),
+}
+
 /// Every published tool, whatever the main chat's toolset.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolsResult {
@@ -21,10 +26,4 @@ pub fn skills(ctx: &HostCtx, _input: EmptyParams) -> Result<SkillsResult, HostEr
     live(ctx)?
         .skill_list()
         .map_err(|error| HostError::internal(format!("{error:#}")))
-}
-pub(super) fn command(ctx: &HostCtx, method: MethodId, params: Value) -> Result<Value, HostError> {
-    match method {
-        MethodId::ToolsList => encode(tools(ctx, decode(params)?)?),
-        _ => encode(skills(ctx, decode(params)?)?),
-    }
 }

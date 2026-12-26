@@ -1,5 +1,53 @@
 //! Transport-independent host commands. Adapters own framing and presentation;
 //! authorization, admission, validation and effects belong here.
+macro_rules! methods {
+    ($($name:literal => ($profile:ident, $feature:expr, $kind:ident $func:ident)),* $(,)?) => {
+        pub(super) const METHODS: &[$crate::host_api::Method] = &[
+            $(methods!(@method $name, $profile, $feature, $kind $func)),*
+        ];
+    };
+    (@method $name:literal, $profile:ident, $feature:expr, blocking $func:ident) => {
+        $crate::host_api::Method {
+            name: $name,
+            profile: $crate::host_api::Profile::$profile,
+            feature: $feature,
+            handler: |ctx, _profile, params| {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let input = $crate::host_api::decode(params)?;
+                        let value = $func(&ctx, input)?;
+                        $crate::host_api::encode(value)
+                    })
+                    .await
+                    .map_err(|error| $crate::host_api::HostError::internal(error.to_string()))?
+                })
+            },
+        }
+    };
+    (@method $name:literal, $profile:ident, $feature:expr, future $func:ident) => {
+        $crate::host_api::Method {
+            name: $name,
+            profile: $crate::host_api::Profile::$profile,
+            feature: $feature,
+            handler: |ctx, _profile, params| {
+                Box::pin(async move {
+                    let input = $crate::host_api::decode(params)?;
+                    let value = $func(ctx, input).await?;
+                    $crate::host_api::encode(value)
+                })
+            },
+        }
+    };
+    (@method $name:literal, $profile:ident, $feature:expr, raw $func:ident) => {
+        $crate::host_api::Method {
+            name: $name,
+            profile: $crate::host_api::Profile::$profile,
+            feature: $feature,
+            handler: |ctx, profile, params| Box::pin($func(ctx, profile, params)),
+        }
+    };
+}
 #[cfg(test)]
 mod approval_tests;
 pub mod approvals;
@@ -174,28 +222,6 @@ impl HostCtx {
     }
 }
 
-macro_rules! methods {
-    ($($variant:ident => ($name:literal, $profile:ident, $group:ident, $feature:expr)),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub(crate) enum MethodId { $($variant),* }
-        impl MethodId {
-            pub fn name(self) -> &'static str { match self { $(Self::$variant => $name,)* } }
-            pub fn profile(self) -> Profile { match self { $(Self::$variant => Profile::$profile,)* } }
-            fn group(self) -> Group { match self { $(Self::$variant => Group::$group,)* } }
-        }
-        pub static METHODS: &[Method] = &[$(Method { name: $name, profile: Profile::$profile, feature: $feature, handler: |ctx, profile, params| Box::pin(invoke(ctx,profile,MethodId::$variant,params)) }),*];
-    };
-}
-#[derive(Clone, Copy)]
-enum Group {
-    Sessions,
-    Runtime,
-    Services,
-    Events,
-    Mcp,
-    RemoteSettings,
-    Trust,
-}
 pub type Handler = for<'a> fn(
     &'a HostCtx,
     Profile,
@@ -207,66 +233,29 @@ pub struct Method {
     pub name: &'static str,
     pub profile: Profile,
     pub feature: Option<&'static str>,
-    pub handler: Handler,
+    handler: Handler,
 }
-methods! {
-    Initialize => ("initialize", Read, Services, None),
-    ConfigGet => ("config.get", Read, Services, None),
-    ConfigSet => ("config.set", Full, Services, None),
-    ConfigReload => ("config.reload", Full, Services, Some("config_reload")),
-    ProvidersList => ("providers.list", Read, Services, Some("providers.list")),
-    ProvidersKeyGet => ("providers.key.get", Read, Services, None),
-    ProvidersKeySet => ("providers.key.set", Full, Services, None),
-    ProvidersKeyRemove => ("providers.key.remove", Full, Services, None),
-    RolesSetMain => ("roles.set_main", Full, Services, Some("roles.set_main")),
-    McpServersList => ("mcp.servers.list", Read, Mcp, None),
-    McpAuthStart => ("mcp.auth.start", Full, Mcp, None),
-    McpAuthComplete => ("mcp.auth.complete", Full, Mcp, None),
-    McpAuthSignOut => ("mcp.auth.sign_out", Full, Mcp, None),
-    McpHeadersSet => ("mcp.headers.set", Full, Mcp, None),
-    RemoteCloudflareSignOut => ("remote.cloudflare.sign_out", Full, RemoteSettings, None),
-    RemoteCloudflaredInfo => ("remote.cloudflared.info", Read, RemoteSettings, None),
-    RemoteCloudflaredSet => ("remote.cloudflared.set", Full, RemoteSettings, None),
-    RemoteShareState => ("remote.share.state", Read, RemoteSettings, None),
-    WorkspaceTrustList => ("workspace_trust.list", Full, Trust, None),
-    WorkspaceTrustTrust => ("workspace_trust.trust", Full, Trust, None),
-    WorkspaceTrustRevoke => ("workspace_trust.revoke", Full, Trust, None),
-    SessionOpen => ("session.open", Edit, Sessions, Some("sessions")),
-    SessionList => ("session.list", Read, Sessions, Some("session.list.pagination")),
-    SessionRename => ("session.rename", Edit, Runtime, None),
-    SessionRewind => ("session.rewind", Edit, Runtime, Some("rewind")),
-    SessionCompact => ("session.compact", Edit, Runtime, Some("compact")),
-    SessionDelete => ("session.delete", Full, Runtime, None),
-    SessionArchive => ("session.archive", Edit, Sessions, None),
-    SessionUnarchive => ("session.unarchive", Edit, Sessions, None),
-    SessionSearch => ("session.search", Read, Sessions, None),
-    SessionState => ("session.state", Read, Sessions, None),
-    SessionHistory => ("session.history", Read, Sessions, None),
-    TodoList => ("todo.list", Read, Sessions, Some("todo")),
-    QuestionPendingChild => ("question.pending_child", Read, Sessions, Some("child_events")),
-    HostCommand => ("host.command", Edit, Runtime, None),
-    EventsAfter => ("events.after", Read, Events, Some("events")),
-    ContextView => ("context.view", Read, Sessions, Some("context")),
-    ContextStructure => ("context.structure", Read, Sessions, None),
-    ContextSummary => ("context.summary", Read, Sessions, None),
-    ContextEvents => ("context.events", Read, Sessions, None),
-    HistoryRange => ("history.range", Read, Sessions, None),
-    RunStart => ("run.start", Edit, Runtime, Some("tools")),
-    RunResume => ("run.resume", Edit, Runtime, Some("paragraphs")),
-    RunSteer => ("run.steer", Edit, Runtime, Some("steer")),
-    RunFollowUp => ("run.follow_up", Edit, Runtime, Some("follow_up")),
-    RunCancel => ("run.cancel", Edit, Runtime, Some("cancel")),
-    RunWait => ("run.wait", Read, Runtime, None),
-    PanelAct => ("panel.act", Edit, Runtime, Some("panel")),
-    ChildCancel => ("child.cancel", Edit, Runtime, Some("child.cancel")),
-    ApprovalList => ("approval.list", Read, Services, Some("approvals")),
-    ApprovalDecide => ("approval.decide", Edit, Services, None),
-    QuestionAnswer => ("question.answer", Edit, Runtime, Some("question")),
-    QuestionAnswerChild => ("question.answer_child", Edit, Runtime, Some("question.answer_child")),
-    StorageStats => ("storage.stats", Read, Services, None),
-    ToolsList => ("tools.list", Read, Services, None),
-    SkillsList => ("skills.list", Read, Services, None),
-    Shutdown => ("shutdown", Full, Services, None),
+
+pub fn methods() -> impl Iterator<Item = &'static Method> {
+    [
+        config::METHODS,
+        providers::METHODS,
+        mcp::METHODS,
+        remote_settings::METHODS,
+        trust::METHODS,
+        sessions::METHODS,
+        runtime::METHODS,
+        events::METHODS,
+        context::METHODS,
+        runs::METHODS,
+        panels::METHODS,
+        approvals::METHODS,
+        questions::METHODS,
+        catalog::METHODS,
+        services::METHODS,
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Dispatch the same method table for every transport. Profile checks precede
@@ -277,43 +266,13 @@ pub async fn dispatch(
     name: &str,
     params: Value,
 ) -> Result<Value, HostError> {
-    let method = METHODS
-        .iter()
+    let method = methods()
         .find(|method| method.name == name)
         .ok_or_else(|| HostError::unknown(name))?;
     if profile < method.profile {
         return Err(HostError::denied(name));
     }
     (method.handler)(ctx, profile, params).await
-}
-async fn invoke(
-    ctx: &HostCtx,
-    profile: Profile,
-    method: MethodId,
-    params: Value,
-) -> Result<Value, HostError> {
-    if profile < method.profile() {
-        return Err(HostError::denied(method.name()));
-    }
-    match method.group() {
-        Group::Runtime => runtime::command(ctx, profile, method, params).await,
-        Group::Services => services::command(ctx, method, params).await,
-        Group::Mcp => mcp::command(ctx, method, params).await,
-        Group::RemoteSettings => remote_settings::command(ctx, method, params).await,
-        Group::Trust => trust::command(ctx, method, params).await,
-        Group::Sessions => {
-            let ctx = ctx.clone();
-            tokio::task::spawn_blocking(move || sessions::command(&ctx, method, params))
-                .await
-                .map_err(|e| HostError::internal(e.to_string()))?
-        }
-        Group::Events => {
-            let ctx = ctx.clone();
-            tokio::task::spawn_blocking(move || events::after(&ctx, params))
-                .await
-                .map_err(|e| HostError::internal(e.to_string()))?
-        }
-    }
 }
 
 pub(crate) fn required<'a, T>(service: &'a Option<Arc<T>>, name: &str) -> Result<&'a T, HostError> {
