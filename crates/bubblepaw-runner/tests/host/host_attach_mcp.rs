@@ -1,7 +1,6 @@
 //! Attach MCP environment through real processes: owner + attached clients.
-#![cfg(unix)]
 
-use crate::common::unix_proc::{Proc, WAIT, host_json};
+use crate::common::proc::{Proc, WAIT, host_json, pid_alive};
 use crate::common::{HttpServer, clean_std_command, wait_until};
 use axum::{
     Json, Router,
@@ -14,7 +13,6 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -126,11 +124,8 @@ async fn two_attached_sessions_keep_their_own_client_values() {
     for dir in ["stdio-env", "traces"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
-    let wrapper = root.join("stdio-wrapper.sh");
-    fs::write(&wrapper, format!("#!/bin/sh\n{{ printf 'STDIO_TOKEN=%s\\nFIXTURE_HOST_ONLY=%s\\nFIXTURE_UNRELATED=%s\\n' \"${{STDIO_TOKEN-}}\" \"${{FIXTURE_HOST_ONLY-}}\" \"${{FIXTURE_UNRELATED-}}\"; }} > \"{}/$$.env\"\nexec \"{}\" \"$@\"\n", root.join("stdio-env").display(), env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp"))).unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-
     let t = |p: &Path| toml::Value::String(p.to_string_lossy().into_owned());
+    let env_dir = root.join("stdio-env");
     let cfg = root.join("config.toml");
     let srv_cfg = |name, field, var| {
         format!(
@@ -139,20 +134,19 @@ async fn two_attached_sessions_keep_their_own_client_values() {
         )
     };
     let body = format!(
-        "[model]\nmain = 'fake/direct-model'\n[agent]\nexecution_mode = 'js'\n[context]\nauto_summarize = false\n[storage]\ndata_dir = {}\n[extensions.fake]\ncommand = {}\nargs = ['--capabilities={{\"output_schema\":true,\"reasoning_effort\":true}}']\ncwd = {}\n{}{}[mcp.servers.stdio]\ncommand = {}\nenv_from = {{ STDIO_TOKEN = '{STDIO_VAR}' }}\nstartup_timeout_secs = 5\ncall_timeout_secs = 5\n",
+        "[model]\nmain = 'fake/direct-model'\n[agent]\nexecution_mode = 'js'\n[context]\nauto_summarize = false\n[storage]\ndata_dir = {}\n[extensions.fake]\ncommand = {}\nargs = ['--capabilities={{\"output_schema\":true,\"reasoning_effort\":true}}']\ncwd = {}\n{}{}[mcp.servers.stdio]\ncommand = {}\nargs = ['--env-dir', {}]\nenv_from = {{ STDIO_TOKEN = '{STDIO_VAR}' }}\nstartup_timeout_secs = 5\ncall_timeout_secs = 5\n",
         t(&root.join("data")),
         t(Path::new(env!("CARGO_BIN_EXE_bubblepaw-fake-extension"))),
         t(root),
         srv_cfg("remote", "X-Fixture-Token", HTTP_VAR),
         srv_cfg("missing", "X-Missing-Token", MISSING_VAR),
-        t(&wrapper)
+        t(Path::new(env!("CARGO_BIN_EXE_bubblepaw-runner-fake-mcp"))),
+        t(&env_dir)
     );
     fs::write(&cfg, body).unwrap();
 
-    let marker = format!(
-        "extensions.fake.env.BP_FAKE_EXIT_MARKER={}",
-        t(&root.join("extension-exited"))
-    );
+    let steps = root.join("owner-steps.jsonl");
+    let step_log = format!("extensions.fake.env.BP_FAKE_STEP_LOG={}", t(&steps));
     let mut owner = Proc::spawn(
         root,
         "owner",
@@ -166,12 +160,24 @@ async fn two_attached_sessions_keep_their_own_client_values() {
                 ("FIXTURE_HOST_ONLY", "host-only-value-0001"),
                 (MISSING_VAR, "host-missing-secret-0001"),
             ],
-            &["--set", &marker, "run", "sleep 8000"],
+            &["--set", &step_log, "run", "sleep 8000"],
         ),
     );
     owner
         .until("host.json", || host_json(&root.join("data")).is_some())
         .await;
+    let mut extension = None;
+    owner
+        .until("owner step", || {
+            extension = fs::read_to_string(&steps)
+                .unwrap_or_default()
+                .lines()
+                .find_map(|l| serde_json::from_str::<Value>(l).ok()?["pid"].as_u64());
+            extension.is_some()
+        })
+        .await;
+    let extension = extension.unwrap() as u32;
+    assert!(pid_alive(extension));
 
     let run_c = |name, env: &[(&str, &str)], tool, text| {
         let js = format!(
@@ -244,17 +250,17 @@ async fn two_attached_sessions_keep_their_own_client_values() {
             && !bc.contains(a_stdio)
             && ac.contains("FIXTURE_HOST_ONLY=host-only-value-0001\n")
     );
-    assert!(
-        children
-            .iter()
-            .all(|(_, e)| e.contains("FIXTURE_UNRELATED=\n") && !e.contains(unrelated))
-    );
+    assert!(children.iter().all(|(_, e)| {
+        !e.lines()
+            .any(|line| line.starts_with("FIXTURE_UNRELATED=") && line != "FIXTURE_UNRELATED=")
+            && !e.contains(unrelated)
+    }));
 
-    owner.signal(libc::SIGKILL);
+    owner.kill();
     owner.finish().await;
-    wait_until(WAIT, || root.join("extension-exited").exists()).await;
+    wait_until(WAIT, || !pid_alive(extension)).await;
     for (pid, _) in children {
-        wait_until(WAIT, || unsafe { libc::kill(pid as libc::pid_t, 0) } != 0).await;
+        wait_until(WAIT, || !pid_alive(pid)).await;
     }
     let mut hits = Vec::new();
     for sub in ["traces", "data"] {
