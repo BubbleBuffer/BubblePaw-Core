@@ -276,6 +276,13 @@ dials the address from the pairing code directly. A connection idle for 120
 seconds is closed (the 20-second keepalive keeps live tunnels open), and at most
 128 direct connections are open at once.
 
+Failed sessions are logged at warn with the session kind (`session`, `egress`,
+`pairing`); ordinary endings (the peer closed the connection, it went idle, or
+the server stopped) stay at debug. At most one warning per session kind is
+logged every 10 seconds, and the next warning reports how many were suppressed;
+an unknown selector is warned about without its content. Pairing codes, keys,
+tokens and message content are never logged.
+
 Files live in `<data_dir>/remote/`: `host.bpkey` (the host's device key, created
 on first use, plain format, owner-only 0600 on Unix, never printed),
 `clients.json` (the `PairStore<PairedClient>` of paired devices with profile and

@@ -17,7 +17,7 @@ pub(super) async fn serve_egress<T: SplitFrames + 'static>(
     )
     .await
     .context("tunnel admission timed out")?
-    .map_err(|error| anyhow!("tunnel refused: {error}"))?;
+    .context("tunnel refused")?;
     let peer = tunnel
         .authorization()
         .cloned()
@@ -38,7 +38,7 @@ pub(super) async fn serve_egress<T: SplitFrames + 'static>(
     } else {
         Ok(())
     };
-    let (reader, writer) = tunnel.split().map_err(|error| anyhow!("{error}"))?;
+    let (reader, writer) = tunnel.split().context("could not split the tunnel")?;
     let stop = CancellationToken::new();
     let id = inner.next.fetch_add(1, Ordering::Relaxed);
     inner.tunnels.lock().unwrap().insert(
@@ -81,7 +81,7 @@ pub(super) async fn serve_tunnel<T: SplitFrames + 'static>(
     )
     .await
     .context("tunnel admission timed out")?
-    .map_err(|error| anyhow!("tunnel refused: {error}"))?;
+    .context("tunnel refused")?;
     let peer = tunnel
         .authorization()
         .cloned()
@@ -108,7 +108,7 @@ pub(super) async fn serve_tunnel<T: SplitFrames + 'static>(
         stop.cancel();
     }
     let result = async {
-        let (reader, writer) = tunnel.split().map_err(|error| anyhow!("{error}"))?;
+        let (reader, writer) = tunnel.split().context("could not split the tunnel")?;
         match &backend {
             SessionBackend::Context(ctx) => {
                 adapter::serve_in_process(ctx, profile, reader, writer, stop.clone()).await
