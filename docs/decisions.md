@@ -945,8 +945,8 @@ The two-level episode/chapter machinery, background episode worker, and `context
 
 ## 2026-12-26: unused session read and fork host methods removed
 
-`session.view`, `session.sidebar`, `session.fork` and `history.messages` are removed from the host API together with the disposable views cache; `Store::fork`, `Store::messages_before` and `Store::snapshot` remain for their other callers.
+`session.view`, `session.sidebar`, `session.fork` and `history.messages` are removed from the host API together with the disposable views cache; `Store::messages_before` and `Store::snapshot` remain for their other callers; `Store::fork` remains for tests.
 
 ## 2026-12-26: unused host-API service methods are removed
 
-`providers.save`, `providers.remove`, `providers.test`, `providers.reload`, `environment.inspect`, `environment.control`, `process.background`, `process.list`, `attachments.add`, `attachments.read`, `artifacts.list` and `artifacts.read` are gone from the host API. Their stores and tools stay, as do `providers.list`, `roles.set_main` and `config.set` for configuring providers. See [host API](host-api.md).
+`providers.save`, `providers.remove`, `providers.test`, `providers.reload`, `environment.inspect`, `environment.control`, `process.background`, `process.list`, `attachments.add`, `attachments.read`, `artifacts.list` and `artifacts.read` are gone from the host API. Their stores and tools stay, except that the provider editing code is gone too; `providers.list`, `roles.set_main` and `config.set` remain for configuring providers. See [host API](host-api.md).

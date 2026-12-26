@@ -12,10 +12,7 @@ use std::{
 };
 use toml_edit::{DocumentMut, Item, Table, value};
 
-mod input;
 mod keys;
-mod probe;
-mod save;
 
 pub(crate) const KINDS: &[&str] = &[
     "codex",

@@ -250,19 +250,18 @@ async fn provider_key_contract_request_uptake_and_no_secret_diagnostics() -> Res
     )
     .await?;
     call(&empty.ctx, "roles.set_main", json!({"model":"demo/first"})).await?;
-    empty
-        .ctx
-        .providers
-        .as_ref()
-        .unwrap()
-        .remove("fixture")
-        .await?;
+    call(
+        &empty.ctx,
+        "providers.key.remove",
+        json!({"name":"fixture"}),
+    )
+    .await?;
     assert_eq!(
         std::fs::read_dir(empty.root.path().join("data/secrets"))?.count(),
         0
     );
     assert_eq!(
-        call(&empty.ctx, "providers.key.get", json!({"name":"fixture"}))
+        call(&empty.ctx, "providers.key.get", json!({"name":"missing"}))
             .await
             .unwrap_err()
             .http_status(),
