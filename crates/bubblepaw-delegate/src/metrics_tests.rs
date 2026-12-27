@@ -76,12 +76,14 @@ fn process_signals_and_call_rows_come_from_recorded_facts() {
         "exec",
         json!({"command":"cargo test"}),
     );
-    finished(
-        &mut observed,
-        2,
-        "e1",
-        json!({"status":"exited","exitCode":101}),
-        false,
+    observed.push(
+        at(2),
+        &ev(EventKind::ToolFinished {
+            call_id: "e1".into(),
+            name: "exec".into(),
+            result: ToolResult::error("[exit code 101]")
+                .with_details(json!({"status":"exited","exitCode":101})),
+        }),
     );
     started(
         &mut observed,

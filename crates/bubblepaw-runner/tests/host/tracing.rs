@@ -81,7 +81,12 @@ impl Tool for FakeTool {
         }
     }
     async fn invoke(&self, _: ToolContext, _: Value) -> Result<ToolResult> {
-        Ok(ToolResult::text(json!({"status":"exited","handle":"process:fake","exitCode":9,"stdout":"private-stdout-data","headers":{"Authorization":"tool-private-credential"}}).to_string()))
+        let text = format!(
+            "{}tool-private-credential",
+            "private-stdout-data ".repeat(10)
+        );
+        Ok(ToolResult::text(text)
+            .with_details(json!({"status":"exited","handle":"process:fake","exitCode":9})))
     }
     async fn invoke_with_dispatcher(
         &self,

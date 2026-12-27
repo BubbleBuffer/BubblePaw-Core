@@ -24,7 +24,7 @@ pub fn root_system_prompt(
 ",
             "- Use the file tools to read, search and edit. search without a pattern lists every file under a path recursively; with a pattern it finds matching lines. Search for exact identifiers first, then read the relevant files in one read call with paths, in large ranges.
 ",
-            "- exec runs a command string in the shell named above, like a terminal: exec({command:\"python script.py\"}). Write the command for that shell, put pipes, redirects and && chains in it, and read the exit code in the result. For several steps that need no decision between them, write the code to a scratchpad file and run it.
+            "- exec runs a command string in the shell named above, like a terminal: exec({command:\"python script.py\"}). Write the command for that shell, put pipes, redirects and && chains in it. The result is the command's output; a non-zero exit code is stated on a line at its end. For several steps that need no decision between them, write the code to a scratchpad file and run it.
 ",
             "- Make changes with edit (write for new files), then run the relevant tests or checks with exec and read their exit codes. Use wait for long commands.
 ",

@@ -14,17 +14,7 @@ pub(super) fn process_diagnostic(value: &Value, with_stderr: bool) -> Option<Str
     let complete_spill = value.get("fullOutput").is_some();
     for stream in ["stdout", "stderr"] {
         let capture = &value["capture"][stream];
-        let omitted: u64 = capture["gaps"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|gap| {
-                gap["to"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .saturating_sub(gap["from"].as_u64().unwrap_or(0))
-            })
-            .sum();
+        let omitted = omitted_bytes(capture);
         if capture["lossyUtf8"] == true {
             decoding_notes.push(format!("{stream}: decoding is lossy (invalid UTF-8)"));
         }
@@ -74,6 +64,93 @@ pub(super) fn process_diagnostic(value: &Value, with_stderr: bool) -> Option<Str
         }
     }
     Some(explanation)
+}
+
+fn omitted_bytes(capture: &Value) -> u64 {
+    capture["gaps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|gap| {
+            gap["to"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(gap["from"].as_u64().unwrap_or(0))
+        })
+        .sum()
+}
+
+/// What the model reads for a finished command: the output as printed, then one
+/// bracketed line for each fact the output itself does not show.
+pub(super) fn finished_text(value: &Value) -> String {
+    let mut text = value["stdout"].as_str().unwrap_or("").to_owned();
+    let stderr = value["stderr"].as_str().unwrap_or("");
+    if !stderr.is_empty() {
+        push_line(&mut text, "[stderr]\n");
+        text.push_str(stderr);
+    }
+    if text.is_empty() && !failed_exit(value) {
+        text.push_str("[no output]");
+    }
+    match (value["status"].as_str(), value["exitCode"].as_i64()) {
+        (Some("timed_out"), _) => push_line(
+            &mut text,
+            "[timed out and was terminated; increase timeoutMs only if appropriate]",
+        ),
+        (Some("cancelled"), _) => push_line(&mut text, "[cancelled and terminated]"),
+        (_, Some(0)) => {}
+        (_, Some(code)) => push_line(&mut text, &format!("[exit code {code}]")),
+        (_, None) => push_line(&mut text, "[terminated by a signal, no exit code]"),
+    }
+    let mut cut = Vec::new();
+    for stream in ["stdout", "stderr"] {
+        let capture = &value["capture"][stream];
+        let omitted = omitted_bytes(capture);
+        if omitted > 0 {
+            let total = capture["totalBytes"].as_u64().unwrap_or(0);
+            cut.push(format!("{omitted} of {total} {stream} bytes omitted"));
+        }
+        if capture["captureError"] == true {
+            push_line(
+                &mut text,
+                &format!("[{stream} capture failed; output may be missing]"),
+            );
+        }
+        if capture["lossyUtf8"] == true {
+            push_line(
+                &mut text,
+                &format!(
+                    "[{stream} decoding is lossy (invalid UTF-8); redirect it to a file for the exact bytes]"
+                ),
+            );
+        }
+    }
+    if !cut.is_empty() {
+        let rest = match value["fullOutput"]["path"].as_str() {
+            Some(path) => format!("full output: {path} (use read with line ranges)"),
+            None => format!(
+                "{}redirect the output to a file to read all of it",
+                value["fullOutputError"]
+                    .as_str()
+                    .map_or_else(String::new, |error| format!("{error}; "))
+            ),
+        };
+        push_line(
+            &mut text,
+            &format!("[output truncated, {}; {rest}]", cut.join(", ")),
+        );
+    }
+    if let Some(note) = value["note"].as_str() {
+        push_line(&mut text, &format!("[{note}]"));
+    }
+    text
+}
+
+fn push_line(text: &mut String, line: &str) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
 }
 
 pub(super) fn with_process_diagnostic(mut value: Value) -> Value {

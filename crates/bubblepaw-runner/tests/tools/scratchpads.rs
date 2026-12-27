@@ -245,8 +245,7 @@ async fn scratchpad_file_tools_and_exec_enforce_isolation_and_links() -> Result<
         }),
     )
     .await?;
-    let val: Value = serde_json::from_str(&exec.body())?;
-    assert!(val["status"] == "exited" && val["exitCode"] == 0 && val["stdout"] == arg);
+    assert!(!exec.is_error && exec.body() == arg, "{}", exec.body());
     assert!(
         fs::read_to_string(paths.chat.join("executed.txt"))? == arg
             && !root.path().join("executed.txt").exists()

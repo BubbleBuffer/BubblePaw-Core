@@ -12,11 +12,14 @@ use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, time::Duration};
 
 impl ProcessTools {
+    /// `save_cut` keeps the full output of a finished command whenever the reply
+    /// omits part of it, for a caller that is not given the handle to poll.
     pub(super) async fn execute(
         &self,
         name: &str,
         context: ToolContext,
         input: Value,
+        save_cut: bool,
     ) -> Result<Value> {
         if name == "wait" {
             return self.wait(context, input).await;
@@ -113,14 +116,28 @@ impl ProcessTools {
                 .lock()
                 .map_err(|_| anyhow!("process cursor poisoned"))?;
             let (stdout_cursor, stderr_cursor) = *cursors;
-            let value = self.snapshot(&handle, &session, stdout_cursor, stderr_cursor, reason)?;
+            let value = self.snapshot(
+                &handle,
+                &session,
+                stdout_cursor,
+                stderr_cursor,
+                reason,
+                save_cut,
+            )?;
             *cursors = (
                 value["cursor"]["stdout"].as_u64().unwrap_or(stdout_cursor),
                 value["cursor"]["stderr"].as_u64().unwrap_or(stderr_cursor),
             );
             value
         } else {
-            self.snapshot(&handle, &session, stdout_cursor, stderr_cursor, reason)?
+            self.snapshot(
+                &handle,
+                &session,
+                stdout_cursor,
+                stderr_cursor,
+                reason,
+                save_cut,
+            )?
         };
         if value["status"] != "running" && value["status"] != "backgrounded" {
             // The terminal status is in this tool result, so the model has it.
@@ -139,6 +156,7 @@ impl ProcessTools {
         stdout_cursor: u64,
         stderr_cursor: u64,
         reason: Option<&str>,
+        save_cut: bool,
     ) -> Result<Value> {
         let status = session
             .state
@@ -177,8 +195,14 @@ impl ProcessTools {
         {
             value["reason"] = json!(reason);
         }
+        let cut = ["stdout", "stderr"].iter().any(|stream| {
+            value["capture"][stream]["gaps"]
+                .as_array()
+                .is_some_and(|gaps| !gaps.is_empty())
+        });
         if status.is_some()
-            && stdout.total.saturating_add(stderr.total) > crate::spill::RESULT_LIMIT_BYTES as u64
+            && (stdout.total.saturating_add(stderr.total) > crate::spill::RESULT_LIMIT_BYTES as u64
+                || save_cut && cut)
             && let Some(spills) = &self.spills
         {
             let mut saved = session
@@ -262,7 +286,7 @@ impl ProcessTools {
         if let Some(note) = note {
             result["note"] = json!(note);
         }
-        let mut evidence = self.snapshot(handle, &session, 0, 0, None)?;
+        let mut evidence = self.snapshot(handle, &session, 0, 0, None, false)?;
         evidence["status"] = result["status"].clone();
         if let Some(diagnostic) = process_diagnostic(&evidence, true) {
             result["diagnostic"] = json!(diagnostic);

@@ -1,7 +1,7 @@
 use super::super::workspace::string;
 use super::foreground::await_session;
 use super::spool::remove_spool;
-use super::{ProcessTools, REPLY_BYTES, failed_exit};
+use super::{ProcessTools, REPLY_BYTES, failed_exit, finished_text};
 use anyhow::{Result, anyhow, ensure};
 use async_trait::async_trait;
 use bubblepaw_core::{Tool, ToolContext, ToolDefinition, ToolDispatcher, ToolResult};
@@ -80,7 +80,7 @@ impl Tool for ProcessTool {
 
     fn definition(&self) -> ToolDefinition {
         let exec_description = format!(
-            "Run a command in the shell and return its output and exit code. command is a plain string, run with stdin closed by {}: write it for that shell; pipes, redirects, && chains and shell builtins work. The result always carries exitCode. A non-zero exit, a timeout or a launch failure is an error result stating the exit code; read stderr and fix the command instead of repeating it. cwd/workdir defaults to workspace and accepts the chat and project scratchpads named in the prompt. Sync by default, up to exec.sync_timeout_secs (default 300); returns status:backgrounded with reason:sync_timeout without killing. User backgrounding returns reason:user; explicit host wait release retains reason:steer. Ordinary steering does not release foreground waits. background:true returns immediately with a running handle. Explicit yieldMs collects foreground output up to the sync timeout. timeoutMs is a hard deadline that kills. Output uses byte cursors and {} KiB-per-stream head/tail previews. Completed output over 64 KiB returns a fullOutput absolute text path when its spool is complete, or fullOutputError when capture was incomplete. Read saved output with read line ranges. Use the file tools to read, search and edit files. The process may access files outside workspace.",
+            "Run a command in the shell and return its output and exit code. command is a plain string, run with stdin closed by {}: write it for that shell; pipes, redirects, && chains and shell builtins work. A finished command returns its output as plain text: stdout, then stderr after a [stderr] line, then a bracketed line for a non-zero exit code, a timeout or cut output; without such a line the exit code is 0. A js script gets an object with stdout, stderr and exitCode instead. A non-zero exit, a timeout or a launch failure is an error result; read stderr and fix the command instead of repeating it. cwd/workdir defaults to workspace and accepts the chat and project scratchpads named in the prompt. Sync by default, up to exec.sync_timeout_secs (default 300); returns status:backgrounded with reason:sync_timeout without killing. User backgrounding returns reason:user; explicit host wait release retains reason:steer. Ordinary steering does not release foreground waits. background:true returns immediately with a running handle. Explicit yieldMs collects foreground output up to the sync timeout. timeoutMs is a hard deadline that kills. Each stream shows at most {} KiB, head and tail. When output is cut, the result names the absolute path of a text file with the full output, or says why there is none (js: fullOutput or fullOutputError, over 64 KiB); read that file with read line ranges. Use the file tools to read, search and edit files. The process may access files outside workspace.",
             crate::exec_shell::invocation(&self.processes.config.get().shell),
             REPLY_BYTES / 1024
         );
@@ -157,7 +157,7 @@ impl Tool for ProcessTool {
         Ok(ToolResult::text(serde_json::to_string(
             &self
                 .processes
-                .execute(self.name, context, input)
+                .execute(self.name, context, input, false)
                 .await
                 .map_err(|error| anyhow!("{} could not run: {error:#}", self.name))?,
         )?))
@@ -170,14 +170,15 @@ impl Tool for ProcessTool {
         dispatcher: ToolDispatcher,
     ) -> Result<ToolResult> {
         ensure!(!context.cancellation.is_cancelled(), "cancelled");
-        let value = self
+        let starting = self.name == "exec";
+        // The model reads text; a script gets the object.
+        let as_text = starting && dispatcher.origin() != "js";
+        let mut value = self
             .processes
-            .execute(self.name, context.clone(), input)
+            .execute(self.name, context.clone(), input, as_text)
             .await
             .map_err(|error| anyhow!("{} could not run: {error:#}", self.name))?;
-        let starting = self.name == "exec";
         let running = value["status"] == "running" || value["status"] == "backgrounded";
-        let content = serde_json::to_string(&value)?;
         if starting && running {
             let handle = string(&value, "handle")?.to_owned();
             let session = self.processes.session(&handle, &context.session_id)?;
@@ -196,12 +197,23 @@ impl Tool for ProcessTool {
                     );
                 }
             });
-            Ok(ToolResult::pending(content))
-        } else if starting && dispatcher.origin() != "js" && failed_exit(&value) {
+            Ok(ToolResult::pending(serde_json::to_string(&value)?))
+        } else if as_text {
+            let text = finished_text(&value);
             // The model, unlike a script, reads is_error as "this call failed".
-            Ok(ToolResult::error(content))
+            let result = if failed_exit(&value) {
+                ToolResult::error(text)
+            } else {
+                ToolResult::text(text)
+            };
+            // Interfaces and metrics read the typed facts; the output is in the text.
+            if let Some(facts) = value.as_object_mut() {
+                facts.remove("stdout");
+                facts.remove("stderr");
+            }
+            Ok(result.with_details(value))
         } else {
-            Ok(ToolResult::text(content))
+            Ok(ToolResult::text(serde_json::to_string(&value)?))
         }
     }
 }
