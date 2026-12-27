@@ -54,6 +54,21 @@ Single-stage LCM runs synchronously inside `LcmContext::prepare` when:
 - Summary length scales automatically when `summary_target_tokens = 0`:
   `clamp(span_tokens / 40, 1500, 5000)`, ceiling `target + target / 3`.
 
+## After a compaction
+
+An applied compaction puts these blocks at the end of the context as tail reminders,
+once each and in this order; nothing before them changes:
+
+1. `runtime_inventory`: running commands, agents and environments.
+2. `todo`: the current task list with numbers, states, notes and message ranges, and
+   how to open a task's messages when `history_read` and `history_search` are
+   available. An empty list sends nothing. The host supplies the text through
+   `LcmContext::with_task_list`; the runner host and the SDK's `HostBuilder` do.
+3. `resume`: the instruction to carry on, after an automatic compaction only.
+
+A manual compaction queues the inventory and the list for the next request. One that
+applies nothing sends no list.
+
 ## Fork and span-only input
 
 Full-prefix forks are supported by the Chat, Messages and Responses adapters and by

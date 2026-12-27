@@ -411,9 +411,11 @@ snapshot of the final registry for hosts that also serve tools outside a run.
 ## Todo list
 
 `HostBuilder::todo(true)` registers the `todo` host tool (2026-10-25). The
-model replaces the whole list with `{"items": [{"text", "status"}]}`, where
-status is `pending`, `in_progress` or `done`, at most 50 items. The latest list
-per chat is host state under the key `todo`, never part of the prompt.
+model adds, edits, starts, finishes and drops single tasks; the fields and the
+stored task shape are in [session API](session-api.md#todo-and-questions-built-2026-10-15).
+The latest list per chat is host state under the key `todo`. It is not part of the
+system prompt; with `HostBuilder::summarize` it returns to the model after a
+compaction.
 `Host::todo(session_id)` (or `todo::list(&store, session_id)`) reads it, empty
 when none was set. Each change emits `EventKind::HostStateChanged { key:
 "todo", value }` with the bare item array. In native mode the tool is a model

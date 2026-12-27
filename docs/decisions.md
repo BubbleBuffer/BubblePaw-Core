@@ -204,7 +204,7 @@ unset means unrestricted, explicit `[]` hides every tool. Excludes win. Legacy
 and cached unfiltered inventory; registration and notified refresh apply the
 same filter path. Replacing connection settings keeps generation draining.
 
-`todo` replaces one bounded latest list per session; `question` keeps one pending
+`todo` keeps one bounded latest list per session; `question` keeps one pending
 question per session. Both remain host capabilities reached through `js`.
 The core gains only a generic bounded durable host-state table and change event;
 runner modules own all tool semantics. Accepted questions/answers survive a
@@ -216,7 +216,8 @@ suppression still applies. `agent_send` answers the existing child wait.
 
 Root questions use the stdio session API or the workbench's simple answer form.
 Unattended `run`, `resume` and `script` return `no_user_available` immediately.
-Todo lists appear in snapshots/events and the workbench, without prompt injection.
+Todo lists appear in snapshots/events and the workbench, and return to the model
+after a compaction (see [2026-12-27](#2026-12-27-todo-changes-single-tasks-and-returns-after-a-compaction)).
 Live question answers are accepted as generated input before releasing the
 waiter, so sequential questions in one JS cell cannot overwrite an undelivered
 answer. The existing input queue and canonical marker provide the receipt.
@@ -953,3 +954,7 @@ The two-level episode/chapter machinery, background episode worker, and `context
 ## 2026-12-26: unused host-API service methods are removed
 
 `providers.save`, `providers.remove`, `providers.test`, `providers.reload`, `environment.inspect`, `environment.control`, `process.background`, `process.list`, `attachments.add`, `attachments.read`, `artifacts.list` and `artifacts.read` are gone from the host API. Their stores and tools stay, except that the provider editing code is gone too; `providers.list`, `roles.set_main` and `config.set` remain for configuring providers. See [host API](host-api.md).
+
+## 2026-12-27: todo changes single tasks and returns after a compaction
+
+`todo` takes `reset`, `add`, `edit`, `start`, `finish` and `drop` instead of the whole list, so an update costs a few tokens and a task cannot vanish by being left out. Clearing and finishing are explicit. The core records the messages a task was started and finished in, and the model never supplies them; `history_read` and `history_search` open a task's messages by its number. After an applied compaction the current list goes out once at the end of the context, where it changes no earlier byte and keeps the prompt cache. The prompt tells the model to keep the list current; nothing checks or reminds it when the list is stale. The whole-list form stays valid because running chats keep the declaration they started with. See [session API](session-api.md#todo-and-questions-built-2026-10-15) and [LCM contract](lcm-contract.md#after-a-compaction).
