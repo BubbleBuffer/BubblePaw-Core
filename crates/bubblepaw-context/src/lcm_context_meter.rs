@@ -58,17 +58,15 @@ impl LcmContext {
                 .and_then(|last| last.input_tokens)
                 .zip(response.usage.as_ref())
                 .is_some_and(|(last, total)| total.input_tokens != last);
-        let physical = if multiple {
-            None
-        } else {
-            match &response.last_request_usage {
-                Some(last) => last.input_tokens.map(|input| (input, last.output_tokens)),
-                None => response
-                    .usage
-                    .as_ref()
-                    .filter(|usage| usage.input_tokens > 0)
-                    .map(|usage| (usage.input_tokens, Some(usage.output_tokens))),
-            }
+        let physical = match &response.last_request_usage {
+            Some(_) if last_request_omits_reasoning(response) => None,
+            Some(last) => last.input_tokens.map(|input| (input, last.output_tokens)),
+            None if multiple => None,
+            None => response
+                .usage
+                .as_ref()
+                .filter(|usage| usage.input_tokens > 0)
+                .map(|usage| (usage.input_tokens, Some(usage.output_tokens))),
         };
         let message = Message {
             id: id(),
@@ -97,7 +95,9 @@ impl LcmContext {
         let mut meters = self.meters.lock().unwrap();
         if let Some(meter) = meters.get_mut(session) {
             meter.anchor = physical.and_then(|(input, output)| {
-                if meter.rendered_input && opaque_blocks.is_none() {
+                // The last of several requests already has the reply's earlier
+                // output in its input, so its output has to be counted with it.
+                if meter.rendered_input && opaque_blocks.is_none() && !multiple {
                     Some((meter.pending, input as usize))
                 } else {
                     output.map(|output| {
@@ -251,4 +251,23 @@ impl LcmContext {
             "Context summarization failed ({error:#}); continuing without it because the request still fits the model's context window."
         )
     }
+}
+
+/// Whether the last request of a split reply may lack reasoning that the next
+/// request has. A Responses model can leave out reasoning from before the last
+/// user message, here the continue prompt, which the stored reply does not keep.
+fn last_request_omits_reasoning(response: &ModelResponse) -> bool {
+    let responses = response
+        .provider_state
+        .as_ref()
+        .is_some_and(|state| state["adapter"] == "responses");
+    responses
+        && response
+            .request_usages
+            .split_last()
+            .is_some_and(|(_, earlier)| {
+                earlier
+                    .iter()
+                    .any(|usage| usage.reasoning_tokens.is_some_and(|tokens| tokens > 0))
+            })
 }
