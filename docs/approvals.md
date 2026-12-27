@@ -144,7 +144,7 @@ other commands' arguments do not match, so `echo "rm -rf /"` and
 `git commit -m "git reset --hard"` run.
 
 Normalisation is best effort. The matcher lowercases the text, removes carets,
-backticks and braces, and splits segments at newlines and `; & | ( )`. Quotes are
+backticks and braces (a comma inside braces ends a word, as in bash's `{a,b}`), and splits segments at newlines and `; & | ( )`. Quotes are
 read two ways, and both readings must pass: one where a quoted path with spaces is
 one word, and one where quotes only vanish. Each is read twice more with a backslash
 as an sh escape (`r\m`, `\rm`) instead of a path separator, so `r\m -rf /` is `rm`
