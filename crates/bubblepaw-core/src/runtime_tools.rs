@@ -21,6 +21,7 @@ fn with_anchors(mut prompt: String, anchors: &str) -> String {
 
 pub(super) fn deferred_anchors(tools: &ToolRegistry) -> String {
     let mut servers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut built_in = Vec::new();
     for tool in tools
         .capabilities()
         .into_iter()
@@ -31,17 +32,27 @@ pub(super) fn deferred_anchors(tools: &ToolRegistry) -> String {
                 .entry(server.to_owned())
                 .or_default()
                 .push(tool.name);
+        } else {
+            built_in.push(tool.name);
         }
     }
+    let mut lines = Vec::new();
+    // JS mode never defers built-in tools.
+    if !built_in.is_empty() {
+        lines.push(format!(
+            "More built-in tools (look them up with tool_search(\"select:<name>\"), then run them with call_tool): {}.",
+            built_in.join(", ")
+        ));
+    }
     if servers.is_empty() {
-        return String::new();
+        return lines.concat();
     }
     let js = tools.get(crate::CODE_TOOL).is_some();
-    let mut lines = vec![if js {
+    lines.push(if js {
         "Deferred MCP tools (discover schemas with tools.$search, then invoke tools.<name>):".into()
     } else {
         "Deferred MCP tools (discover schemas with tool_search, then invoke with call_tool):".into()
-    }];
+    });
     for (server, mut names) in servers {
         names.sort();
         let query = serde_json::to_string(&server).expect("server names serialize");

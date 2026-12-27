@@ -1,4 +1,4 @@
-//! Section owners, toolsets, MCP deferral and `config.set` RPC/comment preservation.
+//! Section owners, toolsets, declared tools, MCP deferral and `config.set` RPC/comment preservation.
 use super::*;
 use bubblepaw_runner::{
     config::LoadOptions,
@@ -89,6 +89,85 @@ async fn live_restart_sections_and_toolsets_follow_ownership() {
                 .any(|c| c.contains("visibility settings updated"))
             && !report.changed.iter().any(|c| c.contains("restarted"))
     );
+    f.shutdown().await;
+}
+
+#[tokio::test]
+async fn declared_tools_hide_the_other_built_ins_behind_lookup() {
+    let f = Fixture::boot(
+        tempfile::tempdir().unwrap(),
+        &config("[agent]\ndeclared_tools=['category:files','exec']\n[agents]\nauto_wake=false\n"),
+        None,
+        ExecutionMode::Native,
+        None,
+    )
+    .await;
+    let template = f.harness.request_template(&f.session).unwrap();
+    let mut declared: Vec<_> = template.tools.iter().map(|t| t.name.as_str()).collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [
+            "call_tool",
+            "edit",
+            "exec",
+            "read",
+            "search",
+            "tool_search",
+            "write"
+        ]
+    );
+    let main = f.live.main_registry();
+    let hidden: Vec<_> = main
+        .capabilities()
+        .into_iter()
+        .map(|tool| tool.name)
+        .filter(|name| main.is_deferred(name))
+        .collect();
+    assert!(hidden.contains(&"agent".into()) && hidden.contains(&"reload".into()));
+    assert!(
+        template
+            .system_prompt
+            .contains(&format!("run them with call_tool): {}.", hidden.join(", "))),
+        "{}",
+        template.system_prompt
+    );
+    // Children and JS chats keep every tool as it was.
+    assert!(!f.live.registry().is_deferred("agent"));
+    assert!(
+        !main
+            .with_execution_mode(ExecutionMode::Js)
+            .is_deferred("agent")
+    );
+
+    let call = |name: &'static str, arguments: serde_json::Value| {
+        f.harness.call_tool(
+            &f.session,
+            name,
+            arguments,
+            RunOptions::default(),
+            CancellationToken::new(),
+        )
+    };
+    let query = format!("select:{}", hidden.join(","));
+    let found = call("tool_search", json!({"query":query})).await.unwrap();
+    let found: serde_json::Value = serde_json::from_str(&found.body()).unwrap();
+    assert_eq!(found["tools"].as_array().unwrap().len(), hidden.len());
+    for (name, arguments) in [
+        ("reload", json!({})),
+        ("jobs", json!({})),
+        ("agent", json!({"task":"look around"})),
+    ] {
+        let result = call("call_tool", json!({"name":name,"arguments":arguments}))
+            .await
+            .unwrap();
+        assert!(!result.is_error, "{name}: {}", result.body());
+    }
+    // The child runs in the background; neither its effect nor the wrapper's stays open.
+    crate::common::wait_until(Duration::from_secs(20), || {
+        f.store.pending_effects(&f.session).unwrap().is_empty()
+    })
+    .await;
     f.shutdown().await;
 }
 

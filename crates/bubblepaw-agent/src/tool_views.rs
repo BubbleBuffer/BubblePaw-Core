@@ -9,7 +9,12 @@ impl ToolRegistry {
         let mut registry = self.clone();
         registry.promoted.clear();
         match mode {
-            ExecutionMode::Js => registry.tools.retain(|name, _| name == crate::CODE_TOOL),
+            ExecutionMode::Js => {
+                registry.tools.retain(|name, _| name == crate::CODE_TOOL);
+                // Only MCP tools are deferred here: `js` already documents the host's own.
+                let servers = &registry.tool_servers;
+                registry.deferred.retain(|name| servers.contains_key(name));
+            }
             ExecutionMode::Native => {
                 registry.tools.remove(crate::CODE_TOOL);
                 registry.host_tools.remove(crate::CODE_TOOL);

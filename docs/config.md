@@ -121,6 +121,7 @@ equivalent is `--set agent.execution_mode=js`.
 ```toml
 [agent]
 toolset = "all"            # live: the main chat's toolset; "all", "read-only" or a name below
+# declared_tools = ["category:files", "category:commands"]  # optional; omitted declares every built-in tool
 
 [toolsets.reviewer]
 tools = ["category:files", "history_search", "category:mcp:github"]
@@ -142,6 +143,20 @@ tools by their profile and are not narrowed by this setting (toolset options for
 spawned children are not part of this change). The discovery tools `tool_search` and
 `call_tool` count as read-only and belong to the `other` category. The host method
 `tools.list` reports the tools with their categories; see [host API](host-api.md).
+
+`agent.declared_tools` shortens the tool list a native main chat sends to the model. It
+takes the same entries as a toolset and is validated the same way. The listed built-in
+tools are declared up front with their schemas, plus `tool_search` and `call_tool`,
+which are always declared. The other built-in tools stay fully usable: one line in the
+system prompt names them, and the model looks them up with `tool_search` and runs them
+with `call_tool`. Omit the setting to declare every built-in tool.
+
+- It hides schemas and removes nothing. It applies on top of `agent.toolset`: a tool the
+  toolset leaves out stays unavailable.
+- It covers built-in tools only. MCP tools follow their server's `defer`, so an entry
+  that names one has no effect.
+- It is live for new chats. A chat keeps the declarations it started with.
+- Child sessions and chats in JS mode are not affected.
 
 ### Root worker instructions, rounds and task files
 
@@ -424,7 +439,7 @@ triggers the two reconcilers that must report back or re-derive state: `McpHost:
 (`publish_tools`, which also re-registers agent tools).
 
 Sections are published together with each accepted generation. A startup-only key
-that changes (storage, `context.lcm.*`, `context.memory_files`, `context.retry_base_ms`, `agent.*` except `agent.toolset`) is not
+that changes (storage, `context.lcm.*`, `context.memory_files`, `context.retry_base_ms`, `agent.*` except `agent.toolset` and `agent.declared_tools`) is not
 published; `ReloadReport.restart_keys` names it, and `restart_needed` is its
 non-empty case. Approvals/tools, exec, agents and skills still reach their
 components by direct calls from `LiveConfig`.

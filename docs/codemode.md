@@ -84,12 +84,18 @@ input schemas from the allowlisted, read-only view. `select:name,other` loads
 exact schemas. Call declared tools directly; use `call_tool` for tools found
 with `tool_search`.
 
-Built-in host tools are core and declared in native mode. MCP tools are deferred
+Built-in host tools are core and declared in native mode. With
+[`agent.declared_tools`](config.md#toolsets-2026-10-31) the main chat declares only the
+listed ones and defers the rest; a system-prompt line lists the names of all deferred
+built-in tools. JS mode ignores the setting. MCP tools are deferred
 by default: they remain callable but their schemas are discovered on demand.
 Set `defer = false` under an MCP server to declare its tools as core. A short
 system-prompt anchor names each effective deferred server, its tool count and a
 few tool names, with instructions to search and call it. Anchors contain no
 schemas and are absent when nothing is deferred.
+
+A target that starts background work (`exec`, `agent`) keeps its own effect open until
+that work ends. The `call_tool` effect around it completes with the call.
 
 Declarations and the frozen system prompt are persisted for the whole chat,
 including later runs, process restarts and summary applies. The initial prompt

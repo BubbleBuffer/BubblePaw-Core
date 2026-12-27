@@ -175,9 +175,13 @@ impl Tool for CallTool {
         dispatcher: ToolDispatcher,
     ) -> Result<ToolResult> {
         let name = input["name"].as_str().context("call_tool requires name")?;
-        dispatcher
+        let mut result = dispatcher
             .invoke(context, name, input["arguments"].clone())
-            .await
+            .await?;
+        // Background work completes the target's own effect. The wrapper's effect ends
+        // here, or nothing would ever complete it.
+        result.pending = false;
+        Ok(result)
     }
 }
 
