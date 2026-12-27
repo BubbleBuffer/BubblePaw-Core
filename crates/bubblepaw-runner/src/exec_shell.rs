@@ -1,7 +1,7 @@
-//! Which shell `exec` runs commands in (docs/exec.md). Linux and macOS use
-//! `sh -c`. Windows prefers Git for Windows' bash, so the model's bash habits
-//! (`tail`, `set -e`, `$(...)`) work, and falls back to `cmd.exe` when Git is
-//! not installed. `exec.shell` (or `FORCE_EXEC_SHELL` while the setting is
+//! Which shell `exec` runs commands in (docs/exec.md). Models write bash, so
+//! bash is preferred everywhere: the one on PATH on Linux and macOS, with `sh`
+//! as the fallback, and Git for Windows' bash on Windows, with `cmd.exe` as the
+//! fallback when Git is not installed. `exec.shell` (or `FORCE_EXEC_SHELL` while the setting is
 //! `auto`) forces the choice. The WSL launcher `C:\Windows\System32\bash.exe`
 //! is never selected: it would start WSL.
 use anyhow::{Result, bail, ensure};
@@ -54,8 +54,9 @@ pub fn host_shell() -> Shell {
         .read()
         .expect("shell preference lock")
         .clone();
-    resolve(&preference)
-        .unwrap_or_else(|_| choose("auto", None, cfg!(windows), git_bash).expect("automatic shell"))
+    resolve(&preference).unwrap_or_else(|_| {
+        choose("auto", None, cfg!(windows), host_bash).expect("automatic shell")
+    })
 }
 
 /// The shell description for the exec tool declaration.
@@ -68,14 +69,14 @@ pub fn invocation(preference: &str) -> String {
 /// `auto` (or empty) follows `FORCE_EXEC_SHELL`, then picks by platform.
 pub fn resolve(preference: &str) -> Result<Shell> {
     let env = std::env::var("FORCE_EXEC_SHELL").ok();
-    choose(preference, env.as_deref(), cfg!(windows), git_bash)
+    choose(preference, env.as_deref(), cfg!(windows), host_bash)
 }
 
 fn choose(
     preference: &str,
     env: Option<&str>,
     windows: bool,
-    git_bash: impl FnOnce() -> Option<PathBuf>,
+    find_bash: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<Shell> {
     let mut wanted = preference.trim();
     if wanted.is_empty() || wanted.eq_ignore_ascii_case("auto") {
@@ -87,7 +88,8 @@ fn choose(
     let is = |name: &str| wanted.eq_ignore_ascii_case(name);
     if !windows {
         return match wanted {
-            _ if is("auto") || is("sh") => Ok(posix("sh")),
+            _ if is("auto") => Ok(posix(find_bash().unwrap_or_else(|| "sh".into()))),
+            _ if is("sh") => Ok(posix("sh")),
             _ if is("bash") => Ok(posix("bash")),
             _ if is("cmd") || is("cmd.exe") => bail!("exec.shell cmd is only available on Windows"),
             path => Ok(posix(path)),
@@ -97,13 +99,13 @@ fn choose(
         return Ok(Shell::Cmd);
     }
     if is("auto") {
-        return Ok(git_bash().map_or(Shell::Cmd, |program| Shell::Posix {
+        return Ok(find_bash().map_or(Shell::Cmd, |program| Shell::Posix {
             program,
             git_bash: true,
         }));
     }
     if is("bash") {
-        let Some(program) = git_bash() else {
+        let Some(program) = find_bash() else {
             bail!(
                 "exec.shell is bash but Git for Windows' bash.exe was not found; install Git for Windows or set exec.shell to cmd or to a bash.exe path"
             );
@@ -131,7 +133,7 @@ fn choose(
     })
 }
 
-fn posix(program: &str) -> Shell {
+fn posix(program: impl Into<PathBuf>) -> Shell {
     Shell::Posix {
         program: program.into(),
         git_bash: false,
@@ -178,22 +180,35 @@ pub fn tool_directories(program: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Git for Windows' bash: its registry install path, `git.exe` on PATH, then the
-/// standard install folders. Found once per process.
-fn git_bash() -> Option<PathBuf> {
+/// The bash `auto` picks on this machine. Found once per process.
+fn host_bash() -> Option<PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
-        .get_or_init(|| {
-            let roots = git_roots();
-            let candidates = roots.into_iter().flat_map(|root| {
-                [
-                    root.join("bin").join("bash.exe"),
-                    root.join("usr").join("bin").join("bash.exe"),
-                ]
-            });
-            select_bash(candidates, |path| path.is_file())
-        })
+        .get_or_init(|| select_bash(bash_candidates(), |path| path.is_file()))
         .clone()
+}
+
+#[cfg(not(windows))]
+fn bash_candidates() -> Vec<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join("bash"))
+        .collect()
+}
+
+/// Git for Windows' bash: its registry install path, `git.exe` on PATH, then the
+/// standard install folders.
+#[cfg(windows)]
+fn bash_candidates() -> Vec<PathBuf> {
+    git_roots()
+        .into_iter()
+        .flat_map(|root| {
+            [
+                root.join("bin").join("bash.exe"),
+                root.join("usr").join("bin").join("bash.exe"),
+            ]
+        })
+        .collect()
 }
 
 #[cfg(windows)]
@@ -239,11 +254,6 @@ fn git_roots() -> Vec<PathBuf> {
     roots
 }
 
-#[cfg(not(windows))]
-fn git_roots() -> Vec<PathBuf> {
-    Vec::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +286,14 @@ mod tests {
         ));
         assert_eq!(choose("", None, true, || None).unwrap(), Shell::Cmd);
         assert!(choose("bash", None, true, || None).is_err());
-        assert_eq!(choose("auto", None, false, git).unwrap().name(), "sh");
+
+        let bash = || Some(PathBuf::from("/usr/bin/bash"));
+        assert_eq!(choose("auto", None, false, bash).unwrap().name(), "bash");
+        assert_eq!(choose("auto", None, false, || None).unwrap().name(), "sh");
+        assert_eq!(choose("sh", None, false, bash).unwrap().name(), "sh");
+        assert_eq!(
+            choose("auto", Some("sh"), false, bash).unwrap().name(),
+            "sh"
+        );
     }
 }

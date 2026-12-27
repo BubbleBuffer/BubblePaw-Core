@@ -36,9 +36,20 @@ pub(super) fn segment_readings(command: &str) -> [Vec<Vec<String>>; 4] {
         .to_lowercase()
         .replace("$(pwd)", ".")
         .replace("`pwd`", ".");
+    // Bash expands `{a,b}` to separate words, so a comma inside braces ends one.
+    let mut depth = 0usize;
     let folded: String = lowered
         .chars()
-        .filter(|c| !matches!(c, '`' | '^' | '{' | '}'))
+        .filter_map(|c| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                '`' | '^' => {}
+                ',' if depth > 0 => return Some(' '),
+                c => return Some(c),
+            }
+            None
+        })
         // The working directory by variable is `.` (braces are already gone).
         .collect::<String>()
         .replace("$pwd.path", ".")

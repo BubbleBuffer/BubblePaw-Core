@@ -907,6 +907,9 @@ relative to the workspace; file tools accept any spelling of an absolute path in
 workspace; scratch rejections name the allowed directory; a failed exec result carries
 stderr once. See [exec](exec.md) and [file tools](file-tools.md).
 
+Since 2026-12-27 Linux and macOS prefer bash too, with `sh` as the fallback: models
+write bash (brace expansion, `[[`, `pipefail`), and those commands failed under `sh`.
+
 ## 2026-11-28: the agentic benchmark gets an opt-in long-context task
 
 To compare how BubblePaw's compaction holds up against pi's, `bench/agentic` has `09-long-haul` (about 1M tokens of history from one job whose rules exist only in the prompt) and a `--context-window` option that limits each agent through its own configuration; no engine or pi change. The task is opt-in so the default suite stays cheap. After a live pilot (every agent wrote parser scripts and finished in 35-52 requests, so nothing near 1M tokens passed through), the task runs both agents without a shell (a per-task `tools` allowlist: BubblePaw `agent.toolset` over `[toolsets.*]`, pi `--tools`), uses small whole-number arithmetic and a Saturday rule in place of rounding, and needs facts stated once in early notes (two glossaries, two notices) in the last stages. See [agentic benchmark](agentic-bench.md).

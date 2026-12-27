@@ -10,15 +10,16 @@ exposed directly in native mode or through the optional `js` model tool. A "job"
 ## The command is a string
 
 `exec` is a terminal (2026-11-27): the schema the model sees is `command` as a plain
-string, and the tool description and the prompt name the shell it runs in. Unix uses
-`sh -c`. Windows prefers Git for Windows' `bash.exe` (`bash -c`, POSIX syntax,
+string, and the tool description and the prompt name the shell it runs in. Linux and
+macOS use the `bash` on PATH (`bash -c`) and fall back to `sh -c` when there is none.
+Windows prefers Git for Windows' `bash.exe` (`bash -c`, POSIX syntax,
 forward slashes in paths) and falls back to `cmd.exe /d /s /c <command>` when Git is
 not installed (2026-11-27). There is no per-call shell option.
 
-**Choosing the shell.** `exec.shell` is `auto` (default), `bash`, `cmd` or the path of
+**Choosing the shell.** `exec.shell` is `auto` (default), `bash`, `sh`, `cmd` or the path of
 a shell executable. Only the user layers (home, custom file, env, CLI) may set it: a
 project config that sets `exec.shell` is ignored with a warning. While the setting is
-`auto`, the environment variable `FORCE_EXEC_SHELL` (`bash`, `cmd` or a path)
+`auto`, the environment variable `FORCE_EXEC_SHELL` (`bash`, `sh`, `cmd` or a path)
 chooses instead (not a `BUBBLEPAW_` name: those are config keys); CI uses it to run the cmd-semantics tests on runners that have Git.
 Git's bash is found through the registry (`HKCU`/`HKLM` `SOFTWARE\GitForWindows`
 `InstallPath`), `git.exe` on PATH and the standard install folders. The WSL launcher

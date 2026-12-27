@@ -444,8 +444,7 @@ return state.job;
 Commands are sync by default and background on sync timeout, user action or steer
 (`status:"backgrounded"`); see [exec](exec.md) for jobs, notices and limits.
 Use argv for single programs; it spawns directly without a shell. Use strings
-for pipes, redirects and `&&` chains: `cmd.exe /d /s /c` on Windows and `sh -c`
-on Unix. There is no per-call shell option, PTY or interactive stdin. A result includes `status`, `handle`, `stdout`, `stderr`,
+for pipes, redirects and `&&` chains: they run in the shell [exec](exec.md) picks, bash when there is one. There is no per-call shell option, PTY or interactive stdin. A result includes `status`, `handle`, `stdout`, `stderr`,
 `cursor:{stdout,stderr}`, and per-stream capture/gap metadata. Terminal results
 include `exitCode`. Status is `running`, `backgrounded`, `exited`, `cancelled` or `timed_out`.
 Handles are session-owned and process-local; an environment is not filesystem
