@@ -120,7 +120,11 @@ impl EffectiveConfig {
         raw.delegate.validate()?;
         raw.exec.validate()?;
         raw.remote.validate()?;
-        crate::toolsets::validate(&raw.toolsets, &raw.agent.toolset)?;
+        crate::toolsets::validate(
+            &raw.toolsets,
+            &raw.agent.toolset,
+            raw.agent.declared_tools.as_deref(),
+        )?;
         for directory in &mut raw.skills.dirs {
             if directory.is_relative() {
                 *directory = self

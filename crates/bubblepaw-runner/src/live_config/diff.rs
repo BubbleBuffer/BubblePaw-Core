@@ -71,6 +71,9 @@ pub(super) fn config_diff(old: &EffectiveConfig, new: &EffectiveConfig) -> Vec<S
     if toolset(old) != toolset(new) {
         diff.push(format!("main toolset: {} → {}", toolset(old), toolset(new)));
     }
+    if old.value("agent.declared_tools") != new.value("agent.declared_tools") {
+        diff.push("declared tools updated (new chats)".into());
+    }
     context_diff(
         "context",
         old.value("context"),

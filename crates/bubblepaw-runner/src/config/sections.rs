@@ -334,6 +334,9 @@ config_section! {
         /// The toolset of the main chat: `all`, `read-only` or a name under `[toolsets]`.
         #[serde(default = "all_toolset")]
         pub toolset: String => LIVE,
+        /// The built-in tools the main chat declares up front, as toolset entries. The other
+        /// ones are found with `tool_search` and run with `call_tool`. None declares them all.
+        pub declared_tools: Option<Vec<String>> => LIVE,
     }
 }
 config_section! {

@@ -1,5 +1,6 @@
 //! Named toolsets: which tools the main chat can use. `agent.toolset` picks one live;
 //! `[toolsets.<name>] tools = [...]` defines more beside the built-in `all` and `read-only`.
+//! `agent.declared_tools` leaves tools usable but hides the schemas of the built-in ones it omits.
 //! The published registry stays whole for children; the main chat sees `apply`'s view.
 use crate::config::Settings;
 use anyhow::{Result, ensure};
@@ -51,17 +52,20 @@ config_section! {
     }
 }
 
-/// What the settings hub publishes: the main chat's toolset and the user-defined ones.
+/// What the settings hub publishes: the main chat's toolset, the user-defined ones and the
+/// built-in tools the main chat declares (`None`: all of them).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolsetSettings {
     pub main: String,
     pub sets: BTreeMap<String, Toolset>,
+    pub declared: Option<Vec<String>>,
 }
 impl From<&Settings> for ToolsetSettings {
     fn from(settings: &Settings) -> Self {
         Self {
             main: settings.agent.toolset.clone(),
             sets: settings.toolsets.clone(),
+            declared: settings.agent.declared_tools.clone(),
         }
     }
 }
@@ -78,8 +82,33 @@ fn valid_name(name: &str) -> bool {
 /// Categories of removed tools. Saved toolsets may still name them; they match nothing.
 const RETIRED_CATEGORIES: &[&str] = &["web"];
 
-/// Check the toolset definitions and that the main chat's choice exists.
-pub fn validate(sets: &BTreeMap<String, Toolset>, main: &str) -> Result<()> {
+/// Check a list of tool names and `category:<id>` entries; `key` names it in the error.
+fn validate_entries(key: &str, entries: &[String]) -> Result<()> {
+    for entry in entries {
+        match entry.strip_prefix(CATEGORY) {
+            Some(id) => ensure!(
+                CATEGORIES.iter().any(|(known, _)| *known == id)
+                    || RETIRED_CATEGORIES.contains(&id)
+                    || id
+                        .strip_prefix(MCP_CATEGORY)
+                        .is_some_and(|server| !server.is_empty()),
+                "{key}: unknown category {id}"
+            ),
+            None => ensure!(
+                !entry.is_empty() && !entry.chars().any(char::is_whitespace),
+                "{key} entries are tool names or category:<id>"
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Check the toolset definitions, that the main chat's choice exists and its declared tools.
+pub fn validate(
+    sets: &BTreeMap<String, Toolset>,
+    main: &str,
+    declared: Option<&[String]>,
+) -> Result<()> {
     for (name, set) in sets {
         ensure!(
             valid_name(name),
@@ -89,23 +118,9 @@ pub fn validate(sets: &BTreeMap<String, Toolset>, main: &str) -> Result<()> {
             name != ALL && name != READ_ONLY,
             "toolsets.{name} is built in and cannot be redefined"
         );
-        for entry in &set.tools {
-            match entry.strip_prefix(CATEGORY) {
-                Some(id) => ensure!(
-                    CATEGORIES.iter().any(|(known, _)| *known == id)
-                        || RETIRED_CATEGORIES.contains(&id)
-                        || id
-                            .strip_prefix(MCP_CATEGORY)
-                            .is_some_and(|server| !server.is_empty()),
-                    "toolsets.{name}.tools: unknown category {id}"
-                ),
-                None => ensure!(
-                    !entry.is_empty() && !entry.chars().any(char::is_whitespace),
-                    "toolsets.{name}.tools entries are tool names or category:<id>"
-                ),
-            }
-        }
+        validate_entries(&format!("toolsets.{name}.tools"), &set.tools)?;
     }
+    validate_entries("agent.declared_tools", declared.unwrap_or_default())?;
     ensure!(
         main == ALL || main == READ_ONLY || sets.contains_key(main),
         "agent.toolset names an unknown toolset: {main}"
@@ -149,10 +164,34 @@ fn members(registry: &ToolRegistry) -> Vec<(String, bool)> {
     all
 }
 
-/// The view of the whole published registry the main chat runs with. A tool the toolset
+/// Whether a tool name or `category:<id>` entry in the list covers the tool.
+fn lists(entries: &[String], registry: &ToolRegistry, name: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| match entry.strip_prefix(CATEGORY) {
+            Some(id) => category_of(registry, name) == id,
+            None => entry == name,
+        })
+}
+
+/// The registry the main chat runs with: the toolset's tools, with the built-in ones that
+/// `agent.declared_tools` omits marked deferred. MCP tools keep their server's `defer`.
+pub fn apply(full: &ToolRegistry, settings: &ToolsetSettings) -> ToolRegistry {
+    let mut view = select(full, settings);
+    if let Some(declared) = &settings.declared {
+        for tool in view.capabilities() {
+            if server_of(full, &tool.name).is_none() && !lists(declared, full, &tool.name) {
+                view.mark_deferred(tool.name);
+            }
+        }
+    }
+    view
+}
+
+/// The main chat's toolset as a view of the whole published registry. A tool the toolset
 /// leaves out is removed with a reason, so a call to it says so. `category:` entries
 /// match by the tool's category at each publication, so tools added later are included.
-pub fn apply(full: &ToolRegistry, settings: &ToolsetSettings) -> ToolRegistry {
+fn select(full: &ToolRegistry, settings: &ToolsetSettings) -> ToolRegistry {
     let custom = match settings.main.as_str() {
         ALL => return full.clone(),
         READ_ONLY => None,
@@ -165,13 +204,7 @@ pub fn apply(full: &ToolRegistry, settings: &ToolsetSettings) -> ToolRegistry {
     for (name, read_only) in members(full) {
         let allowed = match custom {
             None => read_only,
-            Some(set) => set
-                .tools
-                .iter()
-                .any(|entry| match entry.strip_prefix(CATEGORY) {
-                    Some(id) => category_of(full, &name) == id,
-                    None => *entry == name,
-                }),
+            Some(set) => lists(&set.tools, full, &name),
         };
         if !allowed {
             view.remove(&name, format!("not in the {} toolset", settings.main));
@@ -254,9 +287,23 @@ mod tests {
 
     #[test]
     fn validation_refuses_built_in_names_bad_entries_and_unknown_main() {
-        assert!(validate(&sets(&[("files", &["category:files", "read"])]), "files").is_ok());
-        assert!(validate(&sets(&[("mix", &["category:mcp:github"])]), "all").is_ok());
-        assert!(validate(&sets(&[("saved", &["category:web", "read"])]), "saved").is_ok());
+        assert!(
+            validate(
+                &sets(&[("files", &["category:files", "read"])]),
+                "files",
+                None
+            )
+            .is_ok()
+        );
+        assert!(validate(&sets(&[("mix", &["category:mcp:github"])]), "all", None).is_ok());
+        assert!(
+            validate(
+                &sets(&[("saved", &["category:web", "read"])]),
+                "saved",
+                None
+            )
+            .is_ok()
+        );
         for (bad, why) in [
             (sets(&[("all", &[])]), "built in"),
             (sets(&[("read-only", &["read"])]), "built in"),
@@ -266,11 +313,17 @@ mod tests {
             (sets(&[("x", &["category:mcp:"])]), "unknown category"),
             (sets(&[("x", &["two words"])]), "tool names"),
         ] {
-            let error = validate(&bad, "all").unwrap_err().to_string();
+            let error = validate(&bad, "all", None).unwrap_err().to_string();
             assert!(error.contains(why), "{error}");
         }
-        assert!(validate(&sets(&[]), "missing").is_err());
-        assert!(validate(&sets(&[]), "read-only").is_ok());
+        assert!(validate(&sets(&[]), "missing", None).is_err());
+        assert!(validate(&sets(&[]), "read-only", None).is_ok());
+        let declared = |entry: &str| validate(&sets(&[]), "all", Some(&[entry.to_owned()]));
+        assert!(declared("category:files").is_ok() && declared("exec").is_ok());
+        for bad in ["category:nope", "two words"] {
+            let error = declared(bad).unwrap_err().to_string();
+            assert!(error.contains("agent.declared_tools"), "{error}");
+        }
     }
 
     #[test]
@@ -288,6 +341,7 @@ mod tests {
             &ToolsetSettings {
                 main: READ_ONLY.into(),
                 sets: BTreeMap::new(),
+                declared: None,
             },
         );
         assert!(has_history_tools(&read_only));
@@ -297,6 +351,7 @@ mod tests {
             &ToolsetSettings {
                 main: "files-only".into(),
                 sets: sets(&[("files-only", &["category:files"])]),
+                declared: None,
             },
         );
         assert!(!has_history_tools(&filtered));
