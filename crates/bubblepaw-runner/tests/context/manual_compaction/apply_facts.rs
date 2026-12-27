@@ -314,12 +314,9 @@ async fn manual_apply_records_manual_trigger_and_noop_keeps_event_count() -> Res
     Ok(())
 }
 
-#[tokio::test]
-async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_fact() -> Result<()>
-{
-    let f = Fixture::new()?;
-    f.turns(3)?;
-    let context = Arc::new(LcmContext::new(
+/// A context that compacts at 5,000 tokens.
+fn calibrated_context(f: &Fixture) -> Result<Arc<LcmContext>> {
+    Ok(Arc::new(LcmContext::new(
         f.store.clone(),
         Arc::new(NoMain),
         f.models.clone(),
@@ -332,7 +329,15 @@ async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_f
             ..Default::default()
         },
         None,
-    )?);
+    )?))
+}
+
+#[tokio::test]
+async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_fact() -> Result<()>
+{
+    let f = Fixture::new()?;
+    f.turns(3)?;
+    let context = calibrated_context(&f)?;
     let request = ModelRequest {
         messages: f.store.messages(&f.session)?,
         ..Default::default()
@@ -366,5 +371,36 @@ async fn calibrated_pressure_labels_its_measurement_without_changing_raw_input_f
     );
     assert!(applied.trigger_text.ends_with("tokens, cap 5000"));
     assert_eq!(applied.trigger, ContextTrigger::Pressure);
+    Ok(())
+}
+
+/// A step of several model requests is measured by its last one, whatever the sum.
+#[tokio::test]
+async fn several_requests_in_a_step_compact_by_the_last_one_not_their_sum() -> Result<()> {
+    for (last, compacts) in [(3_000, false), (7_000, true)] {
+        let f = Fixture::new()?;
+        f.turns(3)?;
+        let context = calibrated_context(&f)?;
+        let request = ModelRequest {
+            messages: f.store.messages(&f.session)?,
+            ..Default::default()
+        };
+        prepare_fresh(&*context, Arc::new(NoMain), &f.session, request.clone()).await?;
+        // As an extension sends it.
+        let step: ModelResponse = serde_json::from_value(json!({
+            "text": "",
+            "tool_calls": [],
+            "usage": {"input_tokens": last + 6_000, "output_tokens": 20},
+            "last_request_usage": {"input_tokens": last, "output_tokens": 10},
+        }))?;
+        bubblepaw_core::ContextPreparation::observe_response(&*context, &f.session, &step);
+        prepare_fresh(&*context, Arc::new(NoMain), &f.session, request).await?;
+        let applied = f
+            .store
+            .context_events(&f.session)?
+            .iter()
+            .any(|event| event.kind == ContextEventKind::Applied);
+        assert_eq!(applied, compacts, "last request of {last} tokens");
+    }
     Ok(())
 }

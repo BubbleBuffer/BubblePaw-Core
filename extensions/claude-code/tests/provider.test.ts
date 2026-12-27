@@ -37,6 +37,25 @@ describe("parking", () => {
 });
 
 describe("step engine with a fake Claude Code", () => {
+	test("a step whose misspelled call is rejected and retried reports the sum and its last request", async () => {
+		const { provider } = setup([{
+			sessionId: "cc1",
+			turns: [
+				{ tools: [{ id: "toolu_1", name: "js", input: { code: "a" } }], usage: { input_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 900, output_tokens: 20 } },
+				{ blocks: [{ type: "tool_use", id: "toolu_2", name: "mcp__bubblepaw:js", input: { code: "b" } }], usage: { input_tokens: 4, cache_read_input_tokens: 900, cache_creation_input_tokens: 50, output_tokens: 30 } },
+				{ text: "done", usage: { input_tokens: 5, cache_read_input_tokens: 950, cache_creation_input_tokens: 60, output_tokens: 8 } },
+			],
+			result: { usage: { input_tokens: 12, cache_read_input_tokens: 1850, cache_creation_input_tokens: 1010, output_tokens: 58, output_tokens_details: { thinking_tokens: 7 } } },
+		}]);
+		const u = user("compute");
+		const first = await provider.step(request([u]), 1, () => {});
+		expect(first.last_request_usage).toBeUndefined();
+		const second = await provider.step(request([u, stored(first), tool("toolu_1", "A")]), 2, () => {});
+		expect(second.text).toBe("done");
+		expect(second.usage).toEqual({ input_tokens: 1969, output_tokens: 38, cache_read_tokens: 1850, cache_creation_tokens: 110, reasoning_tokens: 7 });
+		expect(second.last_request_usage).toEqual({ input_tokens: 1015, output_tokens: 8 });
+	});
+
 	test("two tool calls in one turn are returned together, released by the next step, then reuse", async () => {
 		const { provider, fake, steps } = setup([
 			{

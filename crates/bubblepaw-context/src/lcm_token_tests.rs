@@ -321,21 +321,35 @@ async fn physical_input_anchor_does_not_count_new_native_reasoning_twice() -> Re
     assert!(context.estimated_tokens(&prepared.request) > 1_000);
     assert!(prepared.notice.is_none());
     assert!(store.context_view(&session)?.is_none());
-    context.observe_response(
-        &session,
-        &ModelResponse {
-            usage: Some(bubblepaw_core::Usage {
-                input_tokens: 1_000,
-                output_tokens: 1_001,
-                ..Default::default()
-            }),
-            last_request_usage: Some(LastRequestUsage {
-                input_tokens: Some(600),
-                output_tokens: Some(501),
-            }),
+    // Several requests: the last one's input and output are the measured size.
+    let mut several = ModelResponse {
+        usage: Some(bubblepaw_core::Usage {
+            input_tokens: 1_000,
+            output_tokens: 1_001,
+            ..Default::default()
+        }),
+        last_request_usage: Some(LastRequestUsage {
+            input_tokens: Some(600),
+            output_tokens: Some(501),
+        }),
+        ..Default::default()
+    };
+    context.observe_response(&session, &several);
+    let reply = context.message_tokens(&synthetic(&session, Role::Assistant, String::new()));
+    assert_eq!(
+        context.meter_anchor(&session),
+        Some((context.meter_pending(&session) + reply, 1_101))
+    );
+    // A Responses model may have left the first request's reasoning out of the last one.
+    several.provider_state = Some(json!({"adapter":"responses","items":[]}));
+    several.request_usages = vec![
+        bubblepaw_core::Usage {
+            reasoning_tokens: Some(300),
             ..Default::default()
         },
-    );
+        Default::default(),
+    ];
+    context.observe_response(&session, &several);
     assert!(context.meter_anchor(&session).is_none());
     Ok(())
 }
