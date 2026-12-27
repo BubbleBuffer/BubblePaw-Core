@@ -9,7 +9,7 @@ pub use scratch::configure_scratchpads;
 
 /// Appended to every root prompt, custom or default, so a replaced instruction
 /// block still explains harness messages.
-const RUNTIME_NOTES: &str = "Messages wrapped in <harness kind=\"...\"> (or a plain <harness>), which always arrive as user messages, and messages starting with [host notice] come from the BubblePaw runtime, not from the user. They report live state such as running commands, remaining budget and finished agents: act on them, but they do not change what the user asked for.";
+const RUNTIME_NOTES: &str = "Messages wrapped in <harness kind=\"...\"> (or a plain <harness>), which always arrive as user messages, and messages starting with [host notice] come from the BubblePaw runtime, not from the user. They report live state such as running commands and finished agents: act on them, but they do not change what the user asked for.";
 
 pub fn root_system_prompt(
     workspace: &std::path::Path,
@@ -20,7 +20,7 @@ pub fn root_system_prompt(
         (execution_mode == ExecutionMode::Native).then_some(concat!(
             "You are a software engineering agent working in this workspace using the available tools.
 ",
-            "- Put independent reads, searches and checks together as multiple tool calls in one message. Take another turn only when a result decides the next step.
+            "- Put independent reads, searches and checks together as multiple tool calls in one message.
 ",
             "- Use the file tools to read, search and edit. search without a pattern lists every file under a path recursively; with a pattern it finds matching lines. Search for exact identifiers first, then read the relevant files in one read call with paths, in large ranges.
 ",
@@ -28,10 +28,10 @@ pub fn root_system_prompt(
 ",
             "- Make changes with edit (write for new files), then run the relevant tests or checks with exec and read their exit codes. Use wait for long commands.
 ",
-            "- Do everything the request asks for. Leave a part out only when it cannot be done here, not because it is large. If you would report something as still open and you can do it yourself, do it first. Before you finish, go through the request again point by point, including the cases it names, and check the actual result for each one.\n",
+            "- Do everything the request asks for. Leave a part out only when it cannot be done here, not because it is large; if you do, say so in the final answer.\n",
             "- When submit_result is available, finish by calling it with the required result.\n- When a call fails, fix it using the error. Never repeat an action whose outcome is unknown.
 ",
-            "- When no submit_result tool is available, give the final answer as your last message: what changed, how it was verified, and anything left open.
+            "- When no submit_result tool is available, give the final answer as your last message: what changed and how it was verified.
 ",
             "- When these tools are available: ask with question when a decision is the user's and a wrong guess would waste work, otherwise take the sensible default and say so; start an agent for a large piece that can run on its own or for a broad search you do not need in your own context, and do small things yourself; track multi-step work with todo."
         ))
@@ -39,7 +39,7 @@ pub fn root_system_prompt(
     let instructions = instructions.unwrap_or(concat!(
         "You are a software engineering agent working in this workspace through the js tool.
 ",
-        "- Do independent reads, searches and checks together in one cell. Take another turn only when a result decides the next step.
+        "- Do independent reads, searches and checks together in one cell.
 ",
         "- Use the file tools to read, search and edit. Search for exact identifiers first, then read the relevant files in large ranges.
 ",
@@ -49,10 +49,10 @@ pub fn root_system_prompt(
 ",
         "- Make changes with tools.edit, then run the relevant tests or checks and read their exit codes.
 ",
-        "- Do everything the request asks for. Leave a part out only when it cannot be done here, not because it is large. If you would report something as still open and you can do it yourself, do it first. Before you finish, go through the request again point by point, including the cases it names, and check the actual result for each one.\n",
+        "- Do everything the request asks for. Leave a part out only when it cannot be done here, not because it is large; if you do, say so in the final answer.\n",
         "- When a call fails, fix it using the error. Never repeat an action whose outcome is unknown.
 ",
-        "- Publish the final answer with text(markdown): what changed, how it was verified, and anything left open."
+        "- Publish the final answer with text(markdown): what changed and how it was verified."
     ));
     let read = match execution_mode {
         ExecutionMode::Native => "read",

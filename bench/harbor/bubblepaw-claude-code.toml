@@ -15,7 +15,6 @@ env = { BUBBLEPAW_CC_SYSTEM_PROMPT = "replace", CLAUDE_CONFIG_DIR = "/tmp/bubble
 summary = { models = ["main"], repeats = 1, threshold = 0.0, reasoning_effort = "low" }
 
 [context]
-memory_files = false
 compact_threshold_tokens = 200000
 window_tokens = 200000
 
