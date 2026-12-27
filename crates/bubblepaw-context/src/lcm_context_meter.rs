@@ -58,17 +58,14 @@ impl LcmContext {
                 .and_then(|last| last.input_tokens)
                 .zip(response.usage.as_ref())
                 .is_some_and(|(last, total)| total.input_tokens != last);
-        let physical = if multiple {
-            None
-        } else {
-            match &response.last_request_usage {
-                Some(last) => last.input_tokens.map(|input| (input, last.output_tokens)),
-                None => response
-                    .usage
-                    .as_ref()
-                    .filter(|usage| usage.input_tokens > 0)
-                    .map(|usage| (usage.input_tokens, Some(usage.output_tokens))),
-            }
+        let physical = match &response.last_request_usage {
+            Some(last) => last.input_tokens.map(|input| (input, last.output_tokens)),
+            None if multiple => None,
+            None => response
+                .usage
+                .as_ref()
+                .filter(|usage| usage.input_tokens > 0)
+                .map(|usage| (usage.input_tokens, Some(usage.output_tokens))),
         };
         let message = Message {
             id: id(),
@@ -97,7 +94,9 @@ impl LcmContext {
         let mut meters = self.meters.lock().unwrap();
         if let Some(meter) = meters.get_mut(session) {
             meter.anchor = physical.and_then(|(input, output)| {
-                if meter.rendered_input && opaque_blocks.is_none() {
+                // The last of several requests already has the reply's earlier
+                // output in its input, so its output has to be counted with it.
+                if meter.rendered_input && opaque_blocks.is_none() && !multiple {
                     Some((meter.pending, input as usize))
                 } else {
                     output.map(|output| {

@@ -464,7 +464,7 @@ export class ClaudeCodeProvider {
 		waiter.resolve({
 			text: live.turn.text(),
 			tool_calls: toolCalls,
-			usage: totals,
+			usage: totals, ...live.turn.lastRequest(),
 			...(reported ? { reported_model: reported } : {}),
 			...(live.quotaEvents.length ? { quota_events: live.quotaEvents.splice(0) } : {}),
 			provider_state: {

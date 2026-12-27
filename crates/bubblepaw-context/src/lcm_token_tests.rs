@@ -321,22 +321,25 @@ async fn physical_input_anchor_does_not_count_new_native_reasoning_twice() -> Re
     assert!(context.estimated_tokens(&prepared.request) > 1_000);
     assert!(prepared.notice.is_none());
     assert!(store.context_view(&session)?.is_none());
-    context.observe_response(
-        &session,
-        &ModelResponse {
-            usage: Some(bubblepaw_core::Usage {
-                input_tokens: 1_000,
-                output_tokens: 1_001,
-                ..Default::default()
-            }),
-            last_request_usage: Some(LastRequestUsage {
-                input_tokens: Some(600),
-                output_tokens: Some(501),
-            }),
+    // Several requests: the last one's input and output are the measured size.
+    let several = ModelResponse {
+        usage: Some(bubblepaw_core::Usage {
+            input_tokens: 1_000,
+            output_tokens: 1_001,
             ..Default::default()
-        },
+        }),
+        last_request_usage: Some(LastRequestUsage {
+            input_tokens: Some(600),
+            output_tokens: Some(501),
+        }),
+        ..Default::default()
+    };
+    context.observe_response(&session, &several);
+    let reply = context.message_tokens(&synthetic(&session, Role::Assistant, String::new()));
+    assert_eq!(
+        context.meter_anchor(&session),
+        Some((context.meter_pending(&session) + reply, 1_101))
     );
-    assert!(context.meter_anchor(&session).is_none());
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 // Per-step turn state of the step engine (provider.ts): what one Claude Code
 // step has streamed so far, and the usage it reported.
 
-import { ProviderError, type ToolCall, type Usage } from "./types.js";
+import { ProviderError, type ModelResponse, type ToolCall, type Usage } from "./types.js";
 import { dominantModel, reportedModelId } from "./models.js";
 
 export type Block =
@@ -16,6 +16,10 @@ export interface MessageUsage {
 	cacheWrite: number;
 	reasoning?: number;
 }
+
+/** `Turn.usage` keys of counts taken from the SDK's result, not from an API message. */
+const RESULT = "(result)";
+const RESULT_REASONING = "(result reasoning)";
 
 /** Per-step turn state (pcb's per-turn QueryContext fields). */
 export class Turn {
@@ -78,6 +82,15 @@ export class Turn {
 		return { input_tokens: input, output_tokens: output, cache_read_tokens: cacheRead, cache_creation_tokens: cacheWrite,
 			...(reasoning !== undefined ? { reasoning_tokens: reasoning } : {}) };
 	}
+	/** The reply field for the last API request of a step that took several, else
+	 *  nothing. A count that request did not report is left out. */
+	lastRequest(): Pick<ModelResponse, "last_request_usage"> {
+		const requests = [...this.usage].filter(([key]) => key !== RESULT && key !== RESULT_REASONING);
+		if (requests.length < 2) return {};
+		const last = requests[requests.length - 1][1];
+		const input = last.input + last.cacheRead + last.cacheWrite;
+		return { last_request_usage: { ...(input > 0 ? { input_tokens: input } : {}), ...(last.output > 0 ? { output_tokens: last.output } : {}) } };
+	}
 	/** Native structured output is the canonical reply; retain every opaque block. */
 	structuredOutput(value: unknown): void {
 		const text = JSON.stringify(value);
@@ -97,7 +110,7 @@ export class Turn {
 		if (this.usage.size === 0) {
 			const priorRawInput = returned.input_tokens - (returned.cache_read_tokens ?? 0) - (returned.cache_creation_tokens ?? 0);
 			const subtract = (value: number | undefined, prior: number) => value == null ? undefined : Math.max(0, value - prior);
-			this.recordUsage("(result)", {
+			this.recordUsage(RESULT, {
 				input_tokens: subtract(usage.input_tokens, priorRawInput),
 				output_tokens: subtract(usage.output_tokens, returned.output_tokens),
 				cache_read_input_tokens: subtract(usage.cache_read_input_tokens, returned.cache_read_tokens ?? 0),
@@ -107,7 +120,7 @@ export class Turn {
 		const thinking = usage.output_tokens_details?.thinking_tokens;
 		if (thinking != null) {
 			for (const recorded of this.usage.values()) delete recorded.reasoning;
-			this.recordUsage("(result reasoning)", { output_tokens_details: { thinking_tokens: Math.max(0, thinking - (returned.reasoning_tokens ?? 0)) } });
+			this.recordUsage(RESULT_REASONING, { output_tokens_details: { thinking_tokens: Math.max(0, thinking - (returned.reasoning_tokens ?? 0)) } });
 		}
 	}
 	/** The full model ID that served this step: the API messages' own IDs (the

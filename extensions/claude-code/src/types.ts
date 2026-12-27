@@ -61,6 +61,9 @@ export interface ModelResponse {
 	text: string;
 	tool_calls: ToolCall[];
 	usage: Usage | null;
+	/** The step's last API request, only when it took several: `usage` is then
+	 *  their sum, which is the cost but not the size of the context. */
+	last_request_usage?: { input_tokens?: number; output_tokens?: number };
 	provider_state?: unknown;
 	quota_events?: RateLimitInfo[];
 	/** The full model ID the SDK reported for this request (`claude-haiku-5-5`);
