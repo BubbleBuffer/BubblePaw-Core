@@ -14,6 +14,10 @@ use bubblepaw_remote::store::{DeviceKind, PairStore, PairedHost, unix_now};
 use bubblepaw_remote::tunnel;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use tokio::clock::Instant;
 
 /// How long tunnel admission may take.
 const ADMIT_WAIT: Duration = Duration::from_secs(30);
@@ -35,6 +39,10 @@ pub enum RemoteError {
     NotPaired,
     /// The host does not admit this device (revoked or never paired there).
     Refused,
+    /// The host ended a browser's pairing right after the code was proved. A
+    /// host from before browsers could pair does that: it needs an update, and
+    /// then a new code, because this one is used up.
+    HostRefusedBrowser,
     /// The relay, the tunnel or the host could not be reached.
     Unreachable(String),
     Other(String),
@@ -49,6 +57,10 @@ impl std::fmt::Display for RemoteError {
             Self::Declined => f.write_str("the host declined the pairing"),
             Self::NotPaired => f.write_str("this device is not paired with that host"),
             Self::Refused => f.write_str("the remote host refused this device"),
+            Self::HostRefusedBrowser => f.write_str(
+                "the host ended the pairing; it may need an update before browsers can pair, \
+                 and then a new code",
+            ),
             Self::Unreachable(message) => write!(f, "the remote host is unreachable: {message}"),
             Self::Other(message) => f.write_str(message),
         }
@@ -80,6 +92,10 @@ impl From<bubblepaw_remote::Error> for RemoteError {
 pub(super) fn other(context: &str, error: impl std::fmt::Display) -> RemoteError {
     RemoteError::Other(format!("{context}: {error}"))
 }
+
+/// A host that cannot read a browser's introduction closes the session at
+/// once; one that ends later ended for another reason.
+const REFUSED_WITHIN: Duration = Duration::from_secs(10);
 
 /// Where and how to reach a paired remote host.
 #[derive(Clone, Debug)]
@@ -224,6 +240,8 @@ pub async fn connect(options: RemoteConnect) -> Result<HostClient, RemoteError> 
 /// minutes, the relay's idle limit).
 pub struct PendingPairing {
     pending: PendingClient<Carrier>,
+    /// When a browser introduced itself; `None` for other devices.
+    browser_since: Option<Instant>,
     hosts: PathBuf,
     address: RemoteAddress,
 }
@@ -256,7 +274,16 @@ impl PendingPairing {
         let host = self.pending.host().clone();
         let mut store = PairStore::<PairedHost>::open(&self.hosts)
             .map_err(|error| other("could not read the paired-host store", error))?;
-        self.pending.finish(&mut store).await?;
+        if let Err(error) = self.pending.finish(&mut store).await {
+            let error = RemoteError::from(error);
+            let at_once = self
+                .browser_since
+                .is_some_and(|since| since.elapsed() < REFUSED_WITHIN);
+            return Err(match error {
+                RemoteError::Unreachable(_) if at_once => RemoteError::HostRefusedBrowser,
+                error => error,
+            });
+        }
         let saved = store.get(&host_id(&host.id)?);
         let profile = saved
             .and_then(|saved| saved.profile)
@@ -293,6 +320,7 @@ pub async fn pair(options: RemotePair) -> Result<PendingPairing, RemoteError> {
     .await?;
     Ok(PendingPairing {
         pending,
+        browser_since: (options.device_kind == DeviceKind::Browser).then(Instant::now),
         hosts: options.hosts,
         address: options.address,
     })

@@ -406,3 +406,6 @@ async fn egress_grant_is_separate_from_the_profile_and_reachable() -> Result<()>
     fixture.host.close().await?;
     Ok(())
 }
+
+#[path = "remote/browser.rs"]
+mod browser;

@@ -167,3 +167,44 @@ fn store_rejects_corrupt_data_and_preserves_memory_on_write_failure() {
     assert_eq!(store.devices().count(), 0);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn an_unknown_device_kind_is_refused_alone_and_kept_in_the_file() {
+    use bubblepaw_remote::trust::PeerAuthorizer;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clients.json");
+    let phone = DeviceKey::from_seed(&[71; 32]);
+    let newer = DeviceKey::from_seed(&[72; 32]);
+    let entry = |key: &DeviceKey, kind: serde_json::Value| {
+        serde_json::json!({
+            "public_key": key.public_key(), "name": "Device", "profile": "full", "kind": kind
+        })
+    };
+    let write = |kind: serde_json::Value| {
+        let file = serde_json::json!({"version":1,"devices":{
+            phone.id().to_string(): entry(&phone, "phone".into()),
+            newer.id().to_string(): entry(&newer, kind),
+        }});
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    };
+    write("watch".into());
+    let mut store = PairStore::<PairedClient>::open(&path).unwrap();
+    assert_eq!(store.public_keys(), [phone.public_key()]);
+    assert_eq!(store.authorize(&newer.id(), &newer.public_key()), None);
+    assert_eq!(
+        store.authorize(&phone.id(), &phone.public_key()),
+        Some(Profile::Full)
+    );
+
+    // Saving another change keeps the entry for the version that knows it.
+    store
+        .update(&phone.id(), |client| client.last_seen = Some(1))
+        .unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("watch"));
+    assert!(store.revoke(&newer.id()).unwrap());
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("watch"));
+
+    // Anything else unreadable is still an error for the whole file.
+    write(5.into());
+    assert!(PairStore::<PairedClient>::open(&path).is_err());
+}

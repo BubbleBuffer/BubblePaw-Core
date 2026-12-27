@@ -22,10 +22,12 @@ use bubblepaw_runner::{
     remote::{RemoteConnect, RemoteError},
 };
 use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{path::Path, time::Duration};
 
 pub use bubblepaw_runner::host_client::{ClientError, Notifications};
 
+#[cfg(not(target_arch = "wasm32"))]
 /// How long `attach` waits for a host that is still starting.
 const ATTACH_WAIT: Duration = Duration::from_secs(5);
 
@@ -101,6 +103,7 @@ impl Client {
         Self::serve_configured(config, store).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Attach to the host, CLI or embedded, that owns `data_dir`.
     pub async fn attach(data_dir: impl AsRef<Path>) -> Result<Self, ClientError> {
         Ok(Self {

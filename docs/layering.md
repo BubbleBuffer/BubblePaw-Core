@@ -10,6 +10,7 @@ continues.
 - `bubblepaw-core` makes runs durable and knows no model API, tool or feature word.
 - `bubblepaw-context` owns single-stage LCM compaction, span summary assembly, and history snapshots. It depends only on `bubblepaw-ai` and `bubblepaw-core`.
 - `bubblepaw-delegate` owns `bubblepaw delegate` assignment parsing, route selection, git diff/check gates, metrics collection, and `delegations.db`. It depends only on `bubblepaw-ai`, `bubblepaw-core`, and `bubblepaw-process`, behind runner's optional `delegate` feature.
+- `bubblepaw-web` holds what a browser has in place of tokio's runtime and timers, std's files and clocks, and a TCP WebSocket. It is empty on every other target, depends on no workspace crate and knows no protocol. Only the client side of `bubblepaw-remote` and `bubblepaw-runner` uses it, on `wasm32`.
 
 ## The ai crate
 

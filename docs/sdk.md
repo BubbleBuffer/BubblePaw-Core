@@ -99,6 +99,24 @@ back on for the SDK. Its host side is the runner with defaults, so the runner's
 own host-less variant is covered by the build and the Android check, not by that
 test.
 
+### In a browser
+
+The host-less client also builds for `wasm32-unknown-unknown`:
+`cargo build -p bubblepaw-sdk --no-default-features --target wasm32-unknown-unknown`.
+It is the same client code. `bubblepaw-web` supplies what a browser lacks, under
+the names the client already uses: tasks and timers on the page's event loop, the
+page's WebSocket (which does TLS for `wss://`), clocks and randomness.
+`bubblepaw-core` and SQLite are not part of this build.
+
+Files live in memory only (`bubblepaw_web::fs`). The app that embeds the client
+stores them: `fs::snapshot()` returns every file and `fs::restore()` puts them back
+at the start. **The snapshot holds the device's private key**, so store it
+encrypted. Say `DeviceKind::Browser` in `RemotePair.device_kind`; the host then
+applies the [browser rules](remote.md#browsers).
+
+CI runs strict Clippy and a build for this target, and checks that no native
+network, TLS or database crate gets into it. It does not run a browser.
+
 ## Shared host methods
 
 `bubblepaw_sdk::host_api` re-exports the runner's single method table and all its

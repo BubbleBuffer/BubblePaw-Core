@@ -359,7 +359,7 @@ tunnel. Core never switches to `quick` on its own. Embedders use
   that host's control endpoint with `attach.session {profile}` (see
   [host attach](host-attach.md)) and exits when that host stops. Otherwise it
   opens the store itself.
-- `bubblepaw remote pair [--profile read|edit|full] [--egress]` (default `read`;
+- `bubblepaw remote pair [--profile read|edit|full] [--egress] [--browser read|edit|full]` (default `read`;
   `--egress` also lets the device send model traffic through this host, see
   [model traffic](#model-traffic-through-a-paired-device)) prints a
   terminal QR code and the ten-character code, valid five minutes. The QR holds
@@ -370,8 +370,10 @@ tunnel. Core never switches to `quick` on its own. Embedders use
   check number and the host asks `[y/N]`; only `y` stores the device with the
   profile. A wrong code keeps the offer open and stores nothing. With `--json`
   it prints JSON lines instead (`offer` with `payload`, `code`, `expires_in`;
-  `request` with `device_name`, `device_id`, `comparison`, answered by a `y`
-  line on stdin; `paired`).
+  `request` with `device_name`, `device_id`, `comparison`, `device_kind` and the
+  `profile` it gets, answered by a `y` line on stdin; `paired`).
+  `--browser` is what a web browser gets when one uses the code; see
+  [browsers](#browsers).
 - `bubblepaw remote devices` lists ID, profile, egress grant, paired date and label
   (`--json` prints `PairedDevice` records). `bubblepaw remote devices revoke <id>`
   removes the device and closes its live tunnels at once; the device's next
@@ -385,7 +387,8 @@ socket or named pipe for the current user only, like the
 [host's own](host-attach.md) (`host.json` names it). `remote pair` and `remote
 devices revoke` use it when it answers: the running server makes the offer with
 its current address, so the change takes effect without a restart. The endpoint
-speaks JSON lines: `{"op":"pair","profile":"full"}`, then the events above and an
+speaks JSON lines: `{"op":"pair","profile":"full"}` (optionally with `egress` and
+`browser`), then the events above and an
 `{"op":"approve"}` or `{"op":"decline"}` answer; `{"op":"revoke","id":"..."}`
 answers `{"event":"revoked","removed":true}`. Closing the connection withdraws
 the offer. Pairing codes cross only this user-only endpoint and are never logged.
@@ -407,6 +410,32 @@ the other sessions of the connection keep flowing until that lane is full too.
 A session whose reader stalls for the whole idle timeout (120 seconds) is closed
 and must reconnect; reconnecting loses no host state: `events.gap` says what it
 missed.
+
+### Browsers
+
+A page in a web browser can be a paired device with its own key. It pairs like
+any other device and says that its kind is `browser`.
+
+- **Rights.** The host decides them, in `PairingGrant::rights` (runner,
+  `remote/offer.rs`). A browser gets `read` unless the person at the host chose
+  more for a browser when making that code (`remote pair --browser edit`,
+  `PairingGrant.browser`). Rights offered to a phone or desktop do not count as
+  that choice. A browser never gets more than the offer's own profile, and never
+  the egress grant. The kind is the device's own word, so it can only lower
+  rights: one that says `phone` gets what the offer gives a phone.
+- **Hosts from before this kind refuse a browser.** They cannot read its
+  introduction and end the session. The browser reports
+  `RemoteError::HostRefusedBrowser`. The code is used up by then: update the
+  host, then make a new code. The host's version is not known before the code is
+  proved, so this cannot be said earlier.
+- **Going back to an older version.** Once a browser is paired, `clients.json`
+  holds a kind that an older version cannot read. That version then reports an
+  error and does not start sharing. It does not change the file, so no pairing is
+  lost. Revoke the browsers before going back, or update again.
+- **Kinds this version does not know.** Such an entry is refused on its own: it is
+  not listed, never authorized, and kept in the file for the version that knows
+  it. The other devices keep working. It can be revoked by its ID. Any other
+  unreadable content is still an error for the whole file.
 
 ### Relay binary
 
@@ -431,7 +460,7 @@ cancels the affected tunnels. A call cut off by a closed tunnel fails with
 `bubblepaw_sdk::remote` re-exports the pieces; see [Rust SDK](sdk.md#remote-hosts).
 `Client::serve_remote(RemoteServeOptions)` serves an embedded host and returns a
 `RemoteServer` (`host_id`, `status` / `wait_online`, `address` / `watch_address`,
-`local_port`, `last_error`, `pair(profile)` returning a `PairingOffer`,
+`local_port`, `last_error`, `pair(profile)` or `pair_with_grant(PairingGrant)` returning a `PairingOffer`,
 `devices`, `revoke`, `open_control(dir)`, `shutdown`). `RemoteServeOptions.reach`
 is a `RemoteReach`: `Relay(url)`, `Local { port, address }` (the endpoint on
 127.0.0.1 for a caller that publishes it itself) or `Cloudflare(CloudflareTunnel
@@ -443,7 +472,8 @@ RemoteAddress` (`Relay(url)` or `Direct(url)`; `PairingPayload::address()` gives
 it) and the host ID. `remote::pair(RemotePair)` returns a `PendingPairing` (`comparison`, `finish`) and
 `Client::connect_remote(RemoteConnect)` returns a `Client` with the same `call`
 and `subscribe` as a local one. Failures are `RemoteError` (`WrongCode`,
-`ExpiredCode`, `ReusedCode`, `Declined`, `NotPaired`, `Refused`, `Unreachable`).
+`ExpiredCode`, `ReusedCode`, `Declined`, `NotPaired`, `Refused`, `Unreachable`,
+`HostRefusedBrowser`).
 
 ### Device list, device key, saved hosts and Cloudflare status (SDK)
 
@@ -452,11 +482,11 @@ Everything is in `bubblepaw_sdk::remote`; none of it is a host method (see
 [exclusions](host-api.md#remote-device-management-is-outside-the-method-table)).
 
 - **Paired devices.** `PairedDevice` (host side) and the stored entries carry
-  `kind` (`DeviceKind`: `desktop | phone | tablet | other`) and `last_seen`
+  `kind` (`DeviceKind`: `desktop | phone | tablet | browser | other`) and `last_seen`
   (unix seconds, written when a tunnel is accepted, at most once a minute per
   device). The connecting side declares the kind in `RemotePair.device_kind`; it
-  travels in the encrypted pairing identity, is only a display hint and never
-  affects trust. `Other` is not sent, so old hosts keep working, and old entries
+  travels in the encrypted pairing identity and never adds rights; for all but
+  `browser` (see [browsers](#browsers)) it is only a display hint. `Other` is not sent, so old hosts keep working, and old entries
   read as `other`. A saved host also stores the granted `profile`, `paired_at`
   and `last_connected`.
 - **Device key.** `device_key_info(key_file) -> DeviceKeyInfo {id, fingerprint}`,

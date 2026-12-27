@@ -1,20 +1,29 @@
 //! Authenticated, ciphertext-only rendezvous over a plain WebSocket transport.
 //! Terminate TLS at a reverse proxy, and expose only its `wss://` endpoint.
+//! A browser build has the connecting side only.
+#[cfg(not(target_arch = "wasm32"))]
 mod admission;
 mod client;
 mod lanes;
+#[cfg(not(target_arch = "wasm32"))]
 mod outbox;
+#[cfg(not(target_arch = "wasm32"))]
 mod router;
+#[cfg(not(target_arch = "wasm32"))]
 mod routing;
+#[cfg(not(target_arch = "wasm32"))]
 mod server;
 mod wire;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use admission::{PermissiveAdmission, RelayAdmission, RelayProof, RelayRole};
 pub use client::{
     Host, RelayReader, RelaySession, RelayWriter, connect, connect_socket, probe, probe_socket,
     register, register_socket,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use router::RelayRouter;
+#[cfg(not(target_arch = "wasm32"))]
 pub use server::{Relay, RelayConfig};
 
 /// Resource limits shared by relay and connecting transports.

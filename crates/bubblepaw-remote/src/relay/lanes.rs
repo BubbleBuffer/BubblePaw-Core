@@ -62,6 +62,7 @@ struct Lane<D: Dest> {
 /// A session that made no room for the whole timeout; its lane is gone.
 pub(super) struct Stalled<D> {
     pub id: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub dest: D,
 }
 

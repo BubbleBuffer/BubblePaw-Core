@@ -14,7 +14,7 @@ use crate::profile::Profile;
 use crate::rpc_session::{self, Incoming, RECORD_LIMIT};
 #[cfg(feature = "host")]
 use anyhow::{Context, Result, anyhow, bail};
-use bubblepaw_core::CancellationToken;
+use bubblepaw_ai::CancellationToken;
 use bubblepaw_remote::frame::{FrameReader, FrameWriter};
 use bubblepaw_remote::tunnel::{TunnelReader, TunnelWriter};
 use serde_json::Value;

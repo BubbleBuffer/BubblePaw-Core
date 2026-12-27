@@ -118,21 +118,34 @@ pub(super) async fn tunnel(
 /// What the CLI shows while pairing; implemented by `cli.rs`.
 pub(super) trait PairingUi {
     fn offer(&self, payload: &str, code: &str, expires_in: u64) -> Result<()>;
-    async fn confirm(&self, device_name: &str, device_id: &str, comparison: &str) -> bool;
+    /// `kind` and `profile` are what the device says it is and what it would
+    /// get; `None` from a server that predates them.
+    async fn confirm(
+        &self,
+        device_name: &str,
+        device_id: &str,
+        comparison: &str,
+        kind: Option<super::DeviceKind>,
+        profile: Option<super::cli::ProfileArg>,
+    ) -> bool;
     fn paired(&self, id: &str, label: &str, profile: &str, egress: bool) -> Result<()>;
 }
 
 /// Pair through a running `remote serve`. `None` when none is running.
 pub(super) async fn pair_through_server(
     paths: &RemotePaths,
-    profile: super::cli::ProfileArg,
-    egress: bool,
+    grant: super::PairingGrant,
     ui: &impl PairingUi,
 ) -> Result<Option<()>> {
     let Some(mut channel) = Channel::connect(&paths.control).await? else {
         return Ok(None);
     };
-    channel.write(&Request::Pair { profile, egress }).await?;
+    let request = Request::Pair {
+        profile: grant.profile.into(),
+        egress: grant.egress,
+        browser: Some(grant.browser.into()),
+    };
+    channel.write(&request).await?;
     loop {
         let event = tokio::select! {
             event = channel.read::<Event>() => event?,
@@ -149,8 +162,13 @@ pub(super) async fn pair_through_server(
                 device_name,
                 device_id,
                 comparison,
+                device_kind,
+                profile,
             } => {
-                let answer = match ui.confirm(&device_name, &device_id, &comparison).await {
+                let approved = ui
+                    .confirm(&device_name, &device_id, &comparison, device_kind, profile)
+                    .await;
+                let answer = match approved {
                     true => Request::Approve,
                     false => Request::Decline,
                 };

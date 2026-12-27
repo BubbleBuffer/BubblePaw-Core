@@ -1,6 +1,11 @@
 //! Five-minute, single-use XXpsk3 pairing with an explicit host approval step.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+
+#[cfg(target_arch = "wasm32")]
+use bubblepaw_web::clock::Instant;
 
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -75,6 +80,7 @@ pub struct PendingClient<T> {
     host: PairedHost,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Starts the host side; at most one operation can borrow a code at a time.
 /// Successful proof of the PSK consumes the code, including if approval is declined.
 pub async fn accept<T: FrameIo>(
@@ -219,6 +225,7 @@ fn check_status(bytes: &[u8]) -> Result<()> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 // Diagnostics must never let an unresponsive peer keep a pairing attempt alive.
 async fn send_status<T: FrameIo>(io: &mut T, status: u8) {
     let _ = tokio::time::timeout(Duration::from_secs(1), io.send_frame(&[status])).await;

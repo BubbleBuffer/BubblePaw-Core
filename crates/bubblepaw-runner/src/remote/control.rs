@@ -5,6 +5,7 @@
 //! request, then events, with an `approve` or `decline` answer while pairing.
 use super::cli::ProfileArg;
 use super::server::Inner;
+use super::{DeviceKind, PairingGrant};
 use crate::host_transport::{self, Connection, HostEndpoint};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,9 @@ pub(super) enum Request {
         /// Also grant the device model-traffic forwarding through this host.
         #[serde(default)]
         egress: bool,
+        /// What a device that says it is a browser gets; `read` when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser: Option<ProfileArg>,
     },
     Approve,
     Decline,
@@ -55,6 +59,12 @@ pub(super) enum Event {
         device_name: String,
         device_id: String,
         comparison: String,
+        /// What the device says it is, and the profile it gets when approved.
+        /// `None` from a server that predates them.
+        #[serde(default)]
+        device_kind: Option<DeviceKind>,
+        #[serde(default)]
+        profile: Option<ProfileArg>,
     },
     /// The offer expired without a device.
     Expired,
@@ -112,7 +122,18 @@ async fn client(inner: Arc<Inner>, connection: Connection) -> Result<()> {
                 })
                 .await
         }
-        Request::Pair { profile, egress } => pair(&inner, &mut channel, profile, egress).await,
+        Request::Pair {
+            profile,
+            egress,
+            browser,
+        } => {
+            let mut grant = PairingGrant::new(profile.into());
+            grant.egress = egress;
+            if let Some(browser) = browser {
+                grant.browser = browser.into();
+            }
+            pair(&inner, &mut channel, grant).await
+        }
         Request::Revoke { id } => {
             let event = match inner.revoke(&id).await {
                 Ok(removed) => Event::Revoked { removed },
@@ -151,13 +172,8 @@ fn error_event(error: anyhow::Error) -> Event {
     }
 }
 
-async fn pair(
-    inner: &Inner,
-    channel: &mut Channel,
-    profile: ProfileArg,
-    egress: bool,
-) -> Result<()> {
-    let mut offer = match inner.pair(profile.into(), egress).await {
+async fn pair(inner: &Inner, channel: &mut Channel, grant: PairingGrant) -> Result<()> {
+    let mut offer = match inner.pair(grant).await {
         Ok(offer) => offer,
         Err(error) => return channel.write(&error_event(error)).await,
     };
@@ -183,6 +199,8 @@ async fn pair(
             device_name: request.device_name().to_owned(),
             device_id: request.device_id().to_owned(),
             comparison: request.comparison().to_owned(),
+            device_kind: Some(request.device_kind()),
+            profile: Some(request.profile().into()),
         })
         .await?;
     let answer = tokio::select! {

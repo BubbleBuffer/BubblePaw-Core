@@ -21,10 +21,17 @@ serde_json.workspace = true
 sha2 = "0.11.1"
 snow = "0.10.0"
 thiserror = "2"
-tokio = { workspace = true, features = ["net"] }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.30", default-features = false }
 tracing = "0.1"
 zeroize = { version = "1.9.0", features = ["alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["net"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+
+# In a browser the page's WebSocket does TLS, and its event loop runs the tasks.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bubblepaw-web = { path = "../bubblepaw-web" }
 
 # wss:// on Android: it keeps no certificates where rustls-native-certs looks, so
 # the bundled Mozilla roots are on; and a client-only build has nothing else that

@@ -17,14 +17,48 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 /// others from trying until the code expires.
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(60);
 
+/// What the person at the host grants with a pairing offer. The device's word
+/// about itself never adds to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingGrant {
+    /// What a paired device may do.
+    pub profile: Profile,
+    /// Whether it may also send its model traffic through this host (see
+    /// [`super::egress`]). Never given to a browser.
+    pub egress: bool,
+    /// What the device gets when it says it is a browser: only reading, unless
+    /// the person chose more for a browser. It never exceeds `profile`.
+    pub browser: Profile,
+}
+
+impl PairingGrant {
+    /// `profile` for a device, `read` for a browser, no model traffic.
+    pub fn new(profile: Profile) -> Self {
+        Self {
+            profile,
+            egress: false,
+            browser: Profile::Read,
+        }
+    }
+
+    /// The profile and egress grant for a device that says it is `kind`. This
+    /// is where a device's rights are decided. `kind` is the device's own word,
+    /// so it can only take rights away.
+    fn rights(&self, kind: DeviceKind) -> (Profile, bool) {
+        match kind {
+            DeviceKind::Browser => (self.browser.min(self.profile), false),
+            _ => (self.profile, self.egress),
+        }
+    }
+}
+
 /// The offer slot shared by a server and its pairing sessions.
 pub(super) type OfferSlot = Arc<Mutex<Option<ActiveOffer>>>;
 
 pub(super) struct ActiveOffer {
     id: u64,
     code: PairingCode,
-    profile: Profile,
-    egress: bool,
+    grant: PairingGrant,
     requests: mpsc::Sender<PairingRequest>,
 }
 
@@ -54,8 +88,7 @@ impl PairingOffer {
         id: u64,
         address: &RemoteAddress,
         host: &DeviceId,
-        profile: Profile,
-        egress: bool,
+        grant: PairingGrant,
     ) -> Result<Self> {
         let code = PairingCode::generate().map_err(|error| anyhow!("{error}"))?;
         let payload = PairingPayload::new(address, host.to_string(), code.code().to_owned());
@@ -64,8 +97,7 @@ impl PairingOffer {
         *slot.lock().await = Some(ActiveOffer {
             id,
             code,
-            profile,
-            egress,
+            grant,
             requests,
         });
         Ok(Self {
@@ -128,6 +160,8 @@ pub struct PairingRequest {
     device_name: String,
     device_id: String,
     device_kind: DeviceKind,
+    profile: Profile,
+    egress: bool,
     answer: oneshot::Sender<Answer>,
 }
 
@@ -160,7 +194,18 @@ impl PairingRequest {
         self.device_kind
     }
 
-    /// Store the device with the offer's profile and egress grant, under `name` or the name it
+    /// What the device gets when it is approved: the offer's profile, or what
+    /// the offer names for a browser.
+    pub fn profile(&self) -> Profile {
+        self.profile
+    }
+
+    /// Whether approving also lets it send its model traffic through this host.
+    pub fn egress(&self) -> bool {
+        self.egress
+    }
+
+    /// Store the device with [`Self::profile`] and [`Self::egress`], under `name` or the name it
     /// suggested, and tell it the pairing succeeded.
     pub async fn approve(self, name: Option<String>) -> Result<PairedDevice> {
         let (done, result) = oneshot::channel();
@@ -230,28 +275,29 @@ pub(super) async fn attempt<T: FrameIo>(
         }
     };
     // The code is used now; later attempts see it as expired.
-    let profile = offer.profile;
-    let egress = offer.egress;
+    let grant = offer.grant;
     let requests = offer.requests.clone();
     *guard = None;
     drop(guard);
-    decide(pending, profile, egress, requests, clients, store).await
+    decide(pending, grant, requests, clients, store).await
 }
 
 async fn decide<T: FrameIo>(
     pending: PendingHost<T>,
-    profile: Profile,
-    egress: bool,
+    grant: PairingGrant,
     requests: mpsc::Sender<PairingRequest>,
     clients: &Path,
     store: &Mutex<()>,
 ) -> Result<bool> {
     let (answer, answered) = oneshot::channel();
+    let (profile, egress) = grant.rights(pending.client_kind());
     let request = PairingRequest {
         comparison: pending.comparison().to_owned(),
         device_name: pending.client_suggested_name().to_owned(),
         device_id: DeviceId::from_public_key(pending.client_public_key()).to_string(),
         device_kind: pending.client_kind(),
+        profile,
+        egress,
         answer,
     };
     if requests.send(request).await.is_err() {

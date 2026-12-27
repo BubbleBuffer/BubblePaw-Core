@@ -61,6 +61,7 @@ pub mod providers;
 #[cfg(feature = "host")]
 pub mod questions;
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sessions;
 #[cfg(feature = "host")]
 pub mod store;
@@ -71,6 +72,7 @@ pub mod tools;
 pub mod trust_settings;
 pub mod tunnel_settings;
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The engine, as a whole crate. **No stability promise**; see the crate docs.
 pub use bubblepaw_core as core;
 /// The adapters and tools, as a whole crate. **No stability promise**; see the
