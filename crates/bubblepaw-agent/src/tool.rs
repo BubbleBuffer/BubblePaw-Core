@@ -20,6 +20,21 @@ pub struct ToolContext {
     pub extensions: Extensions,
 }
 
+struct ModelMessage(String);
+
+impl ToolContext {
+    /// The stored message whose tool call led to this call. A call made from inside
+    /// a tool, such as a script, inherits it; a call the host makes itself has none.
+    pub fn model_message_id(&self) -> Option<&str> {
+        self.extensions
+            .get::<ModelMessage>()
+            .map(|message| message.0.as_str())
+    }
+    pub(crate) fn set_model_message(&mut self, message_id: &str) {
+        self.extensions.insert(ModelMessage(message_id.into()));
+    }
+}
+
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;

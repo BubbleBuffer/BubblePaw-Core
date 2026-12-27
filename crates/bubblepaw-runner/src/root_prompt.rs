@@ -20,7 +20,9 @@ pub fn root_system_prompt(
         (execution_mode == ExecutionMode::Native).then_some(concat!(
             "You are a software engineering agent working in this workspace using the available tools.
 ",
-            "- Put independent reads, searches and checks together as multiple tool calls in one message.
+            "- Put independent tool calls together in one message: reads, searches, checks, todo updates.
+",
+            "- When todo is available, use it for any task beyond a single quick step: add the tasks as soon as you see the work, and start or finish them in the same message as your other tool calls so the list stays true. It comes back when older messages are summarized, with each task's message range, so it is how you keep your place.
 ",
             "- Use the file tools to read, search and edit. search without a pattern lists every file under a path recursively; with a pattern it finds matching lines. Search for exact identifiers first, then read the relevant files in one read call with paths, in large ranges.
 ",
@@ -33,13 +35,15 @@ pub fn root_system_prompt(
 ",
             "- When no submit_result tool is available, give the final answer as your last message: what changed and how it was verified.
 ",
-            "- When these tools are available: ask with question when a decision is the user's and a wrong guess would waste work, otherwise take the sensible default and say so; start an agent for a large piece that can run on its own or for a broad search you do not need in your own context, and do small things yourself; track multi-step work with todo."
+            "- When these tools are available: ask with question when a decision is the user's and a wrong guess would waste work, otherwise take the sensible default and say so; start an agent for a large piece that can run on its own or for a broad search you do not need in your own context, and do small things yourself."
         ))
     });
     let instructions = instructions.unwrap_or(concat!(
         "You are a software engineering agent working in this workspace through the js tool.
 ",
-        "- Do independent reads, searches and checks together in one cell.
+        "- Do independent reads, searches, checks and todo updates together in one cell.
+",
+        "- When tools.todo is available, use it for any task beyond a single quick step: add the tasks as soon as you see the work, and start or finish them in the same cell as your other calls so the list stays true. It comes back when older messages are summarized, with each task's message range, so it is how you keep your place.
 ",
         "- Use the file tools to read, search and edit. Search for exact identifiers first, then read the relevant files in large ranges.
 ",

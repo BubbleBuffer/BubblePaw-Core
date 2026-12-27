@@ -1,0 +1,159 @@
+use super::*;
+use crate::provider::ScriptedProvider;
+use bubblepaw_core::{CancellationToken, EventKind, Harness, HarnessConfig};
+
+fn ctx(session: &str) -> ToolContext {
+    ToolContext {
+        session_id: session.into(),
+        run_id: "todo-test".into(),
+        invocation_id: "todo-test".into(),
+        cancellation: CancellationToken::new(),
+        extensions: Default::default(),
+    }
+}
+
+/// A model call: the registry's argument check, then the tool.
+fn invoke(store: &Store, session: &str, input: Value) -> Result<String> {
+    let mut registry = ToolRegistry::new();
+    register(&mut registry, store.clone())?;
+    registry.validate("todo", &input)?;
+    call(store, &ctx(session), input)
+}
+
+#[test]
+fn a_call_changes_single_tasks_in_a_fixed_order_or_nothing() -> Result<()> {
+    let store = Store::in_memory()?;
+    let sid = store.create_session("todo")?.id;
+    let long = "x".repeat(MAX_TEXT_BYTES + 1);
+    for (input, expected) in [
+        (
+            json!({"add":[{"text":"a","start":true},"b",{"text":"c","note":"n"}]}),
+            "#1 [in_progress] a\n#2 [pending] b\n#3 [pending] c\n  note: n\n0 done, 1 in progress, 2 pending",
+        ),
+        // Single values without their arrays; the next task is named when none runs.
+        (
+            json!({"finish":1,"edit":{"id":3,"note":""}}),
+            "#1 [done] a\n#3 [pending] c\n1 done, 0 in progress, 2 pending (next: #2 b)",
+        ),
+        // Finishing twice is no error; a pending task finishes without a start.
+        (
+            json!({"finish":[1,2]}),
+            "#1 [done] a\n#2 [done] b\n2 done, 0 in progress, 1 pending (next: #3 c)",
+        ),
+        // Reopen.
+        (
+            json!({"start":[1]}),
+            "#1 [in_progress] a\n1 done, 1 in progress, 1 pending",
+        ),
+        // Later fields see what earlier ones did: 4 is added, edited, started, finished.
+        (
+            json!({"drop":[2],"finish":[4],"start":[4],"edit":[{"id":4,"text":"D"}],"add":{"text":"d"}}),
+            "#2 [dropped] b\n#4 [done] D\n1 done, 1 in progress, 1 pending",
+        ),
+        (
+            json!({}),
+            "#1 [in_progress] a\n#3 [pending] c\n#4 [done] D\n1 done, 1 in progress, 1 pending",
+        ),
+    ] {
+        assert_eq!(invoke(&store, &sid, input.clone())?, expected, "{input}");
+    }
+
+    let before = list(&store, &sid)?;
+    for (input, reason) in [
+        (json!({"add":["e"],"finish":[9]}), "1, 3, 4, 5"),
+        (json!({"drop":[2]}), "1, 3, 4"),
+        (json!({"add":["e", long.clone()]}), "400 bytes"),
+        (json!({"edit":[{"id":1,"note":long}]}), "400 bytes"),
+        (json!({"add":vec!["e"; MAX_TODO_ITEMS]}), "drop: 4"),
+        (json!({"add":["e"],"items":[]}), "items"),
+        (json!({"clear":true}), "clear"),
+    ] {
+        let error = format!("{:#}", invoke(&store, &sid, input.clone()).unwrap_err());
+        assert!(error.contains(reason), "{input}: {error}");
+        assert_eq!(list(&store, &sid)?, before, "{input}");
+    }
+
+    assert_eq!(
+        invoke(&store, &sid, json!({"add":["new"],"reset":true}))?,
+        "#1 [pending] new\n0 done, 0 in progress, 1 pending (next: #1 new)"
+    );
+    let text = |history| after_compaction(store.clone())(&sid, history);
+    assert!(text(true)?.unwrap().contains("history_read"));
+    assert!(!text(false)?.unwrap().contains("history_read"));
+    invoke(&store, &sid, json!({"reset":true}))?;
+    assert!(list(&store, &sid)?.is_empty() && text(true)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn whole_list_calls_and_lists_stored_without_numbers_keep_working() -> Result<()> {
+    let store = Store::in_memory()?;
+    let harness = Harness::new(
+        store.clone(),
+        Arc::new(ScriptedProvider::new("done")),
+        ToolRegistry::new(),
+        HarnessConfig::default(),
+    );
+    let sid = store.create_session("todo")?.id;
+    let long = "x".repeat(MAX_LIST_TEXT_BYTES);
+    let stored = json!([{"text":"one","status":"done"},{"text":long,"status":"pending"}]);
+    store.update_host_state_snapshot(&sid, "old", "todo", |_| Ok(stored.clone()))?;
+    invoke(&store, &sid, json!({"start":[2]}))?;
+    let items = list(&store, &sid)?;
+    assert_eq!((items[0].id, items[1].id), (1, 2));
+    assert_eq!(items[1].status, TodoStatus::InProgress);
+
+    assert_eq!(
+        invoke(&store, &sid, json!({"items": stored.clone()}))?,
+        stored.to_string()
+    );
+    // JavaScript callers may pass the bare array.
+    let next = json!([{"text":"two","status":"in_progress"}]);
+    assert_eq!(call(&store, &ctx(&sid), next.clone())?, next.to_string());
+    let saved = json!([{"id":1,"text":"two","status":"in_progress"}]);
+    let events = harness.events_after(0, Some(&sid), 100)?;
+    assert!(
+        matches!(&events.last().unwrap().kind, EventKind::HostStateChanged { key, value } if key == "todo" && value == &saved)
+    );
+    let too_many = vec![json!({"text":"item","status":"pending"}); MAX_TODO_ITEMS + 1];
+    assert!(invoke(&store, &sid, json!({ "items": too_many })).is_err());
+    assert_eq!(serde_json::to_value(list(&store, &sid)?)?, saved);
+    Ok(())
+}
+
+#[test]
+fn every_change_is_one_durable_transaction_without_messages() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let session = {
+        let store = Store::open_data_dir(directory.path())?;
+        let session = store.create_session("durable todo")?.id;
+        store.idle_checkpoint()?;
+        let before = store.storage_stats()?;
+        for i in 0..100 {
+            let input = json!({"reset":true,"add":[format!("item {i}")]});
+            call(&store, &ctx(&session), input)?;
+        }
+        let after = store.storage_stats()?;
+        assert_eq!(
+            after.chat_transaction_count - before.chat_transaction_count,
+            100
+        );
+        assert!(store.messages(&session)?.is_empty());
+        let conn = rusqlite::Connection::open(
+            directory.path().join("chats").join(format!("{session}.db")),
+        )?;
+        let rows: i64 = conn.query_row(
+            "SELECT count(*) FROM host_state WHERE session_id=?1",
+            [&session],
+            |r| r.get(0),
+        )?;
+        let counts: (i64, i64) = conn.query_row("SELECT count(*), count(DISTINCT a.blob_hash) FROM attachments a JOIN blobs b ON b.hash=a.blob_hash WHERE a.session_id=?1 AND a.id LIKE 'host-state-v1/%'", [&session], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert!(rows == 1 && counts == (100, 100));
+        store.idle_checkpoint()?;
+        session
+    };
+    let store = Store::open_data_dir(directory.path())?;
+    assert_eq!(list(&store, &session)?[0].text, "item 99");
+    store.delete_session(&session)?;
+    Ok(())
+}

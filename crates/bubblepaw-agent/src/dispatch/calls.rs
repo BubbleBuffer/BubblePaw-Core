@@ -248,6 +248,9 @@ impl ToolDispatcher {
         }
         let tool = prepared.tool.take().expect("validated tool");
         let nested = matches!(journal, CallJournal::Nested);
+        if let CallJournal::Model { message_id, .. } = &journal {
+            prepared.context.set_model_message(message_id);
+        }
         let durable = !nested || !tool.definition().read_only;
         let invocation = match journal {
             CallJournal::Model {

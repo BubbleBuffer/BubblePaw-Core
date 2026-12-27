@@ -68,6 +68,7 @@ fn optional_id<'a>(input: &'a Value, key: &str) -> Result<Option<&'a str>> {
 
 fn selected_range(
     input: &Value,
+    task: Option<(usize, usize)>,
     legacy: &[ChapterRange],
     chapters: &[ContextSubjectChapter],
     episodes: &[EpisodeRange],
@@ -87,9 +88,13 @@ fn selected_range(
         usize::from(ordinal.is_some())
             + usize::from(chapter_id.is_some())
             + usize::from(episode_id.is_some())
+            + usize::from(task.is_some())
             <= 1,
-        "chapter and episode are mutually exclusive"
+        "chapter, episode and task are mutually exclusive"
     );
+    if task.is_some() {
+        return Ok(task);
+    }
     if let Some(ordinal) = ordinal {
         let range = legacy.iter().find(|range| range.chapter.ordinal == ordinal)
             .context("chapter must be an existing 1-based legacy ordinal in the calling session; use its string ID for subject chapters")?;
@@ -184,12 +189,13 @@ impl HistoryTool {
             &input,
             match self.name {
                 "history_chapters" => &[],
-                "history_search" => &["query", "chapter", "episode", "limit"],
+                "history_search" => &["query", "chapter", "episode", "task", "limit"],
                 _ => &[
                     "from",
                     "count",
                     "chapter",
                     "episode",
+                    "task",
                     "message_id",
                     "tool_call_id",
                 ],
@@ -240,6 +246,11 @@ impl HistoryTool {
                 Ok(EpisodeRange { episode, from, to })
             })
             .collect::<Result<Vec<_>>>()?;
+        let task = integer(&input, "task")?
+            .map(|id| {
+                crate::todo::task_range(&self.store, &context.session_id, id, message_index.len())
+            })
+            .transpose()?;
         match self.name {
             "history_chapters" => {
                 let legacy_cutoff = self
@@ -272,7 +283,7 @@ impl HistoryTool {
                     "query must contain at least one non-whitespace term"
                 );
                 let limit = count(&input, "limit")?;
-                let selected = selected_range(&input, &legacy, &chapters, &episodes)?;
+                let selected = selected_range(&input, task, &legacy, &chapters, &episodes)?;
                 let mut result = json!({"matches":[],"more":false});
                 let (start, end) = selected.unwrap_or((0, message_index.len().saturating_sub(1)));
                 let bounds = message_index.get(start).zip(message_index.get(end));
@@ -327,10 +338,10 @@ impl HistoryTool {
                 );
                 if message_id.is_some() || tool_call_id.is_some() {
                     ensure!(
-                        ["from", "count", "chapter", "episode"]
+                        ["from", "count", "chapter", "episode", "task"]
                             .iter()
                             .all(|key| input.get(key).is_none()),
-                        "ID lookup cannot be combined with from, count, chapter or episode"
+                        "ID lookup cannot be combined with from, count, chapter, episode or task"
                     );
                     let index = if let Some(id) = message_id {
                         *indexes
@@ -360,10 +371,10 @@ impl HistoryTool {
                     );
                 }
                 let count = count(&input, "count")?;
-                let selected = selected_range(&input, &legacy, &chapters, &episodes)?;
+                let selected = selected_range(&input, task, &legacy, &chapters, &episodes)?;
                 let from = integer(&input, "from")?
                     .or(selected.map(|(from, _)| from))
-                    .context("from is required unless chapter or episode is supplied")?;
+                    .context("from is required unless chapter, episode or task is supplied")?;
                 let end = selected.map_or(message_index.len(), |(_, to)| to + 1);
                 ensure!(
                     from < message_index.len() || (from == 0 && message_index.is_empty()),
@@ -371,7 +382,7 @@ impl HistoryTool {
                 );
                 ensure!(
                     selected.is_none_or(|(start, to)| from >= start && from <= to),
-                    "from is outside the requested chapter or episode"
+                    "from is outside the requested chapter, episode or task"
                 );
                 let mut result = json!({"messages":[],"next":null});
                 let rows = if from < end {
@@ -453,13 +464,13 @@ impl Tool for HistoryTool {
                 vec![],
             ),
             "history_search" => (
-                "Search session text and original tool arguments for all case-insensitive whitespace terms. Matches name covered episode and chapter, with snippets <=300 characters and more. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID. Filters are mutually exclusive. limit defaults to 20, maximum 50.",
-                json!({"query":{"type":"string"},"chapter":chapter,"episode":identifier,"limit":count}),
+                "Search session text and original tool arguments for all case-insensitive whitespace terms. Matches name covered episode and chapter, with snippets <=300 characters and more. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. Filters are mutually exclusive. limit defaults to 20, maximum 50.",
+                json!({"query":{"type":"string"},"chapter":chapter,"episode":identifier,"task":count,"limit":count}),
                 vec!["query"],
             ),
             _ => (
-                "Read original session messages, tool calls and result links, with truncated and next. message_id fetches one original message (including masked output); tool_call_id fetches its original calling message with exact arguments. ID lookup cannot combine with pagination or range filters. Text previews <=4,000 characters; oversized tool calls fail clearly. count defaults to 20, maximum 50. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID. These mutually exclusive filters confine the range and default from to its start. All outputs capped at 60 KiB / 9,000 tokens.",
-                json!({"from":{"type":"integer","minimum":0},"chapter":chapter,"episode":identifier,"message_id":identifier,"tool_call_id":identifier,"count":count}),
+                "Read original session messages, tool calls and result links, with truncated and next. message_id fetches one original message (including masked output); tool_call_id fetches its original calling message with exact arguments. ID lookup cannot combine with pagination or range filters. Text previews <=4,000 characters; oversized tool calls fail clearly. count defaults to 20, maximum 50. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. These mutually exclusive filters confine the range and default from to its start. All outputs capped at 60 KiB / 9,000 tokens.",
+                json!({"from":{"type":"integer","minimum":0},"chapter":chapter,"episode":identifier,"task":count,"message_id":identifier,"tool_call_id":identifier,"count":count}),
                 vec![],
             ),
         };

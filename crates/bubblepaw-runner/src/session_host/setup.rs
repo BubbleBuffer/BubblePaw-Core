@@ -137,6 +137,7 @@ pub(super) fn init_lcm_context(
         Some(notes.clone() as _),
     )?;
     let lcm = crate::with_live_config(lcm, model_provider.clone())
-        .with_surface_refresh(live_config.surface_refresh());
+        .with_surface_refresh(live_config.surface_refresh())
+        .with_task_list(crate::todo::after_compaction(store.clone()));
     Ok(Arc::new(lcm))
 }

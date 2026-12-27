@@ -1,15 +1,19 @@
-//! The latest small todo list is host state, never an extra prompt.
-use anyhow::{Result, ensure};
+//! The task list of a chat: host state the model changes task by task. It is not
+//! part of the system prompt; it returns to the model after a compaction.
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use bubblepaw_core::{Store, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::sync::Arc;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+use std::{collections::BTreeSet, sync::Arc};
 
 pub const MAX_TODO_ITEMS: usize = 50;
-const MAX_TEXT_BYTES: usize = 1024;
+const MAX_TEXT_BYTES: usize = 400;
+/// The limit of the whole-list form, which older chats still call.
+const MAX_LIST_TEXT_BYTES: usize = 1024;
+const DESCRIPTION: &str = "Maintain this chat's task list, which returns when older messages are summarized. Pass any of these fields; they apply in this order in one transaction: reset (true clears the list and restarts the numbers; use it for a new unrelated request), add ([{text, start?: true, note?}]), edit ([{id, text?, note?}]; an empty note clears it), start ([id]; reopens finished tasks), finish ([id]), drop ([id]). Start and finish record each task's message range, so batch updates with your other tool calls as work begins and ends, e.g. {finish:[1],start:[2]}. Use note for brief decisions or findings to keep. Returns the changed tasks and counts; pass {} for the whole list. At most 50 tasks, 400 bytes per text or note.";
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TodoStatus {
     Pending,
@@ -17,45 +21,409 @@ pub enum TodoStatus {
     Done,
 }
 
+impl TodoStatus {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TodoItem {
+    /// The number the model names the task by. Lists stored without numbers get
+    /// their positions, counted from 1, when they are read.
+    #[serde(default)]
+    pub id: u32,
     pub text: String,
     pub status: TodoStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// 0-based index of the message whose call started the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<usize>,
+    /// 0-based index of the message whose call finished the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<usize>,
+}
+
+impl TodoItem {
+    fn new(id: u32, text: String, status: TodoStatus) -> Self {
+        Self {
+            id,
+            text,
+            status,
+            note: None,
+            from: None,
+            to: None,
+        }
+    }
+    fn start(&mut self, message: Option<usize>) {
+        self.status = TodoStatus::InProgress;
+        self.from = self.from.or(message);
+        self.to = None;
+    }
+    fn finish(&mut self, message: Option<usize>) {
+        if self.status != TodoStatus::Done {
+            self.status = TodoStatus::Done;
+            self.to = message;
+        }
+    }
+    /// The task as the model reads it: one line, and its note on a second one.
+    fn line(&self) -> String {
+        let range = match (self.from, self.to) {
+            (Some(from), Some(to)) => format!(" (messages {from}..{to})"),
+            (Some(from), None) => format!(" (messages {from}..)"),
+            (None, Some(to)) => format!(" (messages {to}..{to})"),
+            (None, None) => String::new(),
+        };
+        let (id, state, text) = (self.id, self.status.name(), one_line(&self.text));
+        let mut line = format!("#{id} [{state}]{range} {text}");
+        if let Some(note) = &self.note {
+            line.push_str("\n  note: ");
+            line.push_str(&one_line(note));
+        }
+        line
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn lines(items: &[TodoItem]) -> String {
+    items.iter().map(|item| item.line() + "\n").collect()
+}
+
+fn counts(items: &[TodoItem]) -> String {
+    let count = |status| items.iter().filter(|item| item.status == status).count();
+    format!(
+        "{} done, {} in progress, {} pending",
+        count(TodoStatus::Done),
+        count(TodoStatus::InProgress),
+        count(TodoStatus::Pending)
+    )
+}
+
+/// The counts, and what comes next when no task is in progress.
+fn summary(items: &[TodoItem]) -> String {
+    let mut summary = counts(items);
+    let idle = !items
+        .iter()
+        .any(|item| item.status == TodoStatus::InProgress);
+    if idle && let Some(next) = items.iter().find(|item| item.status == TodoStatus::Pending) {
+        summary.push_str(&format!(" (next: #{} {})", next.id, one_line(&next.text)));
+    }
+    summary
+}
+
+fn decode(stored: Option<Value>) -> Result<Vec<TodoItem>> {
+    let mut items: Vec<TodoItem> = stored
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or_default();
+    for (item, position) in items.iter_mut().zip(1..) {
+        if item.id == 0 {
+            item.id = position;
+        }
+    }
+    Ok(items)
 }
 
 pub fn list(store: &Store, session: &str) -> Result<Vec<TodoItem>> {
-    store
-        .host_state(session, "todo")?
-        .map(serde_json::from_value)
-        .transpose()
-        .map(|value| value.unwrap_or_default())
-        .map_err(Into::into)
+    decode(store.host_state(session, "todo")?)
 }
 
-pub fn replace(store: &Store, context: &ToolContext, input: Value) -> Result<Value> {
-    // The advertised shape is {items: [...]}: providers require object schemas for native
-    // function tools. A bare array stays accepted for existing JavaScript callers.
+/// The inclusive message range a task was worked on in, for a session with
+/// `messages` stored messages. An unfinished task runs to the end.
+pub(crate) fn task_range(
+    store: &Store,
+    session: &str,
+    id: usize,
+    messages: usize,
+) -> Result<(usize, usize)> {
+    let items = list(store, session)?;
+    let item = items
+        .iter()
+        .find(|item| item.id as usize == id)
+        .ok_or_else(|| unknown(id, &items))?;
+    let last = messages.saturating_sub(1);
+    match (item.from, item.to) {
+        (from, Some(to)) => Ok((from.unwrap_or(to), to.min(last))),
+        (Some(from), None) => Ok((from, last)),
+        (None, None) => {
+            bail!("task {id} has no message range: it was not started or finished with todo")
+        }
+    }
+}
+
+/// The current list for the model once older messages were summarized; nothing
+/// for an empty list.
+pub fn after_compaction(store: Store) -> crate::lcm_context::TaskList {
+    Arc::new(move |session, history| {
+        let items = list(&store, session)?;
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let mut text = format!("Current task list ({}):\n{}", counts(&items), lines(&items));
+        if history {
+            text.push_str(HISTORY_HINT);
+        }
+        Ok(Some(text.trim_end().to_owned()))
+    })
+}
+
+const HISTORY_HINT: &str =
+    "Use history_read with task (for example task: 1) to open a task's original messages.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTask {
+    text: String,
+    #[serde(default)]
+    start: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    id: u32,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+struct Change {
+    reset: bool,
+    add: Vec<NewTask>,
+    edit: Vec<Edit>,
+    start: Vec<u32>,
+    finish: Vec<u32>,
+    drop: BTreeSet<u32>,
+}
+
+impl Change {
+    /// Read the fields as advertised, and also one entry without its array and a
+    /// task given as its bare text.
+    fn parse(mut input: Map<String, Value>) -> Result<Self> {
+        let reset = match input.remove("reset") {
+            Some(reset) => serde_json::from_value(reset).context("reset")?,
+            None => false,
+        };
+        let add = entries(&mut input, "add")
+            .into_iter()
+            .map(|task| match task {
+                Value::String(text) => json!({ "text": text }),
+                task => task,
+            })
+            .collect();
+        let change = Self {
+            reset,
+            add: read("add", add)?,
+            edit: read("edit", entries(&mut input, "edit"))?,
+            start: read("start", entries(&mut input, "start"))?,
+            finish: read("finish", entries(&mut input, "finish"))?,
+            drop: read::<u32>("drop", entries(&mut input, "drop"))?
+                .into_iter()
+                .collect(),
+        };
+        if let Some(field) = input.keys().next() {
+            bail!("unknown field `{field}`");
+        }
+        let texts = change.add.iter().map(|task| &task.text);
+        for text in texts.chain(change.edit.iter().filter_map(|edit| edit.text.as_ref())) {
+            ensure!(!text.trim().is_empty(), "task text must not be empty");
+            ensure!(
+                text.len() <= MAX_TEXT_BYTES,
+                "task text must be at most {MAX_TEXT_BYTES} bytes"
+            );
+        }
+        let notes = change.add.iter().filter_map(|task| task.note.as_ref());
+        for note in notes.chain(change.edit.iter().filter_map(|edit| edit.note.as_ref())) {
+            ensure!(
+                note.len() <= MAX_TEXT_BYTES,
+                "a note must be at most {MAX_TEXT_BYTES} bytes"
+            );
+        }
+        Ok(change)
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.reset
+            && self.add.is_empty()
+            && self.edit.is_empty()
+            && self.start.is_empty()
+            && self.finish.is_empty()
+            && self.drop.is_empty()
+    }
+
+    /// Apply to `items` and describe the result. `message` holds the call.
+    fn apply(self, items: &mut Vec<TodoItem>, message: Option<usize>) -> Result<String> {
+        if self.reset {
+            items.clear();
+        }
+        let mut changed = BTreeSet::new();
+        for task in self.add {
+            let id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+            let mut item = TodoItem::new(id, task.text, TodoStatus::Pending);
+            item.note = task.note.filter(|note| !note.trim().is_empty());
+            if task.start {
+                item.start(message);
+            }
+            items.push(item);
+            changed.insert(id);
+        }
+        for edit in self.edit {
+            let item = find(items, edit.id)?;
+            if let Some(text) = edit.text {
+                item.text = text;
+            }
+            if let Some(note) = edit.note {
+                item.note = Some(note).filter(|note| !note.trim().is_empty());
+            }
+            changed.insert(edit.id);
+        }
+        for id in self.start {
+            find(items, id)?.start(message);
+            changed.insert(id);
+        }
+        for id in self.finish {
+            find(items, id)?.finish(message);
+            changed.insert(id);
+        }
+        for id in &self.drop {
+            find(items, *id)?;
+        }
+        let mut answer = String::new();
+        for item in items.iter() {
+            if self.drop.contains(&item.id) {
+                answer.push_str(&format!(
+                    "#{} [dropped] {}\n",
+                    item.id,
+                    one_line(&item.text)
+                ));
+            } else if changed.contains(&item.id) {
+                answer.push_str(&item.line());
+                answer.push('\n');
+            }
+        }
+        items.retain(|item| !self.drop.contains(&item.id));
+        if items.len() > MAX_TODO_ITEMS {
+            let finished = numbers(items.iter().filter(|item| item.status == TodoStatus::Done));
+            bail!(
+                "todo supports at most {MAX_TODO_ITEMS} tasks; nothing was changed. {}",
+                if finished.is_empty() {
+                    "No task is finished; combine or drop some first.".into()
+                } else {
+                    format!("Finished tasks you can drop: {finished}")
+                }
+            );
+        }
+        Ok(answer + &summary(items))
+    }
+}
+
+/// The entries of one field; a single value counts as an array of one.
+fn entries(input: &mut Map<String, Value>, field: &str) -> Vec<Value> {
+    match input.remove(field) {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => entries,
+        Some(entry) => vec![entry],
+    }
+}
+
+fn read<T: DeserializeOwned>(field: &'static str, entries: Vec<Value>) -> Result<Vec<T>> {
+    serde_json::from_value(Value::Array(entries)).context(field)
+}
+
+fn numbers<'a>(items: impl Iterator<Item = &'a TodoItem>) -> String {
+    items
+        .map(|item| item.id.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn unknown(id: usize, items: &[TodoItem]) -> anyhow::Error {
+    if items.is_empty() {
+        anyhow!("there is no task {id}: the list is empty")
+    } else {
+        let existing = numbers(items.iter());
+        anyhow!("there is no task {id}; the tasks are {existing}")
+    }
+}
+
+fn find(items: &mut [TodoItem], id: u32) -> Result<&mut TodoItem> {
+    match items.iter().position(|item| item.id == id) {
+        Some(index) => Ok(&mut items[index]),
+        None => Err(unknown(id as usize, items)),
+    }
+}
+
+/// Apply one call and return the tool's answer.
+fn call(store: &Store, context: &ToolContext, input: Value) -> Result<String> {
     let input = match input {
         Value::Object(mut object) if object.len() == 1 && object.contains_key("items") => {
-            object.remove("items").unwrap_or_default()
+            return replace(store, context, object.remove("items").unwrap_or_default());
         }
-        other => other,
+        Value::Object(object) => object,
+        other => return replace(store, context, other),
     };
-    let items: Vec<TodoItem> = serde_json::from_value(input)?;
+    let change = Change::parse(input)?;
+    let session = &context.session_id;
+    if change.is_empty() {
+        let items = list(store, session)?;
+        return Ok(lines(&items) + &summary(&items));
+    }
+    let message = match context.model_message_id() {
+        Some(id) => store.message_index(session, id)?,
+        None => None,
+    };
+    let mut answer = String::new();
+    store.update_host_state_snapshot(session, &context.run_id, "todo", |stored| {
+        let mut items = decode(stored)?;
+        answer = change.apply(&mut items, message)?;
+        Ok(serde_json::to_value(items)?)
+    })?;
+    Ok(answer)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListedTask {
+    text: String,
+    status: TodoStatus,
+}
+
+/// The form chats declared before tasks had numbers still call: `{items: [...]}`,
+/// or a bare array from JavaScript, replaces the whole list and returns it.
+fn replace(store: &Store, context: &ToolContext, tasks: Value) -> Result<String> {
+    let tasks: Vec<ListedTask> = serde_json::from_value(tasks)?;
     ensure!(
-        items.len() <= MAX_TODO_ITEMS,
+        tasks.len() <= MAX_TODO_ITEMS,
         "todo supports at most {MAX_TODO_ITEMS} items"
     );
-    for item in &items {
+    for task in &tasks {
         ensure!(
-            !item.text.trim().is_empty() && item.text.len() <= MAX_TEXT_BYTES,
-            "todo text must be nonempty and at most {MAX_TEXT_BYTES} bytes"
+            !task.text.trim().is_empty() && task.text.len() <= MAX_LIST_TEXT_BYTES,
+            "todo text must be nonempty and at most {MAX_LIST_TEXT_BYTES} bytes"
         );
     }
+    let answer = serde_json::to_value(&tasks)?.to_string();
+    let items: Vec<_> = tasks
+        .into_iter()
+        .zip(1..)
+        .map(|(task, id)| TodoItem::new(id, task.text, task.status))
+        .collect();
     store.update_host_state_snapshot(&context.session_id, &context.run_id, "todo", |_| {
         Ok(serde_json::to_value(items)?)
-    })
+    })?;
+    Ok(answer)
 }
 
 pub fn register(registry: &mut ToolRegistry, store: Store) -> Result<()> {
@@ -66,10 +434,19 @@ struct TodoTool(Store);
 #[async_trait]
 impl Tool for TodoTool {
     fn definition(&self) -> ToolDefinition {
+        let id = json!({"type":"integer","minimum":1});
+        let ids = json!({"type":"array","items":id});
+        let text = json!({"type":"string","minLength":1,"maxLength":MAX_TEXT_BYTES});
+        let note = json!({"type":"string","maxLength":MAX_TEXT_BYTES});
         ToolDefinition {
             name: "todo".into(),
-            description: "Replace the entire todo list for this chat. Returns the saved list; at most 50 items, each with text and pending, in_progress or done status. Use {items: []} to clear.".into(),
-            input_schema: json!({"type":"object","properties":{"items":{"type":"array","maxItems":MAX_TODO_ITEMS,"items":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":MAX_TEXT_BYTES},"status":{"type":"string","enum":["pending","in_progress","done"]}},"required":["text","status"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}),
+            description: DESCRIPTION.into(),
+            input_schema: json!({"type":"object","properties":{
+                "reset":{"type":"boolean"},
+                "add":{"type":"array","items":{"type":"object","properties":{"text":text,"start":{"type":"boolean"},"note":note},"required":["text"],"additionalProperties":false}},
+                "edit":{"type":"array","items":{"type":"object","properties":{"id":id,"text":text,"note":note},"required":["id"],"additionalProperties":false}},
+                "start":ids,"finish":ids,"drop":ids
+            },"additionalProperties":false}),
             // Session-local bookkeeping has no external effect to replay. It
             // remains available in read-only workspace profiles.
             read_only: true,
@@ -77,106 +454,25 @@ impl Tool for TodoTool {
         }
     }
 
+    /// Only the field names: `items` stays valid for older chats, and the call
+    /// itself reads single values leniently and names the field that is wrong.
+    fn validation_schema(&self) -> Option<Value> {
+        Some(json!({"type":"object","properties":{
+            "reset":{},"add":{},"edit":{},"start":{},"finish":{},"drop":{},"items":{}
+        },"additionalProperties":false}))
+    }
+
     async fn invoke(&self, context: ToolContext, input: Value) -> Result<ToolResult> {
         if context.cancellation.is_cancelled() {
             return Ok(ToolResult::error("Execution cancelled"));
         }
-        Ok(match replace(&self.0, &context, input) {
-            Ok(value) => ToolResult::text(value.to_string()),
-            Err(error) => ToolResult::error(error.to_string()),
+        Ok(match call(&self.0, &context, input) {
+            Ok(answer) => ToolResult::text(answer),
+            Err(error) => ToolResult::error(format!("{error:#}")),
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::provider::ScriptedProvider;
-    use bubblepaw_core::{CancellationToken, EventKind, Harness, HarnessConfig};
-
-    fn ctx(session: &str) -> ToolContext {
-        ToolContext {
-            session_id: session.into(),
-            run_id: "todo-test".into(),
-            invocation_id: "todo-test".into(),
-            cancellation: CancellationToken::new(),
-            extensions: Default::default(),
-        }
-    }
-
-    #[test]
-    fn todo_schema_caps_events_and_durable_bounded_storage() -> Result<()> {
-        let store = Store::in_memory()?;
-        assert_eq!(
-            TodoTool(store.clone()).definition().input_schema["type"],
-            "object"
-        );
-        let harness = Harness::new(
-            store.clone(),
-            Arc::new(ScriptedProvider::new("done")),
-            ToolRegistry::new(),
-            HarnessConfig::default(),
-        );
-        let sid = store.create_session("todo")?.id;
-        let c = ctx(&sid);
-        let wrapped = json!([{"text":"wrapped","status":"in_progress"}]);
-        assert_eq!(
-            replace(&store, &c, json!({"items": wrapped.clone()}))?,
-            wrapped
-        );
-        let next = json!([{"text":"two","status":"done"}]);
-        assert_eq!(replace(&store, &c, next.clone())?, next);
-        assert!(replace(&store, &c, json!({"items": next, "extra": 1})).is_err());
-        let too_many = json!(vec![
-            json!({"text":"item","status":"pending"});
-            MAX_TODO_ITEMS + 1
-        ]);
-        assert!(replace(&store, &c, too_many).is_err() && list(&store, &sid)?.len() == 1);
-        let events = harness.events_after(0, Some(&sid), 100)?;
-        assert_eq!(events.len(), 2);
-        assert!(
-            matches!(&events[1].kind, EventKind::HostStateChanged { key, value } if key == "todo" && value == &next)
-        );
-        replace(&store, &c, json!([]))?;
-        assert!(list(&store, &sid)?.is_empty());
-
-        let directory = tempfile::tempdir()?;
-        let session = {
-            let store = Store::open_data_dir(directory.path())?;
-            let session = store.create_session("durable todo")?.id;
-            let c = ctx(&session);
-            store.idle_checkpoint()?;
-            let before = store.storage_stats()?;
-            for i in 0..100 {
-                replace(
-                    &store,
-                    &c,
-                    json!([{"text": format!("item {i}"), "status": "pending"}]),
-                )?;
-            }
-            let after = store.storage_stats()?;
-            assert_eq!(list(&store, &session)?[0].text, "item 99");
-            assert_eq!(
-                after.chat_transaction_count - before.chat_transaction_count,
-                100
-            );
-            assert!(store.messages(&session)?.is_empty());
-            let conn = rusqlite::Connection::open(
-                directory.path().join("chats").join(format!("{session}.db")),
-            )?;
-            let rows: i64 = conn.query_row(
-                "SELECT count(*) FROM host_state WHERE session_id=?1",
-                [&session],
-                |r| r.get(0),
-            )?;
-            let counts: (i64, i64) = conn.query_row("SELECT count(*), count(DISTINCT a.blob_hash) FROM attachments a JOIN blobs b ON b.hash=a.blob_hash WHERE a.session_id=?1 AND a.id LIKE 'host-state-v1/%'", [&session], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            assert!(rows == 1 && counts == (100, 100));
-            store.idle_checkpoint()?;
-            session
-        };
-        let store = Store::open_data_dir(directory.path())?;
-        assert_eq!(list(&store, &session)?[0].text, "item 99");
-        store.delete_session(&session)?;
-        Ok(())
-    }
-}
+#[path = "todo_tests.rs"]
+mod tests;

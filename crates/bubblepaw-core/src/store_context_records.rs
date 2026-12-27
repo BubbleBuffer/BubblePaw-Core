@@ -120,6 +120,24 @@ impl Store {
         Self::session_message_seq(&conn, session_id, message_id)
     }
 
+    /// The 0-based position of a message among the session's stored messages, or
+    /// `None` when the session does not hold it. A fork keeps the positions of the
+    /// messages it copies.
+    pub fn message_index(&self, session_id: &str, message_id: &str) -> Result<Option<usize>> {
+        if let Some(store) = self.scoped(session_id)? {
+            return store.message_index(session_id, message_id);
+        }
+        let conn = self.0.connection.lock().unwrap();
+        let index: Option<i64> = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM messages p WHERE p.session_id=m.session_id AND p.seq<m.seq) FROM messages m WHERE m.session_id=?1 AND m.message_id=?2",
+                params![session_id, message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(index.map(usize::try_from).transpose()?)
+    }
+
     /// Resolve a view's inclusive boundary back to a canonical message ID.
     pub fn context_view_frontier_message_id(
         &self,
