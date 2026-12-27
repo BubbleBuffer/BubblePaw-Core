@@ -73,8 +73,11 @@ async fn three_consecutive_malformed_tool_replies_fail_the_run() -> Result<()> {
     mixed.tool_calls.extend(calls("cont", 1).tool_calls);
     let mut non_object = calls("count", 1);
     non_object.tool_calls[0].arguments = json!([]);
-    let mut invalid_json = calls("count", 1);
-    invalid_json.tool_calls[0].arguments = json!("{bad");
+    let mut invalid_json = calls("count", 2);
+    let long = "é".repeat(5000);
+    invalid_json.tool_calls[0].arguments =
+        json!(format!("{{\n\"old\":\"{long}let s = \"hi\";{long}\"}}"));
+    invalid_json.tool_calls[1].arguments = json!(format!("{{\"old\":\"{long}let s"));
     let provider = ScriptProvider::new([
         calls("cont", 1),
         calls("cont", 1),
@@ -97,10 +100,26 @@ async fn three_consecutive_malformed_tool_replies_fail_the_run() -> Result<()> {
         .into_iter()
         .filter(|m| m.is_error)
         .collect();
-    assert_eq!(errors.len(), 6);
+    assert_eq!(errors.len(), 7);
     assert!(errors[3].text().contains("expected a JSON object"));
-    assert!(errors[4].text().contains("line 1 column 2"));
-    assert!(errors[5].text().contains("Closest available tools: count"));
+    let invalid = errors[4].text();
+    assert!(
+        invalid.contains("not valid JSON (expected `,` or `}` at line 2")
+            && invalid.contains("éélet s = \"<HERE>hi\";éé")
+            && invalid.contains("10024 characters")
+            && invalid.chars().count() < 500,
+        "{invalid}"
+    );
+    let cut = errors[5].text();
+    assert!(
+        cut.contains("cut off")
+            && cut.contains("5013 characters")
+            && cut.contains("éélet s`")
+            && !cut.contains("not valid JSON")
+            && cut.chars().count() < 500,
+        "{cut}"
+    );
+    assert!(errors[6].text().contains("Closest available tools: count"));
     Ok(())
 }
 

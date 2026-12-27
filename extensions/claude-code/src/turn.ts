@@ -124,6 +124,17 @@ export class Turn {
 	}
 }
 
+/** The input of a call cut before its end: its text, for the host's rejection, or
+ *  null when the text happens to be complete JSON. Never an executable object. */
+export function cutInput(text: string): string | null {
+	try {
+		JSON.parse(text);
+		return null;
+	} catch {
+		return text;
+	}
+}
+
 /** A failed call still names what it used: the usage it reported and the model
  *  the SDK named. Failed calls are metered, not dropped. */
 export function reportedFailure(error: ProviderError, turn: Turn): ProviderError {

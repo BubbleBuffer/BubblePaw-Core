@@ -36,6 +36,12 @@ export function replayState(content: readonly any[], text: string, calls: readon
 		_bubblepaw_origin: { provider_kind: KIND, model, source: "native" } };
 }
 
+/** A stored call's arguments as Claude Code history input. The text of unreadable
+ *  arguments is for the host and its rejection; the history keeps null for it. */
+export function replayInput(args: unknown): any {
+	return args === undefined ? {} : typeof args === "string" ? null : structuredClone(args);
+}
+
 export function replayCompatible(state: any, model?: string): boolean {
 	if (state?.adapter !== KIND || !Array.isArray(state.content)) return false;
 	const origin = state._bubblepaw_origin;
@@ -62,7 +68,7 @@ export function replayContent(message: Message, model?: string): any[] | undefin
 		if (ref?.call != null) {
 			const call = message.tool_calls?.[ref.call];
 			if (!Number.isSafeInteger(ref.call) || !call) throw new Error("missing replay tool call");
-			Object.assign(block, { id: call.id, name: call.name, input: structuredClone(call.arguments === undefined ? {} : call.arguments) });
+			Object.assign(block, { id: call.id, name: call.name, input: replayInput(call.arguments) });
 		}
 	});
 	return blocks;

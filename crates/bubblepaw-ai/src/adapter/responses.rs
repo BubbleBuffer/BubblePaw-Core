@@ -329,7 +329,7 @@ impl ResponsesProvider {
                         Ok(arguments) => arguments,
                         Err(_) if cut => continue,
                         Err(_) => {
-                            let arguments = tool_wire::raw_arguments(raw);
+                            let arguments = ToolCall::raw_arguments(raw);
                             // Keep the replay item aligned with the bounded canonical argument.
                             // Its wire field contains the JSON encoding of that value.
                             item["arguments"] = Value::String(arguments.to_string());

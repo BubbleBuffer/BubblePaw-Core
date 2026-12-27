@@ -101,6 +101,17 @@ async fn extension_invalid_tool_args_and_submission_guards() -> Result<()> {
         evs.iter().filter(|e| matches!(&e.kind, EventKind::ToolStarted { call } if call.id == "bad-extension-call")).count() == 1
             && evs.iter().filter(|e| matches!(&e.kind, EventKind::ToolFinished { call_id, result, .. } if call_id == "bad-extension-call" && result.is_error)).count() == 1
     );
+    let sid = store.create_session("unreadable")?.id;
+    h.prompt(&sid, r#"bad-call {"value":"#, RunOptions::default())
+        .await?;
+    let msgs = store.messages(&sid)?;
+    let rej = msgs.iter().find(|m| m.role == Role::Tool).unwrap();
+    assert!(
+        rej.is_error && rej.text().contains("cut off") && rej.text().contains("9 characters"),
+        "{}",
+        rej.text()
+    );
+    assert_eq!(inv.load(Ordering::SeqCst), 0);
 
     let mut bad = ext_step("direct-model", "call unknown", "e1", None);
     bad.tools.clear();

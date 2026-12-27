@@ -558,7 +558,7 @@ fn with_usage(error: anyhow::Error, usage: Option<Usage>) -> anyhow::Error {
 /// Stores a tool block's parsed input, or marks the block when the input is not JSON.
 fn mark_input(block: &mut Value, input: Option<Value>, raw: &str) {
     block["invalid_input"] = json!(input.is_none());
-    block["input"] = input.unwrap_or_else(|| super::tool_wire::raw_arguments(raw));
+    block["input"] = input.unwrap_or_else(|| ToolCall::raw_arguments(raw));
 }
 
 /// Appends a streamed fragment to a string field, creating the field when absent.

@@ -30,7 +30,7 @@ import { replayState } from "./replay-state.js";
 import { assertUnchangedOptions, requestOptions, type RequestOptions } from "./request-options.js";
 import { ProviderError, type ModelRequest, type ModelResponse, type ToolCall, type Usage } from "./types.js";
 import { rateLimitInfo, type RateLimitInfo } from "./quota.js";
-import { reportedFailure, Turn } from "./turn.js";
+import { cutInput, reportedFailure, Turn } from "./turn.js";
 
 export type QueryFn = (args: { prompt: any; options: any }) => AsyncIterable<any> & {
 	interrupt?: () => Promise<unknown>;
@@ -559,9 +559,9 @@ export class ClaudeCodeProvider {
 					try {
 						block.args = JSON.parse(block.partialJson);
 					} catch {
-						// Every served MCP tool has a root object schema. Keep the call
-						// metered, but null guarantees rejection at host validation.
-						block.args = null;
+						// Every served MCP tool has a root object schema, so the host rejects
+						// the text, and it can tell the model what was wrong with it.
+						block.args = block.partialJson;
 						this.log(`unparseable tool input for ${block.id}`);
 					}
 				} else if (block.type === "tool" && block.native?.input === undefined) {
@@ -577,7 +577,7 @@ export class ClaudeCodeProvider {
 				// A tool block without content_block_stop was cut off. Preserve its
 				// identity for metering, but never return its provisional {} input.
 				for (const block of turn.blocks) if (block.type === "tool" && block.index !== undefined) {
-					block.args = null;
+					block.args = cutInput(block.partialJson);
 					delete block.index;
 				}
 				// Tool calls complete: end the step. The MCP handlers park Claude

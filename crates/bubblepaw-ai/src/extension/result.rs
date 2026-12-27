@@ -20,6 +20,11 @@ pub(super) fn decode_step_result(
         )
     })?;
     response.quota.extend(quota);
+    for call in &mut response.tool_calls {
+        if let Value::String(raw) = &call.arguments {
+            call.arguments = crate::ToolCall::raw_arguments(raw);
+        }
+    }
     Ok(response)
 }
 

@@ -5,7 +5,7 @@
 //! - `text-delay <ms> a|b`: stream pieces, wait, then reply;
 //! - `text-error a|b`: stream pieces, then fail transiently;
 //! - `call [name]`: return one tool call (echo by default);
-//! - `bad-call null|schema`: return an echo call with invalid arguments;
+//! - `bad-call null|schema|<text>`: return an echo call with invalid arguments;
 //! - `js <code>`: return one `js` tool call with the supplied script;
 //! - `error <auth|rate_limit|context|transient|fatal>`: fail with that kind;
 //! - `usage-error <kind>`: fail with that kind, carrying reported usage (5 in, 2 out, 3 cache read);
@@ -271,10 +271,10 @@ fn step(state: &State, id: Value, params: Value, step_count: u64, method: &str) 
             reply(&pieces.concat(), json!([]));
         }
         "bad-call" => {
-            let arguments = if argument == "null" {
-                Value::Null
-            } else {
-                json!({"value":17})
+            let arguments = match argument {
+                "null" => Value::Null,
+                "schema" => json!({"value":17}),
+                text => json!(text),
             };
             reply(
                 "",

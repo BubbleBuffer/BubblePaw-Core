@@ -17,6 +17,16 @@ pub struct ToolCall {
     pub name: String,
     pub arguments: Value,
 }
+impl ToolCall {
+    /// Longest unreadable argument text a call keeps, in characters.
+    pub const MAX_RAW_ARGUMENTS: usize = 32 * 1024;
+
+    /// Arguments that are not valid JSON are kept as their text. A string never passes
+    /// validation, so the call is refused, and the refusal can say what was wrong.
+    pub fn raw_arguments(raw: &str) -> Value {
+        Value::String(raw.chars().take(Self::MAX_RAW_ARGUMENTS).collect())
+    }
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,

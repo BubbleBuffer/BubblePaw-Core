@@ -13,7 +13,7 @@
 
 import type { Message as SessionMessage } from "cc-session-io";
 import type { Message } from "./types.js";
-import { replayContent } from "./replay-state.js";
+import { replayContent, replayInput } from "./replay-state.js";
 
 export const MCP_SERVER_NAME = "bubblepaw";
 export const MCP_TOOL_PREFIX = `mcp__${MCP_SERVER_NAME}__`;
@@ -105,7 +105,7 @@ export function convertMessages(messages: readonly Message[], model?: string): {
 						type: "tool_use",
 						id: sanitizeToolId(call.id, sanitizedIds),
 						name: sdkToolName(call.name),
-						input: call.arguments === undefined ? {} : call.arguments,
+						input: replayInput(call.arguments),
 					});
 				}
 			}
