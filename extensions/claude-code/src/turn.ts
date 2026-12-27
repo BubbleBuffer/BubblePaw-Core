@@ -82,14 +82,14 @@ export class Turn {
 		return { input_tokens: input, output_tokens: output, cache_read_tokens: cacheRead, cache_creation_tokens: cacheWrite,
 			...(reasoning !== undefined ? { reasoning_tokens: reasoning } : {}) };
 	}
-	/** The last API request of a step that took several, else undefined. A count it
-	 *  did not report is left out. */
-	lastRequest(): ModelResponse["last_request_usage"] {
+	/** The reply field for the last API request of a step that took several, else
+	 *  nothing. A count that request did not report is left out. */
+	lastRequest(): Pick<ModelResponse, "last_request_usage"> {
 		const requests = [...this.usage].filter(([key]) => key !== RESULT && key !== RESULT_REASONING);
-		if (requests.length < 2) return undefined;
+		if (requests.length < 2) return {};
 		const last = requests[requests.length - 1][1];
 		const input = last.input + last.cacheRead + last.cacheWrite;
-		return { ...(input > 0 ? { input_tokens: input } : {}), ...(last.output > 0 ? { output_tokens: last.output } : {}) };
+		return { last_request_usage: { ...(input > 0 ? { input_tokens: input } : {}), ...(last.output > 0 ? { output_tokens: last.output } : {}) } };
 	}
 	/** Native structured output is the canonical reply; retain every opaque block. */
 	structuredOutput(value: unknown): void {

@@ -461,12 +461,10 @@ export class ClaudeCodeProvider {
 		live.returnedUsage.cache_creation_tokens = (live.returnedUsage.cache_creation_tokens ?? 0) + (totals.cache_creation_tokens ?? 0);
 		if (totals.reasoning_tokens !== undefined) live.returnedUsage.reasoning_tokens = (live.returnedUsage.reasoning_tokens ?? 0) + totals.reasoning_tokens;
 		const reported = live.turn.reportedModel();
-		const lastRequest = live.turn.lastRequest();
 		waiter.resolve({
 			text: live.turn.text(),
 			tool_calls: toolCalls,
-			usage: totals,
-			...(lastRequest ? { last_request_usage: lastRequest } : {}),
+			usage: totals, ...live.turn.lastRequest(),
 			...(reported ? { reported_model: reported } : {}),
 			...(live.quotaEvents.length ? { quota_events: live.quotaEvents.splice(0) } : {}),
 			provider_state: {
