@@ -721,9 +721,7 @@ present.
 Its optional `output_tokens` records output from that same final physical
 request. Compaction calibration uses the final physical input plus output,
 never cumulative continuation billing. Missing physical counts clear an older
-calibration anchor rather than falling back to aggregate usage. So does a split
-Responses reply with reasoning before its final request, because some models
-leave that reasoning out of the final request's input.
+calibration anchor rather than falling back to aggregate usage.
 
 `context.window_tokens` uses the explicit context window or an exact matching
 entry in the local Codex model metadata cache; it remains `null` for unknown

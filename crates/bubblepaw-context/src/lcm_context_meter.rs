@@ -59,7 +59,6 @@ impl LcmContext {
                 .zip(response.usage.as_ref())
                 .is_some_and(|(last, total)| total.input_tokens != last);
         let physical = match &response.last_request_usage {
-            Some(_) if last_request_omits_reasoning(response) => None,
             Some(last) => last.input_tokens.map(|input| (input, last.output_tokens)),
             None if multiple => None,
             None => response
@@ -251,23 +250,4 @@ impl LcmContext {
             "Context summarization failed ({error:#}); continuing without it because the request still fits the model's context window."
         )
     }
-}
-
-/// Whether the last request of a split reply may lack reasoning that the next
-/// request has. A Responses model can leave out reasoning from before the last
-/// user message, here the continue prompt, which the stored reply does not keep.
-fn last_request_omits_reasoning(response: &ModelResponse) -> bool {
-    let responses = response
-        .provider_state
-        .as_ref()
-        .is_some_and(|state| state["adapter"] == "responses");
-    responses
-        && response
-            .request_usages
-            .split_last()
-            .is_some_and(|(_, earlier)| {
-                earlier
-                    .iter()
-                    .any(|usage| usage.reasoning_tokens.is_some_and(|tokens| tokens > 0))
-            })
 }

@@ -322,7 +322,7 @@ async fn physical_input_anchor_does_not_count_new_native_reasoning_twice() -> Re
     assert!(prepared.notice.is_none());
     assert!(store.context_view(&session)?.is_none());
     // Several requests: the last one's input and output are the measured size.
-    let mut several = ModelResponse {
+    let several = ModelResponse {
         usage: Some(bubblepaw_core::Usage {
             input_tokens: 1_000,
             output_tokens: 1_001,
@@ -340,17 +340,6 @@ async fn physical_input_anchor_does_not_count_new_native_reasoning_twice() -> Re
         context.meter_anchor(&session),
         Some((context.meter_pending(&session) + reply, 1_101))
     );
-    // A Responses model may have left the first request's reasoning out of the last one.
-    several.provider_state = Some(json!({"adapter":"responses","items":[]}));
-    several.request_usages = vec![
-        bubblepaw_core::Usage {
-            reasoning_tokens: Some(300),
-            ..Default::default()
-        },
-        Default::default(),
-    ];
-    context.observe_response(&session, &several);
-    assert!(context.meter_anchor(&session).is_none());
     Ok(())
 }
 
