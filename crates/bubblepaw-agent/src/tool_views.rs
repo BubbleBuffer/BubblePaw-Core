@@ -225,8 +225,9 @@ impl ToolRegistry {
             && let Err(error) = serde_json::from_str::<serde_json::Value>(raw)
         {
             Err(anyhow::anyhow!(
-                "Invalid arguments for {}: arguments were not valid JSON ({error}).",
-                call.name
+                "Invalid arguments for {}: {}",
+                call.name,
+                unreadable_arguments(raw, &error)
             ))
         } else {
             Err(anyhow::anyhow!(
@@ -288,6 +289,48 @@ impl ToolRegistry {
     }
 }
 
+/// Why argument text could not be read, with at most 200 characters of it around the error.
+fn unreadable_arguments(raw: &str, error: &serde_json::Error) -> String {
+    let length = raw.chars().count();
+    if error.is_eof() {
+        if length >= ToolCall::MAX_RAW_ARGUMENTS {
+            return format!(
+                "arguments could not be read: the first {length} characters hold no error, and the rest was not kept. The call was not executed."
+            );
+        }
+        return format!(
+            "arguments were cut off or left unfinished: the text stops after {length} characters, before the JSON is complete ({error}). The call was not executed. The text ends with `{}`.",
+            last_chars(raw, 200)
+        );
+    }
+    // serde_json counts a column in bytes, up to and including the byte it refused.
+    let line_start: usize = raw
+        .split_inclusive('\n')
+        .take(error.line().saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let mut at = (line_start + error.column())
+        .saturating_sub(1)
+        .min(raw.len());
+    while !raw.is_char_boundary(at) {
+        at -= 1;
+    }
+    let (before, after) = raw.split_at(at);
+    let mut rest = after.chars();
+    let shown: String = rest.by_ref().take(80).collect();
+    format!(
+        "arguments were not valid JSON ({error}). The call was not executed. The error is at <HERE> in this part of the {length} characters: `{}<HERE>{shown}{}`.",
+        last_chars(before, 120),
+        if rest.next().is_some() { "…" } else { "" }
+    )
+}
+/// The last `count` characters, with `…` in front when earlier ones were left out.
+fn last_chars(text: &str, count: usize) -> String {
+    match text.char_indices().rev().nth(count.saturating_sub(1)) {
+        Some((start, _)) if start > 0 => format!("…{}", &text[start..]),
+        _ => text.to_owned(),
+    }
+}
 fn tool_name_distance(name: &[char], candidate: &str) -> usize {
     let mut costs: Vec<_> = (0..=name.len()).collect();
     for (row, candidate_char) in candidate.chars().take(128).enumerate() {

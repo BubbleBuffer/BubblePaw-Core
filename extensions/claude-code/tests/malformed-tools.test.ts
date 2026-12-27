@@ -7,7 +7,7 @@ import { request, stored, tool, user } from "./helpers.js";
 
 const usage = { input_tokens: 2, output_tokens: 7, cache_read_input_tokens: 3, cache_creation_input_tokens: 5 };
 
-test("malformed streamed JSON keeps call id and usage with guaranteed-invalid null arguments, then releases only the host error", async () => {
+test("malformed streamed JSON keeps call id, usage and its text as guaranteed-invalid arguments, then releases only the host error", async () => {
 	const fake = fakeQuery([{ sessionId: "cc", turns: [
 		{ tools: [{ id: "malformed", name: "js", input: {} }], partialJson: { malformed: '{"code":' }, usage },
 		{ text: "corrected" },
@@ -19,7 +19,8 @@ test("malformed streamed JSON keeps call id and usage with guaranteed-invalid nu
 	// could therefore pass host validation and execute it.
 	const objectTool = { name: "js", description: "No required arguments", input_schema: { type: "object" } };
 	const first = await provider.step(request([firstUser], "e1", { tools: [objectTool] }), 1, () => {});
-	expect(first.tool_calls).toEqual([{ id: "malformed", name: "js", arguments: null }]);
+	// Text, not an object: the host refuses it and names the parse error from it.
+	expect(first.tool_calls).toEqual([{ id: "malformed", name: "js", arguments: '{"code":' }]);
 	expect(first.usage).toEqual({ input_tokens: 10, output_tokens: 7, cache_read_tokens: 3, cache_creation_tokens: 5 });
 	expect(logs).toContain("unparseable tool input for malformed");
 	const saved = JSON.parse(JSON.stringify(stored(first)));
@@ -65,15 +66,15 @@ test("nullable root tool schemas fail before query, preserving the malformed nul
 	expect(fake.runs).toEqual([]);
 });
 
-test("streamed tool block cut before content_block_stop is metered with invalid null, even when its partial input parses", async () => {
-	const fake = fakeQuery([{ sessionId: "cc", turns: [{ tools: [{ id: "cut", name: "js", input: {} }], openToolBlocks: ["cut"], usage }, { text: "done" }] }]);
+test("streamed tool blocks cut before content_block_stop are metered and never executable: null when the input parses, else its text", async () => {
+	const fake = fakeQuery([{ sessionId: "cc", turns: [{ tools: [{ id: "cut", name: "js", input: {} }, { id: "half", name: "js", input: {} }], partialJson: { half: '{"code":"ret' }, openToolBlocks: ["cut", "half"], usage }, { text: "done" }] }]);
 	const provider = new ClaudeCodeProvider({ query: fake.fn, writeSession: () => ({ sessionId: null, records: 0, warnings: [] }) });
 	const objectTool = { name: "js", description: "No required arguments", input_schema: { type: "object" } };
 	const firstUser = user("go");
 	const first = await provider.step(request([firstUser], "e1", { tools: [objectTool] }), 1, () => {});
-	expect(first.tool_calls).toEqual([{ id: "cut", name: "js", arguments: null }]);
+	expect(first.tool_calls).toEqual([{ id: "cut", name: "js", arguments: null }, { id: "half", name: "js", arguments: '{"code":"ret' }]);
 	expect(first.usage?.output_tokens).toBe(7);
-	await provider.step(request([firstUser, stored(first), tool("cut", "Invalid arguments", true)], "e1", { tools: [objectTool] }), 2, () => {});
+	await provider.step(request([firstUser, stored(first), tool("cut", "Invalid arguments", true), tool("half", "Invalid arguments", true)], "e1", { tools: [objectTool] }), 2, () => {});
 	expect(fake.runs[0].toolResults[0].result.isError).toBe(true);
 });
 

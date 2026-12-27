@@ -745,7 +745,7 @@ impl ChatCompletionsProvider {
                         calls.push(ToolCall {
                             id: id.into(),
                             name: name.into(),
-                            arguments: arguments.unwrap_or_else(|| tool_wire::raw_arguments(raw)),
+                            arguments: arguments.unwrap_or_else(|| ToolCall::raw_arguments(raw)),
                         });
                     }
                 }

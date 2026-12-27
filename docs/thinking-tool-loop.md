@@ -170,6 +170,7 @@ are recorded in [provider qualification](provider-qualification.md).
 
 The authoritative model/tool loop is `crates/bubblepaw-core/src/runtime.rs`.
 The harness persists an error tool result with a correction hint when a call uses an unknown or undeclared tool, contains invalid JSON or non-object arguments, or fails argument validation.
+For invalid JSON the hint gives the parser's reason, a short excerpt around the error and the length of the text; text that ends too early is reported as cut off (see [providers](providers.md)).
 The harness skips approval and execution for that call, runs the other calls in the reply as usual, and sends the results back to the model.
 After three consecutive replies whose calls are all malformed, the run ends with an error.
 

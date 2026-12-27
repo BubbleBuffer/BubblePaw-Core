@@ -47,11 +47,6 @@ pub(super) fn responses_declaration(tool: &ToolDefinition) -> Value {
     json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})
 }
 
-/// Retain malformed argument text for a model-visible validation failure, bounded in Unicode chars.
-pub(super) fn raw_arguments(raw: &str) -> Value {
-    Value::String(raw.chars().take(2000).collect())
-}
-
 /// Supply object inputs for Messages replay while retaining the canonical calls.
 pub(super) fn project_messages_inputs(blocks: &mut [Value]) {
     for block in blocks {
