@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 
 pub(super) const RETAIN_BYTES: usize = 32 * 1024;
 pub(super) const MAX_YIELD_MS: u64 = 30_000;
-pub(super) const REPLY_BYTES: usize = 16 * 1024;
+pub(super) const REPLY_BYTES: usize = 32 * 1024;
 pub(super) const DEFAULT_WAIT_MS: u64 = 600_000;
 
 #[path = "../process_scratch.rs"]

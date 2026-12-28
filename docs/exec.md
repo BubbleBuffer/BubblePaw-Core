@@ -72,7 +72,7 @@ and [storage](storage-model.md#scratchpads-2026-10-28).
 - **Job tools.** `tools.jobs()` lists the session's handles with status, exit code, stdout/stderr
   byte counts and age. `tools.poll({handle})` without a cursor reads output since this session's
   last cursorless poll (server-held cursor); explicit cursors stay independent. Replies keep the
-  16 KiB-per-stream preview bound. A completed command with more than
+  32 KiB-per-stream preview bound. A completed command with more than
   64 KiB of captured output also returns `fullOutput:{path,bytes,format:"text"}`
   when its spool is complete; below that, a poll with a cursor reads the omitted
   part. `wait({handle, timeoutMs})` and `tools.cancel({handle})` are unchanged.
@@ -100,7 +100,7 @@ error: test failed
 The other lines report a timeout, a cancellation, an end without an exit code, a
 capture error, lossy decoding, cut output and a [directory note](#model-facing-behaviour).
 Without an exit, timeout or cancellation line the exit code is 0; a command that prints
-nothing and succeeds returns `[no output]`. When either stream is cut to its 16 KiB
+nothing and succeeds returns `[no output]`. When either stream is cut to its 32 KiB
 preview, the line `[output truncated, ...]` counts the omitted bytes and names the file
 with the full output (see [storage](#storage)), or says why there is none.
 
@@ -273,7 +273,7 @@ The test VM has no Git; Git-dependent tests are covered by the public Windows CI
 
 ## Defaults and argument leniency (2026-10-20)
 
-The per-stream preview is 16 KiB. `await wait({handle})` uses a 600-second
+The per-stream preview is 32 KiB. `await wait({handle})` uses a 600-second
 completion window; `timeoutMs` may raise or lower it, including zero for immediate
 inspection. A wait timeout returns `status:"timeout"` and leaves the process
 running. Explicit waits suspend CodeMode's idle deadline. Bare UUIDs are accepted

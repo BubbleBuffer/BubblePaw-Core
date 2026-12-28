@@ -216,7 +216,7 @@ As of 2026-10-20, this reply budget applies only at the model boundary. A host
 call inside a cell returns its complete typed result to JS without dispatcher
 previewing or spilling, so fields such as `stdout`, `capture`, `cursor` and
 `exitCode` remain available. The tools retain their own output limits, including
-16 KiB per-stream exec previews and complete exec-output spills above 64 KiB.
+32 KiB per-stream exec previews and complete exec-output spills above 64 KiB.
 The existing 2 MiB serialized host-return ceiling, 8 MiB serialized cell-return
 ceiling and 32 MiB heap limit still apply. Return only the fields the model needs
 to keep the final reply small.
@@ -487,7 +487,7 @@ return outcome;
 ```
 
 Each reader supplies its own cursor. Polling does not consume another reader's
-output. Each stream reply keeps a bounded prefix/tail of at most 16 KiB of captured
+output. Each stream reply keeps a bounded prefix/tail of at most 32 KiB of captured
 bytes, reserving room for visible `omitted bytes` markers when ranges are missing.
 Capture metadata and cursors refer to original stream byte offsets; markers are
 display text, not original process output. Check `capture.gaps` and `status` before
