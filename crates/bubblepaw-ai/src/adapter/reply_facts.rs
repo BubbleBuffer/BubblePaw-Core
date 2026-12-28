@@ -16,11 +16,13 @@ fn other(raw: &str) -> StopReason {
     StopReason::Other(raw.to_owned())
 }
 
-/// A chat completions payload: `finish_reason` of the first choice.
-pub(super) fn chat(payload: &Value) -> ModelResponse {
+/// A chat completions payload: `finish_reason` of the first choice and whether
+/// the reply carries tool calls. Some providers end a call reply with `stop`.
+pub(super) fn chat(payload: &Value, has_calls: bool) -> ModelResponse {
     let stop_reason = payload["choices"][0]["finish_reason"]
         .as_str()
         .map(|reason| match reason {
+            "stop" if has_calls => StopReason::ToolUse,
             "stop" => StopReason::EndTurn,
             "tool_calls" | "function_call" => StopReason::ToolUse,
             "length" => StopReason::MaxOutputTokens,
@@ -34,9 +36,11 @@ pub(super) fn chat(payload: &Value) -> ModelResponse {
     }
 }
 
-/// An Anthropic messages payload: `stop_reason`.
-pub(super) fn messages(payload: &Value) -> ModelResponse {
+/// An Anthropic messages payload: `stop_reason` and whether the reply carries
+/// tool calls.
+pub(super) fn messages(payload: &Value, has_calls: bool) -> ModelResponse {
     let stop_reason = payload["stop_reason"].as_str().map(|reason| match reason {
+        "end_turn" | "stop_sequence" if has_calls => StopReason::ToolUse,
         "end_turn" => StopReason::EndTurn,
         "tool_use" => StopReason::ToolUse,
         "max_tokens" => StopReason::MaxOutputTokens,

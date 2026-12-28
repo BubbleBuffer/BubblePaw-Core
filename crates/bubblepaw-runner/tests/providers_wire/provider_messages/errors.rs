@@ -266,3 +266,13 @@ async fn errors_redaction_streams_continuation_and_malformed_calls() {
         srv.abort();
     }
 }
+
+#[tokio::test]
+async fn a_complete_call_that_ends_with_end_turn_is_run() {
+    let call = json!([{"type":"tool_use","id":"a","name":"read","input":{"path":"a"}}]);
+    let (base, _, srv) = serve(vec![json_reply(StatusCode::OK, payload(call, "end_turn"))]).await;
+    let reply = send(&api(base), request()).await.unwrap();
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(reply.stop_reason, Some(bubblepaw_core::StopReason::ToolUse));
+    srv.abort();
+}

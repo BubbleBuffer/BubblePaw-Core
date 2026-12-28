@@ -14,6 +14,8 @@ use std::sync::atomic::Ordering;
 #[path = "chat_http.rs"]
 mod http;
 use http::chat_error_kind;
+#[path = "chat_finish.rs"]
+mod finish;
 
 pub fn is_loopback_url(base: &str) -> bool {
     reqwest::Url::parse(base).ok().is_some_and(|url| {
@@ -665,6 +667,7 @@ impl ChatCompletionsProvider {
             };
             let (usage, last_request_input) = response_usage(&payload);
             let length = payload["choices"][0]["finish_reason"] == "length";
+            let rejected = finish::rejected(&payload);
             let parse = (|| -> Result<ModelResponse> {
                 let message = &payload["choices"][0]["message"];
                 if !payload["error"].is_null() {
@@ -681,25 +684,8 @@ impl ChatCompletionsProvider {
                         anyhow!("Chat completions response reported an error"),
                     ));
                 }
-                if payload["choices"][0]["finish_reason"] == "error" {
-                    // Native reasons are protocol codes; do not echo arbitrary
-                    // provider diagnostics or user content into the failure.
-                    let native = payload["choices"][0]["native_finish_reason"]
-                        .as_str()
-                        .filter(|reason| {
-                            !reason.is_empty()
-                                && reason.len() <= 128
-                                && reason.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric()
-                                        || matches!(byte, b'_' | b'-' | b'.')
-                                })
-                        });
-                    return Err(anyhow!(
-                        "Chat completions response ended with error{}",
-                        native
-                            .map(|reason| format!(" ({reason})"))
-                            .unwrap_or_default()
-                    ));
+                if let Some((_, reason)) = &rejected {
+                    return Err(anyhow!(reason.clone()));
                 }
                 let mut calls = Vec::new();
                 let mut ids = HashSet::new();
@@ -755,12 +741,6 @@ impl ChatCompletionsProvider {
                         || !calls.is_empty(),
                     "Chat completions tool_calls stop has no calls"
                 );
-                ensure!(
-                    length
-                        || calls.is_empty()
-                        || payload["choices"][0]["finish_reason"] == "tool_calls",
-                    "Chat completions tool calls have an inconsistent finish_reason"
-                );
                 // A length stop can end before any visible text; that partial is still a reply.
                 let text = match message["content"].as_str() {
                     Some(text) => text.to_owned(),
@@ -782,6 +762,7 @@ impl ChatCompletionsProvider {
                 if !streamed && !text.is_empty() {
                     on_text(StreamEvent::TextDelta(&text));
                 }
+                let facts = super::reply_facts::chat(&payload, !calls.is_empty());
                 Ok(ModelResponse {
                     request_usages: vec![usage.clone()],
                     text,
@@ -800,12 +781,14 @@ impl ChatCompletionsProvider {
                         Some(&request.model),
                         "native",
                     )?),
-                    ..super::reply_facts::chat(&payload)
+                    ..facts
                 })
             })();
             parse.map(|response| (response, length)).map_err(|error| {
-                super::metered_model_error(
-                    classify(ProviderErrorKind::Fatal, error),
+                let kind = rejected.map_or(ProviderErrorKind::Fatal, |(kind, _)| kind);
+                super::metered_error(
+                    kind.clone(),
+                    classify(kind, error),
                     payload["usage"].is_object().then_some(usage),
                 )
             })

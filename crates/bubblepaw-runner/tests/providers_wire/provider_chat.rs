@@ -358,3 +358,5 @@ async fn fragmented_parallel_calls_tool_loop_replay_and_deepseek_usage() {
 
 #[path = "provider_chat/errors.rs"]
 mod errors;
+#[path = "provider_chat/finish_reason.rs"]
+mod finish_reason;

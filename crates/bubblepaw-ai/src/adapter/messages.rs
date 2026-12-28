@@ -484,13 +484,10 @@ impl MessagesProvider {
                 "Messages tool_use stop has no tool calls"
             );
             ensure!(
-                cut || calls.is_empty() || payload["stop_reason"] == "tool_use",
-                "Messages tool calls have an inconsistent stop_reason"
-            );
-            ensure!(
                 cut || !text.is_empty() || !calls.is_empty(),
                 "Messages model returned no text or tool calls"
             );
+            let facts = super::reply_facts::messages(&payload, !calls.is_empty());
             Ok(ModelResponse {
                 text,
                 thinking: thinking.join(THINKING_BREAK),
@@ -506,7 +503,7 @@ impl MessagesProvider {
                 provider_state: Some(
                     json!({"adapter":"anthropic-messages","content":kept,"stop_reason":payload["stop_reason"],"cache_creation_input_tokens":cache_creation}),
                 ),
-                ..super::reply_facts::messages(&payload)
+                ..facts
             })
         })();
         parsed.map_err(|error| metered_model_error(error, raw_usage.is_object().then_some(usage)))
