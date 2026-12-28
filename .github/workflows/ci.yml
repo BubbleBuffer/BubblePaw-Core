@@ -150,6 +150,38 @@ jobs:
           export AR_aarch64_linux_android="$ndk/llvm-ar"
           cargo check -p bubblepaw-sdk --no-default-features --target aarch64-linux-android --locked
 
+  # The same client in a web page. See docs/sdk.md, "In a browser".
+  browser-client:
+    name: browser client (wasm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable && rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: clippy
+        run: cargo clippy -p bubblepaw-sdk --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings -A deprecated
+      - name: no native network, TLS or database crate
+        run: |
+          tree=$(cargo tree -p bubblepaw-sdk --no-default-features --target wasm32-unknown-unknown -e normal --prefix none --locked)
+          for crate in bubblepaw-core mio rustls socket2 rusqlite; do
+            if echo "$tree" | grep -q "^$crate "; then
+              echo "$crate is in the browser build"
+              exit 1
+            fi
+          done
+      - name: build
+        run: cargo build -p bubblepaw-sdk --no-default-features --target wasm32-unknown-unknown --locked
+
   windows:
     name: windows
     runs-on: windows-latest

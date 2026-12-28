@@ -3,7 +3,7 @@
 //! device's profile.
 pub use super::RemoteStatus;
 use super::egress::{EgressDial, SystemDial};
-use super::offer::{self, OfferSlot, PairingOffer};
+use super::offer::{self, OfferSlot, PairingGrant, PairingOffer};
 use super::reach::{self, RemoteReach};
 use super::serve_lock::ServeLock;
 pub use super::server_options::{RemoteServeOptions, SessionBackend};
@@ -242,14 +242,25 @@ impl RemoteServer {
     /// earlier offer. The offer carries the current address, so the host must
     /// have one (see [`Self::wait_online`]).
     pub async fn pair(&self, profile: Profile) -> Result<PairingOffer> {
-        self.inner.pair(profile, false).await
+        self.inner.pair(PairingGrant::new(profile)).await
     }
 
     /// Like [`Self::pair`], and `egress` also lets the device send its model
     /// traffic through this host (see [`egress`]). The grant is separate from
     /// the profile: a `read` device can hold it, a `full` device need not.
     pub async fn pair_with_egress(&self, profile: Profile, egress: bool) -> Result<PairingOffer> {
-        self.inner.pair(profile, egress).await
+        let grant = PairingGrant {
+            egress,
+            ..PairingGrant::new(profile)
+        };
+        self.inner.pair(grant).await
+    }
+
+    /// Like [`Self::pair`], with everything the offer grants. A device that
+    /// says it is a browser gets `grant.browser` instead of `grant.profile`;
+    /// the other calls leave that at `read`.
+    pub async fn pair_with_grant(&self, grant: PairingGrant) -> Result<PairingOffer> {
+        self.inner.pair(grant).await
     }
 
     pub fn devices(&self) -> Result<Vec<PairedDevice>> {
@@ -299,14 +310,14 @@ impl Drop for RemoteServer {
 }
 
 impl Inner {
-    pub(super) async fn pair(&self, profile: Profile, egress: bool) -> Result<PairingOffer> {
+    pub(super) async fn pair(&self, grant: PairingGrant) -> Result<PairingOffer> {
         let address = self
             .address
             .borrow()
             .clone()
             .context("the host has no public address yet; wait until it is online")?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        PairingOffer::install(&self.offer, id, &address, &self.key.id(), profile, egress).await
+        PairingOffer::install(&self.offer, id, &address, &self.key.id(), grant).await
     }
 
     pub(super) async fn revoke(&self, id: &str) -> Result<bool> {

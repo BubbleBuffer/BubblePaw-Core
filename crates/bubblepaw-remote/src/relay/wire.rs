@@ -1,11 +1,8 @@
 use super::Limits;
-use crate::{Error, Result};
+use crate::{Error, Result, socket::WebSocketStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_tungstenite::{
-    WebSocketStream,
-    tungstenite::{Message, protocol::WebSocketConfig},
-};
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 pub(super) const REGISTER: u8 = 2;
 pub(super) const CONNECT: u8 = 3;

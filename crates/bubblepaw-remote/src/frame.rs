@@ -2,8 +2,9 @@
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+use crate::socket::WebSocketStream;
 use crate::{Error, Result};
 
 /// Noise's maximum complete ciphertext record size, including its AEAD tag.

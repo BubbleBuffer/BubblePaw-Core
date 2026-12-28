@@ -12,6 +12,9 @@
 //! single-tool call refuses an approval that needs an interactive decision.
 // The CLI request modules still name the library by its crate path.
 extern crate self as bubblepaw_runner;
+// In a browser: the same names on the page's event loop.
+#[cfg(target_arch = "wasm32")]
+extern crate bubblepaw_web as tokio;
 
 #[cfg(feature = "host")]
 pub mod agent_handles;
@@ -78,6 +81,7 @@ pub mod host_config;
 #[doc(hidden)]
 #[cfg(feature = "host")]
 pub mod host_lifetime;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod host_transport;
 #[cfg(feature = "host")]
 pub mod images;

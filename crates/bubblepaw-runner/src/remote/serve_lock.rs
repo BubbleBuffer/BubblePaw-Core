@@ -11,9 +11,12 @@
 use super::RemotePaths;
 #[cfg(feature = "host")]
 use anyhow::{Context, Result, bail};
+#[cfg(not(target_arch = "wasm32"))]
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 #[cfg(feature = "host")]
 use std::time::Duration;
 
@@ -40,6 +43,7 @@ pub struct ServeStatus {
     pub host_id: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize, Deserialize)]
 struct Holder {
     pid: u32,
@@ -47,6 +51,7 @@ struct Holder {
     host_id: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn info_path(lock: &Path) -> PathBuf {
     lock.with_extension("json")
 }
@@ -116,6 +121,7 @@ impl Drop for ServeLock {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_holder(lock: &Path) -> Option<Holder> {
     let bytes = std::fs::read(info_path(lock)).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -134,6 +140,18 @@ pub(super) fn status_at(lock: &Path) -> ServeStatus {
         process: None,
         host_id: None,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    return held_at(lock, free);
+    // A browser build never serves a host.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = lock;
+        free
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn held_at(lock: &Path, free: ServeStatus) -> ServeStatus {
     let Ok(file) = std::fs::File::open(lock) else {
         return free;
     };

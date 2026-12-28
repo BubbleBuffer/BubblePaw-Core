@@ -109,7 +109,6 @@ required-features = ["host"]
 [dependencies]
 bubblepaw-ai = { path = "../bubblepaw-ai" }
 bubblepaw-context = { path = "../bubblepaw-context", optional = true }
-bubblepaw-core = { path = "../bubblepaw-core" }
 bubblepaw-delegate = { path = "../bubblepaw-delegate", optional = true }
 bubblepaw-mcp = { path = "../bubblepaw-mcp", optional = true }
 bubblepaw-process = { path = "../bubblepaw-process", optional = true }
@@ -118,17 +117,14 @@ anyhow.workspace = true
 base64 = { version = "0.23", optional = true }
 async-trait.workspace = true
 chrono.workspace = true
-fs2 = "0.4"
 getrandom = { version = "0.4", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = { version = "0.9", optional = true }
 toml = { version = "1.1", optional = true }
 toml_edit = { version = "0.25", features = ["serde"], optional = true }
-tokio = { workspace = true, features = ["net"] }
 uuid.workspace = true
 rusqlite = { workspace = true, optional = true }
-tempfile.workspace = true
 futures-util = { version = "0.3", optional = true }
 httpdate = { version = "1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"], optional = true }
@@ -142,6 +138,16 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
 zeroize = "1.9"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bubblepaw-core = { path = "../bubblepaw-core" }
+fs2 = "0.4"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+# A browser build is the host-less remote client on the page's event loop.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bubblepaw-web = { path = "../bubblepaw-web" }
 
 [dev-dependencies]
 axum = "0.8"

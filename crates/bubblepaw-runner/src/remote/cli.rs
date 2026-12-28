@@ -1,7 +1,8 @@
 //! `bubblepaw remote serve | pair | devices | tunnel`.
 use super::cli_tunnel::{self, PairingUi, TunnelCommand};
 use super::{
-    ProcessKind, RemotePaths, RemoteServeOptions, RemoteServer, RemoteStatus, SessionBackend,
+    DeviceKind, PairingGrant, ProcessKind, RemotePaths, RemoteServeOptions, RemoteServer,
+    RemoteStatus, SessionBackend,
 };
 use super::{list_devices, revoke_device};
 use crate::cli::{Cli, Command};
@@ -40,6 +41,10 @@ pub enum RemoteCommand {
         /// own; no profile implies it.
         #[arg(long)]
         egress: bool,
+        /// What a web browser may do when one pairs with this code. A browser
+        /// only reads unless this says more, and never gets more than --profile.
+        #[arg(long, value_enum, default_value_t = ProfileArg::Read)]
+        browser: ProfileArg,
     },
     /// List paired devices.
     Devices {
@@ -65,6 +70,26 @@ pub enum ProfileArg {
     Read,
     Edit,
     Full,
+}
+
+impl ProfileArg {
+    fn name(self) -> &'static str {
+        match self {
+            ProfileArg::Read => "read",
+            ProfileArg::Edit => "edit",
+            ProfileArg::Full => "full",
+        }
+    }
+}
+
+impl From<Profile> for ProfileArg {
+    fn from(value: Profile) -> Self {
+        match value {
+            Profile::Read => ProfileArg::Read,
+            Profile::Edit => ProfileArg::Edit,
+            Profile::Full => ProfileArg::Full,
+        }
+    }
 }
 
 impl From<ProfileArg> for Profile {
@@ -100,8 +125,17 @@ pub async fn early(cli: &Cli, settings: &Settings, data_dir: &Path) -> Option<Re
         RemoteCommand::Devices {
             command: Some(DevicesCommand::Revoke { id }),
         } => Some(revoke(&paths, id).await),
-        RemoteCommand::Pair { profile, egress } => {
-            Some(pair(settings, data_dir, *profile, *egress, &ui).await)
+        RemoteCommand::Pair {
+            profile,
+            egress,
+            browser,
+        } => {
+            let grant = PairingGrant {
+                profile: (*profile).into(),
+                egress: *egress,
+                browser: (*browser).into(),
+            };
+            Some(pair(settings, data_dir, grant, &ui).await)
         }
         RemoteCommand::Tunnel { command } => {
             Some(cli_tunnel::tunnel(command, settings, &paths).await)
@@ -209,17 +243,33 @@ impl PairingUi for Ui {
         Ok(())
     }
 
-    async fn confirm(&self, device_name: &str, device_id: &str, comparison: &str) -> bool {
+    async fn confirm(
+        &self,
+        device_name: &str,
+        device_id: &str,
+        comparison: &str,
+        kind: Option<DeviceKind>,
+        profile: Option<ProfileArg>,
+    ) -> bool {
         let question = match self.json {
             true => serde_json::json!({
                 "event": "request", "device_name": device_name, "device_id": device_id,
-                "comparison": comparison,
+                "comparison": comparison, "device_kind": kind, "profile": profile,
             })
             .to_string(),
-            false => format!(
-                "Device \"{device_name}\" ({device_id}) wants to pair.\nCheck number: \
-                 {comparison}. Does the device show the same number? [y/N] "
-            ),
+            false => {
+                let device = match kind {
+                    Some(DeviceKind::Browser) => "Browser",
+                    _ => "Device",
+                };
+                let profile = profile.map_or_else(String::new, |profile| {
+                    format!(" It gets the {} profile.", profile.name())
+                });
+                format!(
+                    "{device} \"{device_name}\" ({device_id}) wants to pair.{profile}\nCheck \
+                     number: {comparison}. Does the device show the same number? [y/N] "
+                )
+            }
         };
         let json = self.json;
         tokio::task::spawn_blocking(move || {
@@ -255,15 +305,9 @@ impl PairingUi for Ui {
     }
 }
 
-async fn pair(
-    settings: &Settings,
-    data_dir: &Path,
-    profile: ProfileArg,
-    egress: bool,
-    ui: &Ui,
-) -> Result<()> {
+async fn pair(settings: &Settings, data_dir: &Path, grant: PairingGrant, ui: &Ui) -> Result<()> {
     let paths = RemotePaths::in_data_dir(data_dir);
-    if cli_tunnel::pair_through_server(&paths, profile, egress, ui)
+    if cli_tunnel::pair_through_server(&paths, grant, ui)
         .await?
         .is_some()
     {
@@ -280,7 +324,7 @@ async fn pair(
     options.process = ProcessKind::Cli;
     let server = RemoteServer::start(options, None)?;
     server.wait_online(ONLINE_WAIT).await?;
-    let mut offer = server.pair_with_egress(profile.into(), egress).await?;
+    let mut offer = server.pair_with_grant(grant).await?;
     ui.offer(
         &offer.qr_payload().encode(),
         offer.code(),
@@ -299,6 +343,8 @@ async fn pair(
             request.device_name(),
             request.device_id(),
             request.comparison(),
+            Some(request.device_kind()),
+            Some(request.profile().into()),
         )
         .await;
     let result = if approved {

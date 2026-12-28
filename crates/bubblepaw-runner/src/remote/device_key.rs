@@ -11,7 +11,11 @@ use super::serve_lock::status_at;
 use anyhow::{Context, Result, bail};
 use bubblepaw_remote::device::{DeviceKey, KeyFile};
 use bubblepaw_remote::store::{PairStore, PairedClient, PairedHost};
+#[cfg(target_arch = "wasm32")]
+use bubblepaw_web::fs::{File, exists};
 use serde::Serialize;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::{File, exists};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -89,8 +93,7 @@ pub struct DeviceKeyChange {
 }
 
 fn read_key_file(path: &Path) -> Result<KeyFile> {
-    let file =
-        std::fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
     let mut text = Zeroizing::new(String::new());
     file.take(MAX_KEY_FILE + 1)
         .read_to_string(&mut text)
@@ -132,7 +135,7 @@ pub fn export_device_key(key_file: &Path, dest: &Path, passphrase: &str) -> Resu
             .to_json()
             .context("could not encode the key file")?,
     );
-    if dest.exists() {
+    if exists(dest).unwrap_or(false) {
         bail!("{} already exists; choose a new file name", dest.display());
     }
     write_private(dest, json.as_bytes())
@@ -188,7 +191,7 @@ fn replace(
 }
 
 fn current_key(paths: &DeviceKeyPaths) -> Result<Option<DeviceKey>> {
-    if !paths.key_file.exists() {
+    if !exists(&paths.key_file).unwrap_or(false) {
         return Ok(None);
     }
     super::load_or_create_key(&paths.key_file, DEFAULT_LABEL).map(Some)

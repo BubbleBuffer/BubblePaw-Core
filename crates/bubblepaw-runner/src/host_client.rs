@@ -4,17 +4,22 @@
 //! stdio shapes. The client adds no methods; every call goes to the table.
 #[cfg(feature = "host")]
 use crate::host_api::{HostCtx, ReadScope};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::host_transport::{self, HOST_PROTOCOL_VERSION};
 #[cfg(feature = "host")]
 use crate::profile::Profile;
-use crate::rpc_session::{self, Incoming, RECORD_LIMIT};
-use bubblepaw_core::CancellationToken;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::rpc_session;
+use crate::rpc_session::{Incoming, RECORD_LIMIT};
+use bubblepaw_ai::CancellationToken;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -61,6 +66,7 @@ impl std::fmt::Display for ClientError {
 impl std::error::Error for ClientError {}
 
 impl ClientError {
+    #[cfg(not(target_arch = "wasm32"))]
     fn host(error: anyhow::Error) -> Self {
         Self::Host(format!("{error:#}"))
     }
@@ -216,6 +222,7 @@ impl HostClient {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// A session on the host that publishes in `data_dir`, waiting up to
     /// `timeout` for it to listen.
     pub async fn attach(data_dir: &Path, timeout: Duration) -> Result<Self, ClientError> {
@@ -241,6 +248,7 @@ impl HostClient {
         Ok(Self::over(reader, write))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn over<R, W>(mut reader: BufReader<R>, mut write: W) -> Self
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -387,6 +395,7 @@ fn reply_result(mut reply: Value) -> Result<Value, ClientError> {
         .ok_or_else(|| ClientError::Protocol(format!("reply without a result: {reply}")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn read_frame<R>(reader: &mut BufReader<R>) -> Result<Option<Value>, ClientError>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -402,6 +411,7 @@ where
         .map_err(|error| ClientError::Protocol(error.to_string()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
     write: &mut W,
     frame: &Value,

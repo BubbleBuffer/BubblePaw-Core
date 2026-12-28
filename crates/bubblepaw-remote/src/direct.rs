@@ -10,17 +10,16 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::frame::{
     FrameReader, FrameWriter, MAX_FRAME_LEN, SplitFrames, WebSocketFrames, websocket_config,
 };
+use crate::socket::{DialStream, WebSocketStream, dial};
 use crate::{Error, Result};
 
 /// A device's socket to a host's direct endpoint.
-pub type DirectSocket = WebSocketFrames<MaybeTlsStream<TcpStream>>;
+pub type DirectSocket = WebSocketFrames<DialStream>;
 
 /// Open a WebSocket to a host's direct endpoint (`wss://`, or `ws://` for a
 /// loopback address), bounded like every carrier socket.
@@ -28,17 +27,15 @@ pub async fn connect(url: &str, timeout: Duration) -> Result<DirectSocket> {
     if !(url.starts_with("wss://") || url.starts_with("ws://")) {
         return Err(Error::Protocol("a direct address is a ws:// or wss:// URL"));
     }
-    let (socket, _) = tokio::time::timeout(
-        timeout,
-        tokio_tungstenite::connect_async_with_config(url, Some(websocket_config()), false),
-    )
-    .await
-    .map_err(|_| Error::IdleTimeout)??;
+    let socket = tokio::time::timeout(timeout, dial(url, websocket_config()))
+        .await
+        .map_err(|_| Error::IdleTimeout)??;
     Ok(WebSocketFrames::new(socket))
 }
 
 /// Complete the WebSocket upgrade of one accepted connection on a host's
 /// direct endpoint, bounded like every carrier socket. Any path is accepted.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn accept<S>(stream: S, timeout: Duration) -> Result<WebSocketFrames<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,

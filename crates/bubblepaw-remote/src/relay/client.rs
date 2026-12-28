@@ -7,17 +7,16 @@ use crate::{
     Error, Result,
     device::{DeviceId, DeviceKey},
     frame::{FrameIo, FrameReader, FrameWriter, SplitFrames},
+    socket::{DialStream, WebSocketStream, dial},
 };
 use std::{collections::HashMap, sync::Arc};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocketStream<DialStream>;
 struct Command {
     frame: Wire,
     completion: Option<oneshot::Sender<Result<()>>>,
@@ -211,12 +210,9 @@ impl Drop for Host {
 
 async fn open_socket(url: &str, limits: &Limits) -> Result<Socket> {
     limits.validate()?;
-    let (ws, _) = tokio::time::timeout(
-        limits.idle_timeout,
-        tokio_tungstenite::connect_async_with_config(url, Some(wire::config(limits)), false),
-    )
-    .await
-    .map_err(|_| Error::IdleTimeout)??;
+    let ws = tokio::time::timeout(limits.idle_timeout, dial(url, wire::config(limits)))
+        .await
+        .map_err(|_| Error::IdleTimeout)??;
     Ok(ws)
 }
 

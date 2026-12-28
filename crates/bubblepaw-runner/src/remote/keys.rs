@@ -1,6 +1,10 @@
 //! Device key files: created on first use, plain (no passphrase), owner-only.
 use anyhow::{Context, Result, bail};
 use bubblepaw_remote::device::{DeviceKey, KeyFile};
+#[cfg(target_arch = "wasm32")]
+use bubblepaw_web::fs;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -11,14 +15,14 @@ const MAX_KEY_FILE: u64 = 64 * 1024;
 /// does not exist yet. A new file is created exclusively with mode 0600 on
 /// Unix; on Windows it relies on the directory's ACL. The key is never printed.
 pub fn load_or_create_key(path: &Path, label: &str) -> Result<DeviceKey> {
-    match std::fs::File::open(path) {
+    match fs::File::open(path) {
         Ok(file) => read_key(file, path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_key(path, label),
         Err(error) => Err(error).with_context(|| format!("could not open {}", path.display())),
     }
 }
 
-fn read_key(file: std::fs::File, path: &Path) -> Result<DeviceKey> {
+fn read_key(file: fs::File, path: &Path) -> Result<DeviceKey> {
     let mut text = zeroize::Zeroizing::new(String::new());
     file.take(MAX_KEY_FILE + 1)
         .read_to_string(&mut text)
@@ -44,8 +48,7 @@ fn create_key(path: &Path, label: &str) -> Result<DeviceKey> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("could not create {}", parent.display()))?;
+    fs::create_dir_all(parent).with_context(|| format!("could not create {}", parent.display()))?;
     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let key_file =
         KeyFile::create(label, &created, None).context("could not create a device key")?;
@@ -54,7 +57,7 @@ fn create_key(path: &Path, label: &str) -> Result<DeviceKey> {
             .to_json()
             .context("could not encode the device key")?,
     );
-    let mut options = std::fs::OpenOptions::new();
+    let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
@@ -69,7 +72,7 @@ fn create_key(path: &Path, label: &str) -> Result<DeviceKey> {
         }
         // Another process created it first: use that one.
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let file = std::fs::File::open(path)
+            let file = fs::File::open(path)
                 .with_context(|| format!("could not open {}", path.display()))?;
             return read_key(file, path);
         }
@@ -82,23 +85,29 @@ fn create_key(path: &Path, label: &str) -> Result<DeviceKey> {
         .context("could not load the new device key")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Write `contents` to `path`, owner-only on Unix, replacing it atomically.
 pub(super) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = path.parent().context("no parent directory")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(dir)
         .with_context(|| format!("could not write in {}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     file.write_all(contents)?;
     file.as_file().sync_all()?;
     file.persist(path)
         .with_context(|| format!("could not write {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+    Ok(fs::write(path, contents)?)
 }
 
 #[cfg(test)]

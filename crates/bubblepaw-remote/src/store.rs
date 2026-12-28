@@ -1,10 +1,18 @@
 //! Caller-located JSON pairing stores. One writer owns each path.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(target_arch = "wasm32")]
+use bubblepaw_web::{
+    clock::{SystemTime, UNIX_EPOCH},
+    fs::{self, File, OpenOptions},
+};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -23,14 +31,18 @@ pub enum Profile {
 }
 
 /// What sort of device a peer says it is. The device declares it while
-/// pairing; it is a display hint (an icon), never a trust input. Entries
-/// written before kinds existed read as `Other`.
+/// pairing, so it never raises what the device may do. For all but `Browser`
+/// it is only a display hint (an icon); a host may give a `Browser` less than
+/// its pairing offer names. Entries written before kinds existed read as
+/// `Other`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
     Desktop,
     Phone,
     Tablet,
+    /// A page in a web browser. Hosts that predate this kind refuse it.
+    Browser,
     #[default]
     Other,
 }
@@ -43,8 +55,8 @@ impl DeviceKind {
 
 /// Unix seconds now.
 pub fn unix_now() -> Option<u64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .ok()
         .map(|elapsed| elapsed.as_secs())
 }
@@ -103,6 +115,13 @@ pub trait PeerRecord: Clone + Serialize + DeserializeOwned {
     fn public_key(&self) -> &[u8; 32];
     fn validate(&self) -> Result<()>;
 
+    /// Whether a stored entry is of a sort this version does not know. Such an
+    /// entry is set aside: it is never listed or authorized, but stays in the
+    /// file until it is revoked or replaced.
+    fn is_unknown(_entry: &serde_json::Value) -> bool {
+        false
+    }
+
     fn id(&self) -> DeviceId {
         DeviceId::from_public_key(self.public_key())
     }
@@ -117,6 +136,12 @@ impl PeerRecord for PairedClient {
         validate_name(&self.name)?;
         noise_public_key(&self.public_key)?;
         Ok(())
+    }
+
+    fn is_unknown(entry: &serde_json::Value) -> bool {
+        entry
+            .get("kind")
+            .is_some_and(|kind| kind.is_string() && DeviceKind::deserialize(kind).is_err())
     }
 }
 
@@ -154,6 +179,9 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
 pub struct PairStore<T> {
     path: PathBuf,
     entries: BTreeMap<String, T>,
+    /// Entries of a sort this version does not know (see
+    /// [`PeerRecord::is_unknown`]), as they were read.
+    refused: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -173,6 +201,7 @@ impl<T: PeerRecord> PairStore<T> {
                 return Ok(Self {
                     path,
                     entries: BTreeMap::new(),
+                    refused: BTreeMap::new(),
                 });
             }
             Err(error) => return Err(error.into()),
@@ -182,21 +211,36 @@ impl<T: PeerRecord> PairStore<T> {
         if bytes.len() as u64 > MAX_STORE_BYTES {
             return Err(Error::Protocol("pairing store exceeds maximum size"));
         }
-        let document: Document<BTreeMap<String, T>> = serde_json::from_slice(&bytes)?;
+        let document: Document<BTreeMap<String, serde_json::Value>> =
+            serde_json::from_slice(&bytes)?;
         if document.version != 1 {
             return Err(Error::Protocol("unsupported pairing store version"));
         }
-        for (id, peer) in &document.devices {
+        let (refused, known): (BTreeMap<_, _>, BTreeMap<_, _>) = document
+            .devices
+            .into_iter()
+            .partition(|(_, entry)| T::is_unknown(entry));
+        let mut entries = BTreeMap::new();
+        for (id, entry) in known {
+            let peer: T = serde_json::from_value(entry)?;
             peer.validate()?;
-            if id != &peer.id().to_string() {
+            if id != peer.id().to_string() {
                 return Err(Error::Protocol(
                     "stored device ID does not match its public key",
                 ));
             }
+            entries.insert(id, peer);
+        }
+        if !refused.is_empty() {
+            tracing::warn!(
+                "{} paired device(s) of an unknown kind are refused; a newer version wrote them",
+                refused.len()
+            );
         }
         Ok(Self {
             path,
-            entries: document.devices,
+            entries,
+            refused,
         })
     }
 
@@ -220,8 +264,11 @@ impl<T: PeerRecord> PairStore<T> {
     pub fn insert(&mut self, peer: T) -> Result<()> {
         peer.validate()?;
         let mut entries = self.entries.clone();
-        entries.insert(peer.id().to_string(), peer);
-        self.persist(entries)
+        let id = peer.id().to_string();
+        let mut refused = self.refused.clone();
+        refused.remove(&id);
+        entries.insert(id, peer);
+        self.persist(entries, refused)
     }
 
     /// Change one stored entry and save. Returns false (writing nothing) when
@@ -233,40 +280,50 @@ impl<T: PeerRecord> PairStore<T> {
         };
         change(entry);
         entry.validate()?;
-        self.persist(entries)?;
+        self.persist(entries, self.refused.clone())?;
         Ok(true)
     }
 
     /// Remove every entry and save. Returns how many there were.
     pub fn clear(&mut self) -> Result<usize> {
-        let count = self.entries.len();
+        let count = self.entries.len() + self.refused.len();
         if count > 0 {
-            self.persist(BTreeMap::new())?;
+            self.persist(BTreeMap::new(), BTreeMap::new())?;
         }
         Ok(count)
     }
 
     pub fn revoke(&mut self, id: &DeviceId) -> Result<bool> {
-        let mut entries = self.entries.clone();
-        if entries.remove(&id.to_string()).is_none() {
+        let id = id.to_string();
+        let (mut entries, mut refused) = (self.entries.clone(), self.refused.clone());
+        if entries.remove(&id).is_none() && refused.remove(&id).is_none() {
             return Ok(false);
         }
-        self.persist(entries)?;
+        self.persist(entries, refused)?;
         Ok(true)
     }
 
-    fn persist(&mut self, entries: BTreeMap<String, T>) -> Result<()> {
-        self.persist_with_sync(entries, sync_directory)
+    fn persist(
+        &mut self,
+        entries: BTreeMap<String, T>,
+        refused: BTreeMap<String, serde_json::Value>,
+    ) -> Result<()> {
+        self.persist_with_sync(entries, refused, sync_directory)
     }
 
     fn persist_with_sync(
         &mut self,
         entries: BTreeMap<String, T>,
+        refused: BTreeMap<String, serde_json::Value>,
         sync: impl FnOnce(&Path) -> std::io::Result<()>,
     ) -> Result<()> {
+        let mut devices = refused.clone();
+        for (id, entry) in &entries {
+            devices.insert(id.clone(), serde_json::to_value(entry)?);
+        }
         let bytes = serde_json::to_vec_pretty(&Document {
             version: 1,
-            devices: &entries,
+            devices,
         })?;
         if bytes.len() as u64 > MAX_STORE_BYTES {
             return Err(Error::Protocol("pairing store exceeds maximum size"));
@@ -297,6 +354,7 @@ impl<T: PeerRecord> PairStore<T> {
             drop(file);
             fs::rename(&temp_path, &self.path)?;
             self.entries = entries;
+            self.refused = refused;
             sync(parent).map_err(Error::StoreDurability)?;
             Ok(())
         })();
@@ -360,7 +418,7 @@ mod tests {
                 egress: false,
             })
             .unwrap();
-        let result = store.persist_with_sync(BTreeMap::new(), |_| {
+        let result = store.persist_with_sync(BTreeMap::new(), BTreeMap::new(), |_| {
             Err(std::io::Error::other("injected directory sync failure"))
         });
         assert!(matches!(result, Err(Error::StoreDurability(_))));

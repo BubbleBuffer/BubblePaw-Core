@@ -14,9 +14,9 @@ pub use bubblepaw_runner::config::{RemoteMode, RemoteSettings};
 #[cfg(feature = "host")]
 pub use bubblepaw_runner::remote::{
     CLOUDFLARE_TOKEN_ENV, CLOUDFLARED_VERSION, CloudflareAccount, CloudflareApi, CloudflareLogin,
-    CloudflareTunnel, CloudflareZone, CloudflaredInfo, InstallSource, PairedDevice, PairingOffer,
-    PairingRequest, RemoteReach, RemoteServeOptions, RemoteServer, RemoteStatus, SessionBackend,
-    TokenSource, TunnelLogin, TunnelMode, check_hostname, cloudflare_account,
+    CloudflareTunnel, CloudflareZone, CloudflaredInfo, InstallSource, PairedDevice, PairingGrant,
+    PairingOffer, PairingRequest, RemoteReach, RemoteServeOptions, RemoteServer, RemoteStatus,
+    SessionBackend, TokenSource, TunnelLogin, TunnelMode, check_hostname, cloudflare_account,
     cloudflare_login_state, cloudflared_info, find_cloudflared, forget_cloudflare_login,
     forget_cloudflare_token, install::install as install_cloudflared, list_devices, revoke_device,
     store_cloudflare_token, tunnel_login, update_cloudflared,

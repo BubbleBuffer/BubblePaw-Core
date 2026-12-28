@@ -30,11 +30,13 @@ name = "scripted_chat"
 required-features = ["host"]
 
 [dependencies]
-bubblepaw-core = { path = "../bubblepaw-core" }
 bubblepaw-runner = { path = "../bubblepaw-runner", default-features = false }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bubblepaw-core = { path = "../bubblepaw-core" }
 tokio.workspace = true
 
 [dev-dependencies]

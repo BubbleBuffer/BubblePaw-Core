@@ -71,7 +71,7 @@ pub use device_key::{
 pub use hosts::{HostPresence, SavedHost, forget_host, list_hosts, probe_host};
 pub use keys::load_or_create_key;
 #[cfg(feature = "host")]
-pub use offer::{PairingOffer, PairingRequest};
+pub use offer::{PairingGrant, PairingOffer, PairingRequest};
 #[cfg(feature = "host")]
 pub use reach::{CloudflareApi, CloudflareTunnel, RemoteReach, TunnelMode};
 pub use serve_lock::{ProcessKind, ServeStatus, serve_status};
