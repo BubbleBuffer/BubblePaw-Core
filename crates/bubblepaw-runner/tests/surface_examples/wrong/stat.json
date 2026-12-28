@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "stat",
+      "label": "Open tasks",
+      "fallback": "Missing value"
+    },
+    {
+      "type": "stat",
+      "value": 7,
+      "fallback": "Missing label"
+    },
+    {
+      "type": "stat",
+      "label": "Open tasks",
+      "value": true,
+      "fallback": "Value is not text or a number"
+    }
+  ]
+}

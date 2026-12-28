@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "tile",
+      "title": "Harbour",
+      "fallback": "Missing id"
+    },
+    {
+      "type": "tile",
+      "id": "harbour",
+      "fallback": "Missing title"
+    },
+    {
+      "type": "tile",
+      "id": 7,
+      "title": "Harbour",
+      "fallback": "Id is not text"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "grid",
+      "children": [
+        {
+          "type": "card",
+          "title": "Plan",
+          "children": [
+            {
+              "type": "text",
+              "text": "Ship on Friday.",
+              "tone": "normal"
+            }
+          ],
+          "wide": true
+        },
+        {
+          "type": "text",
+          "text": "Notes",
+          "tone": "normal"
+        },
+        {
+          "type": "progress",
+          "value": 0.5,
+          "label": "Halfway"
+        }
+      ]
+    }
+  ]
+}

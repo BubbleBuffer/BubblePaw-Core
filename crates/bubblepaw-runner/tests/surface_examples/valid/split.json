@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "split",
+      "main": [
+        {
+          "type": "field",
+          "id": "name",
+          "value": "Harbour",
+          "label": "Name"
+        }
+      ],
+      "side": [
+        {
+          "type": "facts",
+          "items": [
+            {
+              "label": "Pages",
+              "value": "12"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

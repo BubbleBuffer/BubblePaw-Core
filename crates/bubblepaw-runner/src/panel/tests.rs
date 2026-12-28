@@ -59,17 +59,17 @@ fn panel_refuses_invalid_inputs_with_clear_errors() -> Result<()> {
         (
             "surface missing children",
             json!({"id": "ok", "title": "T", "surface": {"v": 1}}),
-            "children array",
+            "children: a list of nodes is missing",
         ),
         (
             "unknown type",
             json!({"id": "ok", "title": "T", "surface": surface(json!([{"type": "nope"}]))}),
-            "unknown panel node type",
+            "children[0].type: unknown node type \"nope\"",
         ),
         (
             "blank control id",
             json!({"id": "ok", "title": "T", "surface": surface(json!([{"type": "button", "id": " ", "label": "Go"}]))}),
-            "nonempty",
+            "children[0].id: a control id must be nonempty",
         ),
         (
             "duplicate control id",
@@ -80,12 +80,14 @@ fn panel_refuses_invalid_inputs_with_clear_errors() -> Result<()> {
             "must be unique",
         ),
         (
-            "duplicate checklist id",
+            "duplicate id of a checklist item and a tile",
             json!({"id": "ok", "title": "T", "surface": surface(json!([
-                {"type": "toggle", "id": "x", "value": true},
-                {"type": "checklist", "items": [{"id": "x", "label": "One"}]}
+                {"type": "checklist", "items": [{"id": "x", "label": "One"}]},
+                {"type": "split", "main": [], "side": [
+                    {"type": "tile", "id": "x", "title": "One", "tappable": true}
+                ]}
             ]))}),
-            "must be unique",
+            "children[1].side[0].id: control id \"x\" is already used by children[0].items[0]",
         ),
         (
             "too deep",
@@ -144,7 +146,7 @@ fn panel_shows_updates_keeps_shown_at_and_closes() -> Result<()> {
     assert_eq!(def.name, "panel");
     assert!(def.read_only);
     assert_eq!(def.input_schema["type"], "object");
-    assert!(def.description.chars().count() <= 1500);
+    assert!(def.description.chars().count() <= 2300);
     let first = replace(
         &store,
         &ctx(&session, "run-1"),
@@ -186,6 +188,88 @@ fn panel_shows_updates_keeps_shown_at_and_closes() -> Result<()> {
         Some(Value::Null)
     );
     Ok(())
+}
+
+/// The app replaces a part like these by a short line, so the agent hears why.
+#[test]
+fn errors_name_the_field_and_what_it_needs() {
+    let button = json!({"type": "button", "id": "a", "label": "A"});
+    let cases = [
+        (
+            json!({"type": "grid", "children": [{"type": "stat", "label": "Builds"}]}),
+            "children[0].children[0].value: text or a number is missing",
+        ),
+        (
+            json!({"type": "section", "title": "S", "children": [{"text": "Hi"}]}),
+            "children[0].children[0].type: a node type is missing",
+        ),
+        (
+            json!({"type": "toggle", "id": "a", "value": "on"}),
+            "children[0].value: expected true or false, got text",
+        ),
+        (
+            json!({"type": "facts", "items": [{"label": "A", "value": 1}, {"label": "B"}]}),
+            "children[0].items[1].value: text or a number is missing",
+        ),
+        (
+            json!({"type": "actions", "children": [button, {"type": "text", "text": "x"}]}),
+            "children[0].children[1]: expected a button node, got a text node",
+        ),
+        (
+            json!({"type": "button", "id": "a", "label": "A", "confirm": {"title": "Sure?"}}),
+            "children[0].confirm.confirmLabel: text is missing",
+        ),
+        (
+            json!({"type": "table", "columns": [{"label": "A"}], "rows": [["1"], ["1", "2"]]}),
+            "children[0].rows[1]: expected 1 cells, one per column, got 2",
+        ),
+    ];
+    for (node, expected) in cases {
+        let error = validate_surface(&surface(json!([node])))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
+/// The app's own examples: `tests/surface_examples/README.md` says from where.
+#[test]
+fn shared_examples_are_judged_as_the_app_judges_them() -> Result<()> {
+    let read = |folder: &str| -> Result<Vec<(String, Value)>> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/surface_examples");
+        std::fs::read_dir(root.join(folder))?
+            .map(|entry| {
+                let path = entry?.path();
+                let json = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+                Ok((path.display().to_string(), json))
+            })
+            .collect()
+    };
+    let (valid, wrong) = (read("valid")?, read("wrong")?);
+    assert!(!valid.is_empty() && !wrong.is_empty());
+    for (name, example) in valid {
+        validate_surface(&example).with_context(|| name)?;
+    }
+    for (name, example) in wrong {
+        for node in example["children"].as_array().context("children")? {
+            let error = validate_surface(&surface(json!([node])))
+                .expect_err(&format!("{name}: {node}"))
+                .to_string();
+            assert!(error.starts_with("children[0]."), "{name}: {error}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_example_in_the_tool_description_is_a_valid_panel() -> Result<()> {
+    let description = PanelTool(Store::in_memory()?).definition().description;
+    let (_, example) = description.split_once("Example: ").context("example")?;
+    let example = serde_json::Deserializer::from_str(example)
+        .into_iter::<Value>()
+        .next()
+        .context("example")??;
+    validate_surface(&example)
 }
 
 #[test]

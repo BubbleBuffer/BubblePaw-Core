@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "tile",
+      "id": "plain",
+      "title": "Not a button"
+    },
+    {
+      "type": "tile",
+      "id": "harbour",
+      "title": "Harbour",
+      "detail": "Edited today",
+      "icon": "page",
+      "status": {
+        "type": "status",
+        "text": "Draft",
+        "tone": "neutral"
+      },
+      "tappable": true,
+      "selected": true,
+      "tone": "paw",
+      "wide": true
+    }
+  ]
+}
