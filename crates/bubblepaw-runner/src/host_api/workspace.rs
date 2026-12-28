@@ -108,6 +108,9 @@ fn not_text_error(path: &str) -> HostError {
         format!("file is not UTF-8 text: {path}"),
     )
 }
+fn io_error(error: std::io::Error) -> HostError {
+    HostError::internal(error.to_string())
+}
 fn display_relative(root: &Path, path: &Path) -> String {
     let relative = path
         .strip_prefix(root)
@@ -128,14 +131,14 @@ pub fn list(ctx: &HostCtx, input: ListParams) -> Result<ListResult, HostError> {
     let workspace = WorkspaceTools::new(&root)?;
     let requested = input.path.as_deref().unwrap_or(".");
     let folder = workspace.relative_existing(requested).map_err(path_error)?;
-    if !fs::metadata(&folder)?.is_dir() {
+    if !fs::metadata(&folder).map_err(io_error)?.is_dir() {
         return Err(HostError::invalid(format!(
             "path is not a directory: {requested}"
         )));
     }
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&folder)? {
-        let entry = entry?;
+    for entry in fs::read_dir(&folder).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -183,7 +186,7 @@ pub fn read(ctx: &HostCtx, input: ReadParams) -> Result<ReadResult, HostError> {
     let path = workspace
         .relative_existing(&input.path)
         .map_err(path_error)?;
-    let metadata = fs::metadata(&path)?;
+    let metadata = fs::metadata(&path).map_err(io_error)?;
     if metadata.is_dir() {
         return Err(folder_error(&input.path));
     }
@@ -196,9 +199,11 @@ pub fn read(ctx: &HostCtx, input: ReadParams) -> Result<ReadResult, HostError> {
     if metadata.len() > MAX_FILE_BYTES {
         return Err(too_large_error(&input.path));
     }
-    let file = fs::File::open(&path)?;
+    let file = fs::File::open(&path).map_err(io_error)?;
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(too_large_error(&input.path));
     }
@@ -222,7 +227,7 @@ pub fn save(ctx: &HostCtx, input: SaveParams) -> Result<SaveResult, HostError> {
     let path = workspace
         .relative_existing(&input.path)
         .map_err(path_error)?;
-    let metadata = fs::metadata(&path)?;
+    let metadata = fs::metadata(&path).map_err(io_error)?;
     if metadata.is_dir() {
         return Err(folder_error(&input.path));
     }
