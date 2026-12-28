@@ -103,6 +103,9 @@ device's profile without introducing another host implementation.
 | `context.summary` | Read |
 | `context.events` | Read |
 | `history.range` | Read |
+| `workspace.list` | Edit |
+| `workspace.read` | Edit |
+| `workspace.save` | Edit |
 | `run.start` | Edit |
 | `run.resume` | Edit |
 | `run.steer` | Edit |
@@ -133,6 +136,37 @@ The effective policy retains inherited per-tool denies, confirmation rules, the
 `deny` list, and the hardline setting. Run options can add denies or require
 confirmation. For overlapping rules, the strictest mode applies as described in
 [Tool-call approvals](approvals.md#tool-metadata-and-policy).
+
+### Workspace files
+
+All three methods need profile `Edit`; a `Read` caller gets the ordinary
+`-32003` refusal before parameters are decoded. A chat with no workspace is an
+error. Paths are relative to the chat's workspace root and confined to it
+without the file tools' spill, skill-root or scratchpad exceptions: absolute
+paths, `..` and symlinks that resolve outside the workspace are refused.
+
+- `workspace.list {session_id, path?}` (`Edit`) lists one folder, not
+  recursively (`path` defaults to `.`). It returns
+  `{path, entries: [{name, kind: "file" | "dir", size?}], truncated}`. Folders
+  come first, then entries sort by name. `size` is present for files. Symlinks
+  and `.git`, `node_modules` and `target` are left out. At most 2000 entries are
+  returned; `truncated` is true when more exist.
+- `workspace.read {session_id, path}` (`Edit`) returns
+  `{path, text, size, version}` for one whole UTF-8 text file of at most 2 MiB.
+  `version` is the lowercase hex SHA-256 of the bytes on disk.
+- `workspace.save {session_id, path, text, version}` (`Edit`) overwrites an
+  existing text file, never creating, moving or deleting one, and returns
+  `{version}`. `version` is required and must equal the file's current hash.
+  The text is at most 2 MiB. The save keeps the file's permissions, uses the
+  same atomic staged replacement as the `write` tool, and holds the workspace
+  mutation lock across the version check and write. A save is the person's own
+  action: it asks for no approval prompt and records no session event.
+
+File errors keep distinct JSON-RPC codes: `-32020` `missing` (HTTP 404),
+`-32021` `folder` (400), `-32022` `too_large` (413), `-32023` `not_text` (400)
+and `-32024` `changed` (409). A refused path is an ordinary invalid-parameter
+error (`-32000`, HTTP 400). A save with an outdated `version` returns
+`changed` and leaves the file untouched.
 
 ### Settings methods
 

@@ -26,6 +26,8 @@ mod scratch_access;
 mod search;
 #[path = "workspace_tool.rs"]
 mod tool;
+pub(crate) use files::SaveFileOutcome;
+pub(crate) use paths::WorkspacePathError;
 use tool::WorkspaceTool;
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;

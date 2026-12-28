@@ -5,6 +5,8 @@ pub(crate) mod process;
 mod workspace;
 pub use history::register_history_tools;
 pub use process::ProcessTools;
+pub(crate) use workspace::SaveFileOutcome;
+pub(crate) use workspace::WorkspacePathError;
 pub use workspace::WorkspaceTools;
 
 use anyhow::Result;

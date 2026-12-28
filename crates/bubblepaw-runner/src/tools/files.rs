@@ -7,6 +7,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(crate) enum SaveFileOutcome {
+    Saved(String),
+    Changed,
+    Missing,
+    Folder,
+}
+
 fn read_mutation_file(path: &Path) -> Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     ensure!(file.metadata()?.is_file(), "path must be a regular file");
@@ -37,6 +44,44 @@ impl FileChange {
 }
 
 impl WorkspaceTools {
+    /// Overwrite an existing workspace file only when its bytes still hash to
+    /// `expected_version`. The caller holds the workspace mutation guard.
+    pub(crate) fn save_existing_file(
+        &self,
+        relative: &str,
+        content: &[u8],
+        expected_version: &str,
+    ) -> Result<SaveFileOutcome> {
+        let path = self.relative_destination(relative)?;
+        if !path.exists() {
+            return Ok(SaveFileOutcome::Missing);
+        }
+        let metadata = fs::metadata(&path)?;
+        if metadata.is_dir() {
+            return Ok(SaveFileOutcome::Folder);
+        }
+        ensure!(metadata.is_file(), "path must be a regular file");
+        let previous = read_mutation_file(&path)?;
+        if bubblepaw_core::fingerprint(&previous) != expected_version {
+            return Ok(SaveFileOutcome::Changed);
+        }
+        let change = FileChange {
+            relative: path
+                .strip_prefix(&self.root)?
+                .iter()
+                .map(|component| component.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+            path,
+            previous: Some(previous),
+            content: Some(content.to_vec()),
+            permissions: Some(metadata.permissions()),
+        };
+        let version = bubblepaw_core::fingerprint(content);
+        self.commit_changes(vec![change], &CancellationToken::new(), || Ok(()))?;
+        Ok(SaveFileOutcome::Saved(version))
+    }
+
     /// Restore one checkpoint with the same staging and compare-and-swap checks
     /// used by file writes. The caller holds the workspace mutation guard.
     pub(crate) fn restore_checkpoint(
