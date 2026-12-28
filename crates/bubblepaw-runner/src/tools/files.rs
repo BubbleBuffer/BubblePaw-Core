@@ -27,6 +27,9 @@ pub(crate) fn save_file(
         return Ok(SaveFileOutcome::TooLarge);
     }
     ensure!(path.is_absolute(), "save path must be absolute");
+    // Saving through a symlink writes the file it points to.
+    let target = fs::canonicalize(path);
+    let path = target.as_deref().unwrap_or(path);
     let name = path
         .file_name()
         .ok_or_else(|| anyhow!("save path needs a file name"))?;

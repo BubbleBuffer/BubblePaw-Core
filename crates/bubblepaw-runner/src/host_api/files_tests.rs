@@ -148,6 +148,26 @@ async fn files_save_creates_a_new_file_in_a_new_folder() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn files_save_through_a_symlink_writes_its_target() -> Result<()> {
+    let (root, ctx, id) = fixture()?;
+    let elsewhere = tempfile::tempdir()?;
+    let target = elsewhere.path().join("target.txt");
+    let link = root.path().join("link.txt");
+    fs::write(&target, "one\n")?;
+    std::os::unix::fs::symlink(&target, &link)?;
+    call(
+        &ctx,
+        "files.save",
+        json!({"session_id": id, "path": "link.txt", "text": "two\n"}),
+    )
+    .await?;
+    assert_eq!(fs::read_to_string(&target)?, "two\n");
+    assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+    Ok(())
+}
+
 #[tokio::test]
 async fn files_allow_absolute_elsewhere_and_resolve_relative_against_project() -> Result<()> {
     let (root, ctx, id) = fixture()?;
