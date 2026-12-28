@@ -202,7 +202,10 @@ its calls run. That covers `insufficient_system_resource` and `aborted` always,
 an unknown marker when the reply has tool calls or no text, and a missing marker
 when it has tool calls. An unknown marker on a text reply is accepted, because
 some providers send their own word for `stop`; it is reported as
-`StopReason::Other`. Tool calls that end with `content_filter` are a Fatal
+`StopReason::Other`. Tool calls that end with `repetition` (the provider stopped a
+reply that repeated itself) are not retried, because the same request ends the same
+way: complete calls run, and one cut off in its arguments returns an error the model
+can act on. Tool calls that end with `content_filter` are a Fatal
 failure. The error names the marker when it is a short ASCII code.
 
 Assistant history carries `tool_calls` alongside text (or null content for a

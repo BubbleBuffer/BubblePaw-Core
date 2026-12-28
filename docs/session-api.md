@@ -238,7 +238,8 @@ list. The runner counts the model's own tool calls other than `todo` since the u
 last message, the last successful `todo` call or the last reminder. In JS mode a cell is
 one call, and a cell that calls `tools.todo` counts as a `todo` call. Without an open task
 the reminder comes after 5 calls and asks for the steps; with one it comes after 10 and
-shows up to 10 open tasks. It repeats at that interval while nothing changes. It follows
+shows up to 10 open tasks. While nothing changes it repeats, each time after twice as
+many calls as before. It follows
 the tool results of the step as a stored message `<harness kind="todo_reminder:...">`,
 so earlier messages stay unchanged, and it never blocks a call or the final answer.
 [Two settings](config.md#task-list-reminders) change the numbers. The default

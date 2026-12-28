@@ -117,8 +117,10 @@ impl WorkspaceTool {
             let mut single = match entry {
                 Value::String(path) => json!({"path":path}),
                 Value::Object(_) => {
-                    validate_fields(entry, &["path", "startLine", "lineCount"])?;
-                    entry.clone()
+                    let mut entry = entry.clone();
+                    line_range(&mut entry, &input)?;
+                    validate_fields(&entry, &["path", "startLine", "lineCount"])?;
+                    entry
                 }
                 _ => bail!("paths entries must be strings or objects"),
             };
@@ -173,15 +175,48 @@ impl WorkspaceTool {
         Ok(ToolResult::text(out))
     }
 }
+/// Turns the names other tools use for a line range into ours: `offset` is
+/// `startLine`, `limit` is `lineCount` and `endLine` is the last line wanted. Our
+/// own names win when both are given; `defaults` may hold the `startLine`.
+fn line_range(input: &mut Value, defaults: &Value) -> Result<()> {
+    if input.get("startLine").is_none() && input.get("offset").is_some() {
+        input["startLine"] = json!(count(input, "offset", 1)?.max(1));
+    }
+    if input.get("lineCount").is_none() {
+        if input.get("limit").is_some() {
+            input["lineCount"] = input["limit"].clone();
+        } else if input.get("endLine").is_some() {
+            let start = count(input, "startLine", count(defaults, "startLine", 1)?)?;
+            let end = count(input, "endLine", 1)?;
+            ensure!(end >= start, "endLine {end} is before startLine {start}");
+            input["lineCount"] = json!(end - start + 1);
+        }
+    }
+    if let Some(object) = input.as_object_mut() {
+        for alias in ["offset", "limit", "endLine"] {
+            object.remove(alias);
+        }
+    }
+    Ok(())
+}
 #[async_trait]
 impl Tool for WorkspaceTool {
-    /// `search` advertises `pattern`; `query` stays valid as an alias.
+    /// Names that are accepted but not advertised: `query` for the `pattern` of
+    /// `search`, and those of [`line_range`] for `read`.
     fn validation_schema(&self) -> Option<Value> {
-        if self.name != "search" {
-            return None;
-        }
         let mut schema = self.definition().input_schema;
-        schema["properties"]["query"] = json!({"type":"string"});
+        match self.name {
+            "search" => schema["properties"]["query"] = json!({"type":"string"}),
+            "read" => {
+                for at in ["/properties", "/properties/paths/items/oneOf/1/properties"] {
+                    let properties = schema.pointer_mut(at)?;
+                    properties["offset"] = json!({"type":"integer","minimum":0});
+                    properties["limit"] = json!({"type":"integer","minimum":1});
+                    properties["endLine"] = json!({"type":"integer","minimum":1});
+                }
+            }
+            _ => return None,
+        }
         Some(schema)
     }
     fn definition(&self) -> ToolDefinition {
@@ -263,6 +298,8 @@ impl Tool for WorkspaceTool {
             });
         }
         if self.name == "read" {
+            let mut input = input;
+            line_range(&mut input, &Value::Null)?;
             validate_fields(&input, &["path", "paths", "startLine", "lineCount"])?;
             if input.get("paths").is_some() {
                 return self.read_many(context, input).await;

@@ -9,6 +9,10 @@ use serde_json::Value;
 /// An unknown marker is accepted on a text reply, because some providers send
 /// their own word for `stop`. With tool calls, or without any text, the reply
 /// counts as broken off.
+///
+/// `repetition` with tool calls is a reply the provider stopped because it kept
+/// repeating itself. The same request ends the same way again, so the calls go to
+/// the model: one cut off in its arguments does not run and says so.
 pub(super) fn rejected(payload: &Value) -> Option<(ProviderErrorKind, String)> {
     if !payload["error"].is_null() {
         return None;
@@ -39,6 +43,7 @@ pub(super) fn rejected(payload: &Value) -> Option<(ProviderErrorKind, String)> {
             ));
         }
         Some("stop" | "tool_calls" | "function_call" | "length" | "content_filter") => false,
+        Some("repetition") if has_calls => false,
         Some("insufficient_system_resource" | "aborted") => true,
         Some(_) => has_calls || !has_text,
         None => has_calls,

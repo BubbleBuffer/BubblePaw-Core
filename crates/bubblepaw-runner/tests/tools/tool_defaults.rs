@@ -91,6 +91,24 @@ async fn read_ranges_multi_paths_size_caps_search_and_hardline() -> Result<()> {
         multi.body(),
         "=== small.txt ===\none\ntwo\n=== other.txt ===\nb\nc\n[lines 2-3 of 3]\n"
     );
+    // The names other tools use for a line range work too.
+    for (input, body) in [
+        (
+            json!({"path":"lines.txt","offset":2,"limit":1}),
+            "2\n[lines 2-2 of 2200; continue with startLine=3]",
+        ),
+        (
+            json!({"path":"lines.txt","startLine":3,"endLine":4}),
+            "3\n4\n[lines 3-4 of 2200; continue with startLine=5]",
+        ),
+        (
+            json!({"startLine":2,"paths":[{"path":"other.txt","endLine":2}]}),
+            "=== other.txt ===\nb\n[lines 2-2 of 3; continue with startLine=3]\n",
+        ),
+    ] {
+        let result = run(&store, &reg, "read", input, &def).await?;
+        assert_eq!(result.body(), body);
+    }
     let cut = run(
         &store,
         &reg,

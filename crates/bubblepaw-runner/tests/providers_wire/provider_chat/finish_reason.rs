@@ -70,6 +70,19 @@ async fn complete_calls_run_and_broken_off_replies_are_retried() {
 }
 
 #[tokio::test]
+async fn a_call_stopped_for_repetition_goes_back_to_the_model() {
+    let first = sse(&[
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read","arguments":"{\"path\":\"aaaa"}}]}}]}),
+        json!({"choices":[{"delta":{},"finish_reason":"repetition"}]}),
+    ]);
+    let (run, requests, calls) = run_after(first).await;
+    assert_eq!((run.status.as_str(), calls), ("completed", 0));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    let second = body(&requests, 1).to_string();
+    assert!(second.contains("The call was not executed"), "{second}");
+}
+
+#[tokio::test]
 async fn unusable_end_markers_are_named_once_and_not_retried_after_text() {
     let streamed_text = sse(&[
         json!({"choices":[{"delta":{"content":"Partial"}}]}),

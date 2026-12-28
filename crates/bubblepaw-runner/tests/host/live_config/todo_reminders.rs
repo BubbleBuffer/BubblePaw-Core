@@ -65,7 +65,8 @@ fn reminders(provider: &Steps) -> Vec<(usize, String)> {
 #[tokio::test]
 async fn a_missing_and_a_stale_list_are_reminded_after_the_tool_results() {
     let jobs = || ("jobs", json!({}));
-    let mut native = vec![vec![jobs()]; 10];
+    // The second reminder waits twice as long, until a `todo` call starts over.
+    let mut native = vec![vec![jobs()]; 16];
     let tasks: Vec<_> = (1..=12).map(|n| format!("task {n}")).collect();
     native.push(vec![("todo", json!({"add":tasks,"start":[1]})), jobs()]);
     native.extend(vec![vec![jobs()]; 9]);
@@ -74,7 +75,7 @@ async fn a_missing_and_a_stale_list_are_reminded_after_the_tool_results() {
     f.turn("work").await;
     let sent = reminders(&provider);
     let at: Vec<_> = sent.iter().map(|(index, _)| *index).collect();
-    assert_eq!(at, [5, 10, 21], "{sent:?}");
+    assert_eq!(at, [5, 15, 27], "{sent:?}");
     let missing = "No task list for this work yet. Add its steps with todo.</harness>";
     assert!(sent[0].1.ends_with(missing) && sent[1].1.ends_with(missing));
     let stale = &sent[2].1;
