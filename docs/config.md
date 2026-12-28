@@ -695,8 +695,7 @@ See [completion lifecycle](child-sessions.md#completion-notices-and-idle-wake).
 `context.lcm` settings apply when the host starts. Single-stage LCM runs on demand
 under token or byte pressure (or manual `/compact`) for root chats, native children
 and hidden parallel workers: older complete exchanges are summarized once and appended
-into a single `<harness kind="lcm_memory">` prefix alongside preserved verbatim user
-messages and the retained raw suffix. Summary lengths are token guidance; oversized
+into a single `<harness kind="lcm_memory">` prefix, followed by the retained raw suffix. Summary lengths are token guidance; oversized
 outputs remain stored. Default tool evidence retains the complete delivered canonical
 arguments and results, status and original message/call IDs. A positive
 `tool_evidence_tokens` explicitly opts span-only input into bounded excerpts.

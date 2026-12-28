@@ -100,6 +100,8 @@ pub(super) fn summary() -> SummaryInput {
         span_text: "USER: Fix the parser\nASSISTANT: Done; the parser check passed.".into(),
         target_tokens: 2000,
         has_prior_summaries: false,
+        turns: String::new(),
+        rules: String::new(),
     }
 }
 pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {

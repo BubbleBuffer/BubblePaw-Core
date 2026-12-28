@@ -14,11 +14,23 @@ system prompt -> one <harness kind="lcm_memory"> user message -> recent raw mess
 - Canonical messages and delivered tool results remain append-only and retrievable.
 - Older complete exchanges are summarized on demand under pressure or manual `/compact`
   into immutable `ContextEpisode` spans stored via `Store::save_episode_with_events`.
-- Each span in `<harness kind="lcm_memory">` preserves its verbatim typed user and
-  `ChildTask` instructions alongside its summary prose. They stay whole unless together
-  they take more than an eighth of `min(window, cap)`; then the longest are shortened first.
-- Earlier span summaries stay byte-identical so the provider prompt cache stays warm
-  across compactions. Only the newest uncovered span is summarized and appended.
+- A turn is a user request with everything done for it, numbered from 1 across the
+  session. A typed user or `ChildTask` message starts one, unless the model was still
+  working (a steer after a tool result) or another user message came directly before it.
+- One summary is written per compaction: a title, a `Rules:` list of the user's standing
+  instructions with their turn numbers, and per turn the span touches a `## Turn N`
+  section with `Result:` and `Notes:`. The rules known so far are part of every summary
+  request, so the newest list is complete. A summary without a list keeps the earlier one.
+- The memory message is rendered by code from the stored summaries: the rules, one line
+  per older turn with its message numbers, the results of the five turns before the
+  latest summarized one, that turn's results and notes, and the user's messages of a
+  turn that is still running, word for word. Those stay whole unless together they take
+  more than an eighth of `min(window, cap)`; then the longest are shortened first.
+- Past a quarter of the usable window the oldest parts shrink first: notes to results,
+  results to lines, then lines go. The rules, the newest section and the running request
+  stay. Everything left out remains in the stored summaries and the original messages.
+- Summaries from before turns existed count as one section: shown whole while their last
+  turn is the latest summarized one, as one line afterwards.
 
 ## Chat prefix and tool catalog
 
@@ -82,6 +94,8 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
   under `auto`, any fork that still fails falls back once to span-only input
   (`SummaryInput`), whereas explicit `fork` returns the error.
+- Every summary request lists the turns the span touches (number, message range, whether
+  it started earlier or still runs, the start of its request) and the rules known so far.
 - Native Chat parents declaring `call_tool` retain their declarations unchanged and
   ask for `call_tool({name:"submit_summary",arguments:{summary:"text"}})`. Plain text
   remains accepted. Forks refuse `submit_result` without executing any tools.

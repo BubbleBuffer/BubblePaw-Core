@@ -131,6 +131,8 @@ fn summary() -> SummaryInput {
         span_text: "agent work".into(),
         target_tokens: 2000,
         has_prior_summaries: true,
+        turns: String::new(),
+        rules: String::new(),
     }
 }
 fn open_trace(dir: &Path) -> (std::path::PathBuf, JsonlTrace) {

@@ -107,6 +107,8 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
                 span_text: "unused".into(),
                 target_tokens: 2000,
                 has_prior_summaries: false,
+                turns: String::new(),
+                rules: String::new(),
             },
             EpisodeFork {
                 request,

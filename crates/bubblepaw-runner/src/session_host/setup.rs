@@ -39,7 +39,7 @@ pub(super) fn open_trace(
     trace.runtime_info(json!({
         "package_version":env!("CARGO_PKG_VERSION"),
         "source_fingerprint":crate::source_fingerprint::source_fingerprint(),
-        "source_fingerprint_scope":"main,source_fingerprint,root_prompt,host_attach,host_attach_io,host_lifetime,session_host,cli_output,session_scope,host_transport,config,codemode,input_files,agents,agent_handles,lcm,lcm_context,lcm_context_compact,lcm_context_fork,lcm_context_meter,lcm_context_summarize,lcm_context_view,lcm_render,lcm_tokens,summary_prompt_txt,episode_models,episode_models_fork,history_snapshot,model_roles,registry,live_provider,images,retry,endpoints,decisions,chat,runtime_note,command_template,trace,todo,question,process,core_lib,runtime,dispatch,decision,approvals,observation,host_state",
+        "source_fingerprint_scope":"main,source_fingerprint,root_prompt,host_attach,host_attach_io,host_lifetime,session_host,cli_output,session_scope,host_transport,config,codemode,input_files,agents,agent_handles,lcm,lcm_context,lcm_context_compact,lcm_context_fork,lcm_context_meter,lcm_context_summarize,lcm_context_view,lcm_memory,lcm_render,lcm_tokens,lcm_turns,summary_prompt_txt,episode_models,episode_models_fork,history_snapshot,model_roles,registry,live_provider,images,retry,endpoints,decisions,chat,runtime_note,command_template,trace,todo,question,process,core_lib,runtime,dispatch,decision,approvals,observation,host_state",
         "model":settings.main_model,
         "provider":selected_main_provider(settings),
         "platform":std::env::consts::OS,

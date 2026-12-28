@@ -1,7 +1,7 @@
 //! Single-pass compaction, failure suppression, and atomic episode/view commit.
 use super::summarize::SpanRequest;
 use super::*;
-use crate::{history_snapshot::HistorySnapshot, lcm, lcm_tokens::text_tokens};
+use crate::{history_snapshot::HistorySnapshot, lcm, lcm_tokens::text_tokens, lcm_turns};
 use bubblepaw_core::{
     CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
 };
@@ -136,12 +136,22 @@ impl LcmContext {
             anyhow::bail!("Context summarization failed: no complete messages can be compacted");
         };
 
+        let turns =
+            lcm_turns::span_turns(&snapshot.metadata, prev_end, initial_cut, &mut |index| {
+                snapshot.message(index)
+            })?;
         let span_request = SpanRequest {
             session,
             snapshot: &snapshot,
             counts: &counts,
             prev_end,
             initial_cut,
+            turns,
+            rules: lcm_turns::standing_rules(
+                existing_episodes
+                    .iter()
+                    .map(|episode| episode.summary.as_str()),
+            ),
             has_prior_summaries: !existing_episodes.is_empty(),
             focus,
             config: &config,

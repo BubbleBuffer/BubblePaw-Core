@@ -6,6 +6,7 @@ use crate::{
     lcm::{self, EpisodeSummaryInput, SummaryConfig},
     lcm_render::render_span_range,
     lcm_tokens::text_tokens,
+    lcm_turns,
 };
 use bubblepaw_core::{CancellationToken, ProviderError, RequestKind};
 use std::time::Duration;
@@ -16,6 +17,8 @@ pub(super) struct SpanRequest<'a> {
     pub(super) counts: &'a [usize],
     pub(super) prev_end: usize,
     pub(super) initial_cut: usize,
+    pub(super) turns: String,
+    pub(super) rules: String,
     pub(super) has_prior_summaries: bool,
     pub(super) focus: Option<&'a str>,
     pub(super) config: &'a SummaryConfig,
@@ -88,6 +91,8 @@ impl LcmContext {
             span_text,
             target_tokens,
             has_prior_summaries: req.has_prior_summaries,
+            turns: req.turns.clone(),
+            rules: req.rules.clone(),
         };
         let summary = self
             .counted_summary(
@@ -153,6 +158,8 @@ impl LcmContext {
             span_text: String::new(),
             target_tokens,
             has_prior_summaries: req.has_prior_summaries,
+            turns: req.turns.clone(),
+            rules: req.rules.clone(),
         };
         self.models
             .record_fork_context(req.session, &fork.request, &cold);
@@ -216,12 +223,20 @@ impl LcmContext {
             let shrunk_tokens: usize = req.counts[req.prev_end..shrunk_cut].iter().sum();
             let shrunk_target =
                 lcm::summary_target_tokens(shrunk_tokens, req.config.lcm.summary_target_tokens);
+            let shrunk_turns = lcm_turns::span_turns(
+                &req.snapshot.metadata,
+                req.prev_end,
+                shrunk_cut,
+                &mut |index| req.snapshot.message(index),
+            )?;
             let shrunk_input = SummaryInput {
                 session_id: req.session.into(),
                 focus: req.focus.map(str::to_owned),
                 span_text: String::new(),
                 target_tokens: shrunk_target,
                 has_prior_summaries: req.has_prior_summaries,
+                turns: shrunk_turns,
+                rules: req.rules.clone(),
             };
             self.models
                 .record_fork_context(req.session, &shrunk_fork.request, &shrunk_cold);

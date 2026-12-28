@@ -153,7 +153,8 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
         assert!(
             control.contains("at most 533 tokens")
-                && control.contains("Earlier span summaries remain visible verbatim above")
+                && control
+                    .contains("notes of earlier summaries of the same running turn stay visible")
         );
         assert!(
             msgs.last().unwrap()["content"]

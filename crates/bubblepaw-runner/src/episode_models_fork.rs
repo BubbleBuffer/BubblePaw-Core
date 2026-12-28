@@ -381,6 +381,8 @@ pub(super) fn summary_instructions(input: &SummaryInput, has_history_tools: bool
         limit,
         has_history_tools,
         input.has_prior_summaries,
+        &input.turns,
+        &input.rules,
         input.focus.as_deref(),
     )
 }

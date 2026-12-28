@@ -37,11 +37,13 @@ fn summary_prompt_substitutes_targets_and_includes_standing_facts() {
         span_text: String::new(),
         target_tokens: 1500,
         has_prior_summaries: false,
+        turns: String::new(),
+        rules: String::new(),
     };
     let rendered = fork_requests::summary_instructions(&input, false);
     let head = crate::lcm::SUMMARY_PROMPT
         .replace("\r\n", "\n")
-        .split("{prior_note}")
+        .split("{turns}")
         .next()
         .unwrap()
         .to_owned();
@@ -52,6 +54,8 @@ fn summary_prompt_substitutes_targets_and_includes_standing_facts() {
             && !rendered.contains("{limit}")
             && !rendered.contains("{retrieval}")
             && !rendered.contains("{prior_note}")
+            && !rendered.contains("{turns}")
+            && !rendered.contains("{rules}")
     );
 }
 
@@ -63,10 +67,13 @@ fn summary_prompt_preserves_prior_summary_boundary_and_focus() {
         span_text: String::new(),
         target_tokens: 3000,
         has_prior_summaries: true,
+        turns: "- Turn 3, messages 4-9: \"fix auth\"".into(),
+        rules: "- [turn 1] never push".into(),
     };
     let rendered = fork_requests::summary_instructions(&input, false);
-    assert!(rendered.contains("Earlier span summaries remain visible verbatim above"));
-    assert!(rendered.contains("do not re-copy unchanged standing facts"));
+    assert!(rendered.contains("notes of earlier summaries of the same running turn stay visible"));
+    assert!(rendered.contains("- [turn 1] never push"));
+    assert!(rendered.contains("- Turn 3, messages 4-9: \"fix auth\""));
     assert!(rendered.contains("preserve auth details"));
 }
 
@@ -78,6 +85,8 @@ fn summary_prompt_gates_history_lookup_promise_on_tool_presence() {
         span_text: String::new(),
         target_tokens: 3000,
         has_prior_summaries: false,
+        turns: String::new(),
+        rules: String::new(),
     };
     let with_tools = fork_requests::summary_instructions(&input, true);
     assert!(with_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITH_TOOLS));
@@ -86,7 +95,14 @@ fn summary_prompt_gates_history_lookup_promise_on_tool_presence() {
 
     let without_tools = fork_requests::summary_instructions(&input, false);
     for rendered in [&with_tools, &without_tools] {
-        for placeholder in ["{retrieval}", "{target}", "{limit}", "{prior_note}"] {
+        for placeholder in [
+            "{retrieval}",
+            "{target}",
+            "{limit}",
+            "{prior_note}",
+            "{turns}",
+            "{rules}",
+        ] {
             assert!(!rendered.contains(placeholder), "left {placeholder}");
         }
     }

@@ -7,8 +7,10 @@ pub mod episode_models;
 pub mod history_snapshot;
 pub mod lcm;
 pub mod lcm_context;
+pub mod lcm_memory;
 pub mod lcm_render;
 pub mod lcm_tokens;
+pub mod lcm_turns;
 
 /// Host runtime inventory hook injected into [`lcm_context::LcmContext`] without
 /// coupling `bubblepaw-context` to runner process/REPL types.

@@ -127,6 +127,8 @@ pub(super) fn input() -> SummaryInput {
         span_text: "BOUNDED_INPUT_SENTINEL".into(),
         target_tokens: 2000,
         has_prior_summaries: false,
+        turns: String::new(),
+        rules: String::new(),
     }
 }
 pub(super) fn fork(registry: Arc<ProviderRegistry>, request: ModelRequest) -> EpisodeFork {

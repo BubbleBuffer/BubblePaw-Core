@@ -1,4 +1,4 @@
-//! Single-stage LCM configuration, cut planning, verbatim user extraction, and rendering.
+//! Single-stage LCM configuration, cut planning, verbatim user extraction, and the summary prompt.
 
 use crate::lcm_tokens::{text_tokens, token_excerpt};
 use anyhow::{Result, ensure};
@@ -125,6 +125,12 @@ impl SummaryConfig {
     pub fn user_message_budget(&self) -> usize {
         (self.usable_window() / 8).max(2_000)
     }
+
+    /// Size the rendered memory message aims to stay within: a quarter of the
+    /// window, without `pressure_tokens`, so a rebuild renders the same bytes.
+    pub fn memory_budget(&self) -> usize {
+        self.usable_window() / 4
+    }
 }
 
 /// Local metadata is a capacity hint, not a tokenizer or an effective-window multiplier.
@@ -153,14 +159,6 @@ pub fn now() -> String {
 pub struct VerbatimUsers {
     pub entries: Vec<(String, String)>,
     pub omitted: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LcmSpan {
-    pub ordinal: usize,
-    pub first_message_id: String,
-    pub last_message_id: String,
-    pub body: String,
 }
 
 /// Target summary tokens for a span: honors positive explicit targets, else
@@ -387,56 +385,14 @@ fn longest_within(lengths: impl Iterator<Item = usize>, budget: usize) -> usize 
     usize::MAX
 }
 
-/// Render one span's body from its verbatim user messages and model summary.
-pub fn render_span_body(users: &VerbatimUsers, summary: &str) -> String {
-    let summary = summary.trim();
-    if users.entries.is_empty() && users.omitted == 0 {
-        return format!("### State & progress\n{summary}");
-    }
-    let mut out = String::from("### User messages (verbatim)\n");
-    for (id, text) in &users.entries {
-        out.push_str(&format!("- [{id}] {text}\n"));
-    }
-    if users.omitted > 0 {
-        out.push_str(&format!(
-            "- [+{} more user message(s) omitted at span cap; retrieve via history_read]\n",
-            users.omitted
-        ));
-    }
-    out.push_str("\n### State & progress\n");
-    out.push_str(summary);
-    out
-}
-
-/// Render all immutable spans into the single `<harness kind="lcm_memory">` message
-/// and return the byte end offsets of each span within that text.
-pub fn render_lcm_message(spans: &[LcmSpan], has_history_tools: bool) -> (String, Vec<usize>) {
-    let mut out = String::from("<harness kind=\"lcm_memory\">\n");
-    let mut span_ends = Vec::with_capacity(spans.len());
-    for (index, span) in spans.iter().enumerate() {
-        if index > 0 {
-            out.push_str("\n\n");
-        }
-        out.push_str(&format!(
-            "## Summary {} ({}..{})\n{}",
-            span.ordinal, span.first_message_id, span.last_message_id, span.body
-        ));
-        span_ends.push(out.len());
-    }
-    if has_history_tools {
-        out.push_str("\n\n");
-        out.push_str(HISTORY_RETRIEVAL_INSTRUCTION);
-    }
-    out.push_str("\n</harness>");
-    (out, span_ends)
-}
-
 /// Render the single-stage LCM summary system prompt.
 pub fn render_summary_prompt(
     target: usize,
     limit: usize,
     has_history_tools: bool,
     has_prior_summaries: bool,
+    turns: &str,
+    rules: &str,
     focus: Option<&str>,
 ) -> String {
     let retrieval = if has_history_tools {
@@ -445,7 +401,7 @@ pub fn render_summary_prompt(
         HISTORY_RETRIEVAL_WITHOUT_TOOLS
     };
     let prior_note = if has_prior_summaries {
-        "Earlier span summaries remain visible verbatim above. Record only new or updated standing facts from this span (explicitly noting when an update supersedes an earlier fact); do not re-copy unchanged standing facts from earlier spans."
+        "The notes of earlier summaries of the same running turn stay visible, so do not repeat unchanged facts from them; say so when an update replaces an earlier fact."
     } else {
         "Record all durable standing facts established in this span."
     };
@@ -453,7 +409,9 @@ pub fn render_summary_prompt(
         .replace("{target}", &target.to_string())
         .replace("{limit}", &limit.to_string())
         .replace("{retrieval}", retrieval)
-        .replace("{prior_note}", prior_note);
+        .replace("{prior_note}", prior_note)
+        .replace("{turns}", turns)
+        .replace("{rules}", if rules.is_empty() { "none" } else { rules });
     if let Some(focus) = focus.map(str::trim).filter(|text| !text.is_empty()) {
         prompt.push_str(&format!(
             "\n\nFor this manual compaction, preserve the details needed for this user focus while retaining the summary requirements above:\n{focus}"

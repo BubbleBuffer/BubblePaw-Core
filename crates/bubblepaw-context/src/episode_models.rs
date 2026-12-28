@@ -18,6 +18,10 @@ pub struct SummaryInput {
     pub span_text: String,
     pub target_tokens: usize,
     pub has_prior_summaries: bool,
+    /// The turns this span touches, one line per turn.
+    pub turns: String,
+    /// The user's standing rules from the previous summaries, or empty.
+    pub rules: String,
 }
 
 #[derive(Clone)]
