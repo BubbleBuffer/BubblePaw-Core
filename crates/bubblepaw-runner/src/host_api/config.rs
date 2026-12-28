@@ -1,10 +1,10 @@
 use super::*;
 methods! {
     // Protocol 0.1 ignored params entirely for this no-argument method.
-    "initialize" => (Read, None, raw initialize_wire),
-    "config.get" => (Read, None, blocking get),
-    "config.set" => (Full, None, future set),
-    "config.reload" => (Full, Some("config_reload"), future reload),
+    "initialize" => (None, raw initialize_wire),
+    "config.get" => (None, blocking get),
+    "config.set" => (None, future set),
+    "config.reload" => (Some("config_reload"), future reload),
 }
 #[derive(Serialize, Deserialize)]
 pub struct ReloadParams {
@@ -156,28 +156,23 @@ fn settings_list(ctx: &HostCtx, key: Option<&str>) -> Result<Option<Value>, Host
     )))
 }
 pub async fn set(ctx: &HostCtx, input: ConfigSetParams) -> Result<Value, HostError> {
-    if input.key == "remote" || input.key == "remote.cloudflared" {
-        if ctx.remote_caller {
-            return Err(HostError::denied(
-                "config.set remote.cloudflared (local callers only)",
-            ));
-        }
-        if input.key == "remote.cloudflared" && !input.value.is_null() {
-            let path =
-                PathBuf::from(input.value.as_str().ok_or_else(|| {
-                    HostError::invalid("remote.cloudflared must be a path or null")
-                })?);
-            let paths = ctx
-                .store
-                .data_dir()
-                .map(crate::remote::RemotePaths::in_data_dir)
-                .ok_or_else(|| {
-                    HostError::unavailable("Remote settings need a persistent data directory")
-                })?;
-            crate::remote::cloudflared_info(&path, &paths)
-                .await
-                .map_err(|error| HostError::invalid(error.to_string()))?;
-        }
+    if input.key == "remote.cloudflared" && !input.value.is_null() {
+        let path = PathBuf::from(
+            input
+                .value
+                .as_str()
+                .ok_or_else(|| HostError::invalid("remote.cloudflared must be a path or null"))?,
+        );
+        let paths = ctx
+            .store
+            .data_dir()
+            .map(crate::remote::RemotePaths::in_data_dir)
+            .ok_or_else(|| {
+                HostError::unavailable("Remote settings need a persistent data directory")
+            })?;
+        crate::remote::cloudflared_info(&path, &paths)
+            .await
+            .map_err(|error| HostError::invalid(error.to_string()))?;
     }
     let setup = ctx
         .providers
@@ -192,6 +187,6 @@ pub async fn reload(ctx: &HostCtx, input: ReloadParams) -> Result<ReloadResult, 
         .reload(input.server.as_deref())
         .await)
 }
-async fn initialize_wire(ctx: &HostCtx, _: Profile, _: Value) -> Result<Value, HostError> {
+async fn initialize_wire(ctx: &HostCtx, _: Value) -> Result<Value, HostError> {
     encode(initialize(ctx, EmptyParams {}))
 }

@@ -111,9 +111,8 @@ impl Client {
     }
 
     /// Connect to a paired host through a relay (see [`crate::remote`]). The
-    /// client has the same calls and notifications as a local one, limited by
-    /// the profile the host gave this device; it counts as attached, and
-    /// `close` ends only this session.
+    /// client has the same calls and notifications as a local one; it counts as
+    /// attached, and `close` ends only this session.
     pub async fn connect_remote(options: RemoteConnect) -> Result<Self, RemoteError> {
         Ok(Self {
             session: bubblepaw_runner::remote::connect(options).await?,

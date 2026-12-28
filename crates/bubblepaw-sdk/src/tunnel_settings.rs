@@ -1,5 +1,5 @@
 //! Transport-independent host settings. These calls also work on clients built
-//! without the `host` feature. The host refuses executable selection remotely.
+//! without the `host` feature.
 use crate::{Client, ClientError};
 use serde::Deserialize;
 use serde_json::json;
@@ -25,14 +25,13 @@ pub struct CloudflaredInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct CloudflaredResult {
     pub info: Option<CloudflaredInfo>,
-    /// Whether the host has checked the current executable. Remote reads
-    /// never start a process; false asks for a check from a local caller.
+    /// Whether the host has checked the current executable.
     #[serde(default)]
     pub checked: bool,
 }
 
 impl Client {
-    /// Forget the host's browser sign-in certificate only. Requires Full.
+    /// Forget the host's browser sign-in certificate only.
     pub async fn cloudflare_sign_out(&self) -> Result<SignOutResult, ClientError> {
         decode(self.call("remote.cloudflare.sign_out", json!({})).await?)
     }
@@ -42,8 +41,8 @@ impl Client {
     }
 
     /// Validate and persist the host user's executable choice. None restores
-    /// managed-copy/PATH discovery. Local Full callers only; restart sharing
-    /// to run the selected executable.
+    /// managed-copy/PATH discovery. Restart sharing to run the selected
+    /// executable.
     pub async fn set_cloudflared(
         &self,
         path: Option<&Path>,

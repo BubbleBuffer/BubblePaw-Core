@@ -1,8 +1,8 @@
 use super::*;
 
 methods! {
-    "storage.stats" => (Read, None, blocking storage_stats),
-    "shutdown" => (Full, None, blocking shutdown),
+    "storage.stats" => (None, blocking storage_stats),
+    "shutdown" => (None, blocking shutdown),
 }
 
 fn storage_stats(ctx: &HostCtx, _input: Value) -> Result<Value, HostError> {

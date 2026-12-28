@@ -1,8 +1,8 @@
 # Remote transport
 
 Status: library, relay and pluggable trust built 2026-10-29. Runner wiring
-(`bubblepaw remote serve | pair | devices`), the SDK remote client and profile
-enforcement over the tunnel built 2026-11-02. Also 2026-11-02: the host's own
+(`bubblepaw remote serve | pair | devices`), the SDK remote client and host-API
+tunnels built 2026-11-02. Also 2026-11-02: the host's own
 WebSocket endpoint with direct connect, Cloudflare Tunnel reach (`quick` and
 `domain` modes, `remote tunnel install | login | token`), pairing and revoking
 while `remote serve` runs, and the relay binary in releases. Hub trust, service
@@ -11,9 +11,9 @@ saved hosts, presence, serve status and Cloudflare status SDK calls: 2026-11-02.
 
 `bubblepaw-remote` carries opaque host-protocol messages between paired devices.
 It supplies identities, key files, bounded encrypted streams, pairing stores and
-an authenticated WebSocket rendezvous relay. It does not interpret host requests
-or enforce permission profiles; the runner's [remote host](#runner-remote-host)
-serves each tunnel through the host-API method table with the device's profile.
+an authenticated WebSocket rendezvous relay. It does not interpret host requests;
+the runner's [remote host](#runner-remote-host) serves each tunnel through the
+host-API method table, where a paired device can do what a local client can.
 
 ## Device identities and `.bpkey`
 
@@ -56,35 +56,34 @@ static X25519 key against an encrypted Ed25519 identity exchange. The conversion
 must match before the tunnel calls the caller's `PeerAuthorizer` with the derived
 device ID and Ed25519 public key. Peers then exchange encrypted admission
 decisions. Application data is unavailable until both accept. The returned
-tunnel exposes the peer identity and locally granted profile in `authorization()`.
+tunnel exposes the peer identity in `authorization()`.
 
 ## Trust
 
-Trust and transport are separate boundaries. `PeerAuthorizer` decides which peer
-is authorized and returns its `read`, `edit` or `full` profile. Its public-key
-argument is the Ed25519 identity already bound to the Noise static key, not an
-unverified ID supplied by the relay. Authorization runs on each new handshake.
+Trust and transport are separate boundaries. `PeerAuthorizer` decides whether a
+peer is authorized. Its public-key argument is the Ed25519 identity already bound
+to the Noise static key, not an unverified ID supplied by the relay.
+Authorization runs on each new handshake.
 
 Standalone BubblePaw uses `PairStore<PairedClient>` as the host authorizer. The
-pairing flow explicitly approves and saves clients; their saved profiles govern
-the resulting grants. `PairStore<PairedHost>` admits saved hosts with a full grant.
-When connecting to a particular host, constrain the client's authorizer to that
-host. Public-key arrays/slices remain a convenience authorizer with full grants.
+pairing flow explicitly approves and saves clients. `PairStore<PairedHost>` admits
+saved hosts. When connecting to a particular host, constrain the client's
+authorizer to that host. Public-key arrays/slices remain a convenience authorizer.
 
 An embedder can instead supply a `DeviceListAuthorizer` populated with validated
-`(device ID, Ed25519 public key, profile)` records. `replace()` validates the whole
+`(device ID, Ed25519 public key)` records. `replace()` validates the whole
 new list before atomically swapping it; clones share the same live list. A failed
 replacement preserves the old snapshot. A removed device is rejected on its next
-handshake. Existing tunnels retain their original grant; the embedder must close
+handshake. Existing tunnels stay admitted until closed; the embedder must close
 them for immediate revocation. Per-device pairing is not required for list-based
 trust.
 
 Scratch can sign devices into its hub using OAuth, refresh the list from the
 account's devices, and supply the meeting point. The hub is trusted to say who
-belongs to the account and what profile each device gets. The same crate supplies
-device identity and end-to-end crypto; Scratch does not need another crypto
-implementation. The relay network still sees only ciphertext and metadata.
-Host dispatchers enforce the returned profiles for individual operations.
+belongs to the account. The same crate supplies device identity and end-to-end
+crypto; Scratch does not need another crypto implementation. The relay network
+still sees only ciphertext and metadata. Host dispatchers handle individual
+operations.
 
 ## Carriers
 
@@ -133,7 +132,7 @@ formatted as six digits. `PendingHost::comparison()` and
 `PendingClient::comparison()` expose the same number.
 
 The caller displays both numbers. Only after the host user confirms should it
-call `PendingHost::approve(name, profile, store)`; `decline()` sends an encrypted
+call `PendingHost::approve(name, store)`; `decline()` sends an encrypted
 rejection. Approval checks the deadline again, saves the client and sends an
 encrypted decision. `PendingClient::finish(store)` saves the host only after
 that decision. Wrong-code, preflight-expired, reused and declined outcomes have
@@ -142,9 +141,11 @@ a transport error to the other side; no approval or client store entry is create
 A crash/disconnect between the two local commits can leave one side paired;
 inspect/revoke that entry and issue a fresh code. No automatic approval retry.
 
-`PairStore<PairedClient>` holds the client public key, host-chosen name and
-`read`, `edit` or `full` profile. `PairStore<PairedHost>` holds the host ID, public
-key, name and caller-supplied reach address. Each caller supplies its JSON path.
+`PairStore<PairedClient>` holds the client public key and host-chosen name.
+`PairStore<PairedHost>` holds the host ID, public key, name and caller-supplied
+reach address. Each caller supplies its JSON path.
+Older stores that recorded a `profile` level load unchanged; the value is ignored
+and new writes omit it.
 The versioned document has `version: 1` and a `devices` object keyed by canonical
 ID. Keys, names and IDs are validated on load. Missing means empty; corrupt
 means error. Files are capped at 4 MiB. Writes use a random same-directory
@@ -285,8 +286,8 @@ tokens and message content are never logged.
 
 Files live in `<data_dir>/remote/`: `host.bpkey` (the host's device key, created
 on first use, plain format, owner-only 0600 on Unix, never printed),
-`clients.json` (the `PairStore<PairedClient>` of paired devices with profile and
-`paired_at`), `serve.lock`, `control/` (the running server's control endpoint)
+`clients.json` (the `PairStore<PairedClient>` of paired devices with `paired_at`),
+`serve.lock`, `control/` (the running server's control endpoint)
 and `cloudflare/` (tunnel state, below).
 
 ### Cloudflare Tunnel setup
@@ -352,27 +353,27 @@ tunnel. Core never switches to `quick` on its own. Embedders use
   relay mode it registers the host key with the relay and reconnects with
   backoff (1 s doubling to 60 s); in the tunnel modes it serves the endpoint and
   runs `cloudflared`. It prints the address and status changes on stderr and
-  serves each admitted tunnel as a host-API session with the device's profile,
-  host-wide reads (`ReadScope::Host`) and `event` / `events.gap` notifications,
+  serves each admitted tunnel as a host-API session with host-wide reads
+  (`ReadScope::Host`) and `event` / `events.gap` notifications,
   exactly as stdio. When another process already owns the data directory (a
   running `bubblepaw stdio`, web host or embedded SDK host), it serves through
-  that host's control endpoint with `attach.session {profile}` (see
+  that host's control endpoint with `attach.session` (see
   [host attach](host-attach.md)) and exits when that host stops. Otherwise it
   opens the store itself.
-- `bubblepaw remote pair [--profile read|edit|full] [--egress]` (default `read`;
-  `--egress` also lets the device send model traffic through this host, see
+- `bubblepaw remote pair [--egress]` (`--egress` also lets the device send model
+  traffic through this host, see
   [model traffic](#model-traffic-through-a-paired-device)) prints a
   terminal QR code and the ten-character code, valid five minutes. The QR holds
   the `PairingPayload` JSON: `{"v":1,"relay":...,"host":...,"code":...}` for a
   relay host, `{"v":1,"direct":"wss://...","host":...,"code":...}` for a tunnel
   host (`PairingPayload::parse` reads it on the device and requires exactly one
   of the two). When a device proves the code, both sides show the same six-digit
-  check number and the host asks `[y/N]`; only `y` stores the device with the
-  profile. A wrong code keeps the offer open and stores nothing. With `--json`
+  check number and the host asks `[y/N]`; only `y` stores the device. A wrong
+  code keeps the offer open and stores nothing. With `--json`
   it prints JSON lines instead (`offer` with `payload`, `code`, `expires_in`;
   `request` with `device_name`, `device_id`, `comparison`, answered by a `y`
   line on stdin; `paired`).
-- `bubblepaw remote devices` lists ID, profile, egress grant, paired date and label
+- `bubblepaw remote devices` lists ID, egress grant, paired date and label
   (`--json` prints `PairedDevice` records). `bubblepaw remote devices revoke <id>`
   removes the device and closes its live tunnels at once; the device's next
   handshake is refused.
@@ -385,7 +386,7 @@ socket or named pipe for the current user only, like the
 [host's own](host-attach.md) (`host.json` names it). `remote pair` and `remote
 devices revoke` use it when it answers: the running server makes the offer with
 its current address, so the change takes effect without a restart. The endpoint
-speaks JSON lines: `{"op":"pair","profile":"full"}`, then the events above and an
+speaks JSON lines: `{"op":"pair"}`, then the events above and an
 `{"op":"approve"}` or `{"op":"decline"}` answer; `{"op":"revoke","id":"..."}`
 answers `{"event":"revoked","removed":true}`. Closing the connection withdraws
 the offer. Pairing codes cross only this user-only endpoint and are never logged.
@@ -422,7 +423,7 @@ for pairing. It routes only; trust comes from the Noise handshake that follows.
 After admission, each Noise message carries one JSON-RPC record (the stdio
 framing without the newline, bounded to 1 MiB). Both sides send an empty message
 every 20 seconds as a keepalive, and the relay client pings, so idle tunnels
-outlive the relay's 120-second idle timeout. A profile change or revocation
+outlive the relay's 120-second idle timeout. A revocation or lost egress grant
 cancels the affected tunnels. A call cut off by a closed tunnel fails with
 `Disconnected` and is never replayed.
 
@@ -431,7 +432,7 @@ cancels the affected tunnels. A call cut off by a closed tunnel fails with
 `bubblepaw_sdk::remote` re-exports the pieces; see [Rust SDK](sdk.md#remote-hosts).
 `Client::serve_remote(RemoteServeOptions)` serves an embedded host and returns a
 `RemoteServer` (`host_id`, `status` / `wait_online`, `address` / `watch_address`,
-`local_port`, `last_error`, `pair(profile)` returning a `PairingOffer`,
+  `local_port`, `last_error`, `pair()` returning a `PairingOffer`,
 `devices`, `revoke`, `open_control(dir)`, `shutdown`). `RemoteServeOptions.reach`
 is a `RemoteReach`: `Relay(url)`, `Local { port, address }` (the endpoint on
 127.0.0.1 for a caller that publishes it itself) or `Cloudflare(CloudflareTunnel
@@ -457,8 +458,7 @@ Everything is in `bubblepaw_sdk::remote`; none of it is a host method (see
   device). The connecting side declares the kind in `RemotePair.device_kind`; it
   travels in the encrypted pairing identity, is only a display hint and never
   affects trust. `Other` is not sent, so old hosts keep working, and old entries
-  read as `other`. A saved host also stores the granted `profile`, `paired_at`
-  and `last_connected`.
+  read as `other`. A saved host also stores `paired_at` and `last_connected`.
 - **Device key.** `device_key_info(key_file) -> DeviceKeyInfo {id, fingerprint}`,
   `export_device_key(key_file, dest, passphrase)` (Argon2id and AES-GCM `.bpkey`;
   an empty passphrase or an existing `dest` is refused),
@@ -472,7 +472,7 @@ Everything is in `bubblepaw_sdk::remote`; none of it is a host method (see
   refuse while the serve lock is held. Host and client roles share one key file
   (`RemotePaths::key_file`). No key material or passphrase is logged or returned.
 - **Saved hosts.** `list_hosts(hosts_file) -> Vec<SavedHost {id, label, address,
-  profile, paired_at, last_connected}>`, `forget_host(hosts_file, id) -> bool`
+  paired_at, last_connected}>`, `forget_host(hosts_file, id) -> bool`
   (this device only; the host keeps the device until it revokes it) and
   `probe_host(&SavedHost, key_file, Limits, timeout) -> HostPresence`
   (`Online | Offline`). A relay host is asked with a presence query; an
@@ -537,9 +537,9 @@ How it works:
   `serve_remote`); the requesting host must have paired with it. `via` accepts
   the device ID shown by `remote devices` on the requesting side.
 
-Grant. Forwarding is its own pairing grant, separate from the read, edit and full
-profiles. The host user gives it when pairing (`bubblepaw remote pair --egress`,
-or `RemoteServer::pair_with_egress(profile, true)`); it is stored as
+Grant. Forwarding is its own pairing grant. The host user gives it when pairing
+(`bubblepaw remote pair --egress`, or `RemoteServer::pair_with_egress(true)`); it
+is stored as
 `egress = true` on the paired device and shown in the `egress` column of
 `remote devices` (`PairedDevice::egress`). The device learns the grant in the
 pairing answer and keeps it as `SavedHost::egress`. A device without the grant is
@@ -582,7 +582,7 @@ Live model acceptance has not run for this change.
 
 Desktop can call `remote.cloudflare.sign_out`, `remote.cloudflared.info`,
 `remote.cloudflared.set` and `remote.share.state` through the same host API
-locally and remotely; the executable setter is explicitly local-only.
+locally and remotely.
 The [SDK settings methods](sdk.md#desktop-settings-apis-v0130) also work on a
 host-less remote client.
 
@@ -592,12 +592,7 @@ The existing `remote::forget_cloudflare_token` remains independent.
 `Client::set_cloudflared(Some(path))` validates `--version` under a short timeout,
 stores the selection in `remote.cloudflared` and does not move or copy the file;
 `None` clears it. Info reports `chosen` and `managed`. Restart sharing for a
-changed selection to run. Every remote profile is refused, including when the
-remote server forwards calls through a locally attached host, and generic
-`config.set` cannot bypass this boundary.
-The forwarding server requires an explicit `remote: true` acknowledgment from
-the local host before it forwards requests; an older host must be restarted
-with the new binary so it cannot silently ignore the restriction.
+changed selection to run.
 
 Workspace `.bubblepaw/config.toml` cannot select `remote.cloudflared` or
 `storage.data_dir`: the loader ignores both with value-redacted warnings. This
@@ -606,13 +601,12 @@ provider keys through the data directory. User configuration and explicitly
 selected configuration files remain trusted. Before tunnel setup or launch, the host uses
 the same bounded version validation as the setter; rejected programs produce a
 sharing failure naming the reason. Validation results are reused only for matching
-executable contents and permissions. Remote info reads never execute a program:
-they return cached information with `checked: true`, or `info: null` and
-`checked: false` if this host has not checked the current file. Local info reads
-retain validation behavior.
+executable contents and permissions. Info reads validate the current executable
+and return `checked: true`, or `info: null` and `checked: false` when no current
+executable can be found.
 
-These RPC restrictions are not an agent-tool sandbox. Both `Edit` and `Full`
-may start runs using the host's enabled tools. File tools enforce their workspace
+The host API is not an agent-tool sandbox. Paired devices and local callers may
+start runs using the host's enabled tools. File tools enforce their workspace
 and scratch roots, but can edit user/custom configuration inside those roots;
 enabled `exec` can reach files outside them under the host account's OS rights.
 Host read-only settings and deny rules still apply. This preexisting tool-policy
@@ -625,9 +619,10 @@ use the existing exponential backoff (1 to 60 seconds); clients must display
 the returned delay, not assume a constant 30 seconds. A recovered connection
 clears its failure detail.
 
-Provider key changes require `Full`; `Read` and `Edit` may read source/presence
-but cannot set or remove keys. Stored keys are host-owned plaintext files with
-the same permission policy as the Cloudflare token; see [configuration](config.md).
+Provider key reads expose only source and presence; writes (set and remove) are
+available to every caller, including paired devices. Stored keys are host-owned
+plaintext files with the same permission policy as the Cloudflare token; see
+[configuration](config.md).
 
 ## Threat notes and verification
 
@@ -641,7 +636,7 @@ two physical devices before approving. This requires an honest display and user
 confirmation. The code is a secret and must not be logged. Pairing and key-file
 passphrases have separate roles. A stolen unlocked key or compromised endpoint
 can impersonate that device; revoke it and replace its identity. The runner
-enforces the stored profile on every host-API call over the tunnel.
+admits only stored paired devices for host-API calls over the tunnel.
 
 Focused scripted and loopback transport tests cover key-format vectors, key
 conversion, encrypted byte/WebSocket streams, trust rejection, pairing outcomes,
@@ -658,8 +653,8 @@ crate and runs `cargo test -p bubblepaw-remote`.
 Runner wiring (2026-11-02) is covered by local-transport tests with an
 in-process relay and the scripted demo provider: `bubblepaw-sdk` `tests/host/remote.rs`
 (a paired device lists sessions and runs a turn with notifications; a wrong code
-stores nothing; revoke closes the live tunnel and the next connect is refused; a
-`read` device gets -32003 for `config.set` while a `full` device succeeds), and
+stores nothing; revoke closes the live tunnel and the next connect is refused; an
+old stored `read` device loads and `config.set` succeeds), and
 the host-API parity test's remote phase, compared with stdio.
 
 Direct and Cloudflare reach (2026-11-02), local transport with fakes only (no

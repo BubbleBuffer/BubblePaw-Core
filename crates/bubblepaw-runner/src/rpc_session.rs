@@ -5,8 +5,6 @@
 #[cfg(feature = "host")]
 use crate::host_api::{HostCtx, events, rpc};
 #[cfg(feature = "host")]
-use crate::profile::Profile;
-#[cfg(feature = "host")]
 use anyhow::Context;
 use anyhow::{Result, ensure};
 #[cfg(feature = "host")]
@@ -41,7 +39,6 @@ pub type Incoming = Result<Option<Vec<u8>>>;
 #[cfg(feature = "host")]
 pub async fn serve<F, Fut>(
     ctx: &HostCtx,
-    profile: Profile,
     mut incoming: mpsc::Receiver<Incoming>,
     output: mpsc::Sender<Value>,
     cancellation: &CancellationToken,
@@ -66,7 +63,7 @@ where
             let quit = is_shutdown(&record);
             let response = tokio::select! {
                 _ = cancellation.cancelled() => break,
-                response = rpc::handle_bytes(ctx, profile, &record) => response,
+                response = rpc::handle_bytes(ctx, &record) => response,
             };
             if let Some(response) = response {
                 output.send(response).await?;
@@ -89,7 +86,6 @@ where
 #[cfg(feature = "host")]
 pub async fn serve_stream<R, W>(
     ctx: &HostCtx,
-    profile: Profile,
     reader: R,
     mut writer: W,
     cancellation: &CancellationToken,
@@ -126,7 +122,6 @@ where
     });
     let result = serve(
         ctx,
-        profile,
         incoming,
         output,
         cancellation,

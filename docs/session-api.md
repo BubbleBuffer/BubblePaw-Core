@@ -10,9 +10,9 @@ started, steered, cancelled or approved what.
 ## Shared implementation
 
 All host commands are entries in the [host API table](host-api.md) in the runner
-library. stdio, HTTP `POST /rpc`, REST routes, CLI session commands and SDK callers
-invoke that table; all local adapters use `Profile::Full`. Protocol 0.1 names and
-shapes remain compatible. Capability advertising comes from the table. The CLI
+library. stdio, HTTP `POST /rpc`, REST routes, CLI session commands, SDK callers
+and paired remote devices invoke that table. Protocol 0.1
+names and shapes remain compatible. Capability advertising comes from the table. The CLI
 now uses the same delete/cancel cascades and includes usage in session listings.
 
 ## Stdio host controls (2026-10-29)
@@ -595,7 +595,7 @@ result shown; errors are JSON-RPC errors. Host commands typed as the text of
 - `session.open {title? | name?, session_id?, parent_session_id? | parent_id?, workspace?}`: a
   session. With `session_id` it loads that session; otherwise it creates one, with
   the title defaulting to `New session`.
-  Since 0.10.2 `session.open` also takes an optional `workspace` path (a new root session only; ignored with `session_id` or a parent, which already have one). A local caller (stdio, CLI, local HTTP) may name any existing directory, and an absent `workspace` keeps the host's workspace. A tunnel (remote) caller may name only a workspace the host already knows, compared as canonical paths (symlinks, `..` and Windows case resolve first): the host's default workspace or the workspace (root or worktree, as the `session.list` row reports it) of any existing session. Anything else, including a path that does not exist, is refused with JSON-RPC code `-32003` (HTTP 403), `error.data = {"workspace": "<path as given>"}` and a message naming the path and saying the host does not know it.
+  Since 0.10.2 `session.open` also takes an optional `workspace` path (a new root session only; ignored with `session_id` or a parent, which already have one). Any caller may name any existing directory, compared as a canonical path (symlinks, `..` and Windows case resolve first); an absent `workspace` keeps the host's workspace. A path that does not exist or is not a directory is refused with JSON-RPC code `-32000` (HTTP 400) and a message saying it must be an existing directory.
 - `session.list`: sessions, each with its `usage` projection, `workspace`, `needs_you`, `waiting_for` and `running`.
   `waiting_for` (`"approval"`, `"question"` or `null`) says what `needs_you` waits for: it is non-null exactly when `needs_you` is true, and a pending approval wins over a pending question when both wait.
 - `session.rename {session_id, title}`: the session.

@@ -9,8 +9,6 @@ use crate::host_client::{CarrierEnds, HostClient};
 #[cfg(feature = "host")]
 use crate::host_transport::{self, HOST_PROTOCOL_VERSION};
 #[cfg(feature = "host")]
-use crate::profile::Profile;
-#[cfg(feature = "host")]
 use crate::rpc_session::{self, Incoming, RECORD_LIMIT};
 #[cfg(feature = "host")]
 use anyhow::{Context, Result, anyhow, bail};
@@ -73,10 +71,9 @@ pub(super) async fn next_message<R: FrameReader>(reader: &mut TunnelReader<R>) -
 
 #[cfg(feature = "host")]
 /// Serve one admitted tunnel in this process through the shared session loop,
-/// with `profile` and host-wide reads, until either side ends it or `stop` fires.
+/// with host-wide reads, until either side ends it or `stop` fires.
 pub(super) async fn serve_in_process<R, W>(
     ctx: &HostCtx,
-    profile: Profile,
     mut reader: TunnelReader<R>,
     writer: TunnelWriter<W>,
     stop: CancellationToken,
@@ -87,8 +84,6 @@ where
 {
     let mut ctx = ctx.clone();
     ctx.read_scope = ReadScope::Host;
-    ctx.known_workspaces_only = true;
-    ctx.remote_caller = true;
     let (input, incoming) = mpsc::channel::<Incoming>(16);
     let (output, mut replies) = mpsc::channel::<Value>(128);
     let (queue, queued) = mpsc::channel::<Vec<u8>>(16);
@@ -117,15 +112,8 @@ where
         }
     });
     let write_task = tokio::spawn(write_loop(writer, queued, stop.clone()));
-    let result = rpc_session::serve(
-        &ctx,
-        profile,
-        incoming,
-        output,
-        &stop,
-        std::future::pending::<()>,
-    )
-    .await;
+    let result =
+        rpc_session::serve(&ctx, incoming, output, &stop, std::future::pending::<()>).await;
     read_task.abort();
     let _ = read_task.await;
     // `serve` dropped its output: queued replies drain, then the writer ends.
@@ -141,11 +129,10 @@ where
 
 #[cfg(feature = "host")]
 /// Serve one admitted tunnel through the host that owns `data_dir`, on an
-/// `attach.session` with `profile`. Frames pass through unchanged, except that
+/// `attach.session`. Frames pass through unchanged, except that
 /// a newline inside a message (only JSON whitespace) becomes a space.
 pub(super) async fn serve_attached<R, W>(
     data_dir: &Path,
-    profile: Profile,
     mut reader: TunnelReader<R>,
     writer: TunnelWriter<W>,
     stop: CancellationToken,
@@ -159,7 +146,7 @@ where
         .context("the host for this data directory is not reachable")?;
     let (read, mut write) = tokio::io::split(connection);
     let mut lines = BufReader::new(read);
-    let open = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile,"remote":true}});
+    let open = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{}});
     let mut frame = serde_json::to_vec(&open)?;
     frame.push(b'\n');
     write.write_all(&frame).await?;
@@ -168,7 +155,15 @@ where
         .await?
         .context("the host closed before the session opened")?;
     let opened: Value = serde_json::from_slice(&opened).context("unreadable session reply")?;
-    require_remote_attach(&opened)?;
+    if let Some(error) = opened.get("error") {
+        bail!("the host refused the session: {}", error["message"]);
+    }
+    if opened["result"]["protocol_version"] != HOST_PROTOCOL_VERSION {
+        bail!(
+            "the host speaks protocol version {}, this one {HOST_PROTOCOL_VERSION}; restart the older one",
+            opened["result"]["protocol_version"]
+        );
+    }
     let (queue, queued) = mpsc::channel::<Vec<u8>>(16);
     let write_task = tokio::spawn(write_loop(writer, queued, stop.clone()));
     let to_host = tokio::spawn(async move {
@@ -214,25 +209,6 @@ where
         .is_err()
     {
         stop.cancel();
-    }
-    Ok(())
-}
-
-#[cfg(feature = "host")]
-fn require_remote_attach(opened: &Value) -> Result<()> {
-    if let Some(error) = opened.get("error") {
-        bail!("the host refused the session: {}", error["message"]);
-    }
-    if opened["result"]["protocol_version"] != HOST_PROTOCOL_VERSION {
-        bail!(
-            "the host speaks protocol version {}, this one {HOST_PROTOCOL_VERSION}; restart the older one",
-            opened["result"]["protocol_version"]
-        );
-    }
-    if opened["result"]["remote"] != true {
-        bail!(
-            "the host did not acknowledge remote caller restrictions; restart the older host before sharing it remotely"
-        );
     }
     Ok(())
 }
@@ -285,34 +261,4 @@ where
         });
         vec![encode, write, read]
     })
-}
-
-#[cfg(all(test, feature = "host"))]
-mod attach_tests {
-    use super::*;
-
-    #[test]
-    fn an_older_host_must_acknowledge_remote_restrictions_before_frames_are_forwarded() {
-        let legacy = json!({"result":{"protocol_version":HOST_PROTOCOL_VERSION}});
-        assert!(
-            require_remote_attach(&legacy)
-                .unwrap_err()
-                .to_string()
-                .contains("restart")
-        );
-        for remote in [json!(false), json!(null), json!("true")] {
-            assert!(
-                require_remote_attach(
-                    &json!({"result":{"protocol_version":HOST_PROTOCOL_VERSION,"remote":remote}})
-                )
-                .is_err()
-            );
-        }
-        assert!(
-            require_remote_attach(
-                &json!({"result":{"protocol_version":HOST_PROTOCOL_VERSION,"remote":true}})
-            )
-            .is_ok()
-        );
-    }
 }

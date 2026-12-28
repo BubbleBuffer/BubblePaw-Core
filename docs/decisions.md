@@ -839,7 +839,7 @@ Since workspace trust, a trusted project `.bubblepaw/config.toml` could set `app
 
 ## Hosts learn about skipped project config through a session event (2026-11-13)
 
-A skipped untrusted project config reaches hosts as a durable `HostStateChanged` event (key `workspace_trust`) on each new root session, not as a new notification channel, so late subscribers replay it with `events.after`. Hosts grant and revoke trust through `workspace_trust.list`, `.trust` and `.revoke` (local Full callers only), which reload the config so the next session applies it. Live-reloading a running session stays out of scope. Current: [workspace trust](workspace-trust.md), [host API](host-api.md#settings-methods).
+A skipped untrusted project config reaches hosts as a durable `HostStateChanged` event (key `workspace_trust`) on each new root session, not as a new notification channel, so late subscribers replay it with `events.after`. Hosts grant and revoke trust through `workspace_trust.list`, `.trust` and `.revoke`, which reload the config so the next session applies it. Live-reloading a running session stays out of scope. Current: [workspace trust](workspace-trust.md), [host API](host-api.md#settings-methods).
 
 ## Subagent depth is capped at 3 by default (2026-11-13)
 

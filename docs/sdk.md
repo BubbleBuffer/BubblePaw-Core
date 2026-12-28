@@ -35,9 +35,9 @@ clients. They are also available with `default-features = false`:
 | `Client::remove_provider_key(name)` | `providers.key.remove`; `provider_keys::ProviderKeyUpdate` |
 | `Client::cloudflare_sign_out()` | `remote.cloudflare.sign_out`; `tunnel_settings::SignOutResult` |
 | `Client::cloudflared_info()` | `remote.cloudflared.info`; `tunnel_settings::CloudflaredResult` |
-| `Client::set_cloudflared(Some(path))` / `Client::set_cloudflared(None)` | `remote.cloudflared.set`; choose / clear (local only) |
+| `Client::set_cloudflared(Some(path))` / `Client::set_cloudflared(None)` | `remote.cloudflared.set`; choose / clear |
 | `Client::share_state()` | `remote.share.state`; `tunnel_settings::ShareState` |
-| `Client::trusted_workspaces()`, `trust_workspace(path)`, `revoke_workspace_trust(path)` | `workspace_trust.list`, `.trust`, `.revoke`; `trust_settings::{TrustList, TrustGrant, TrustRevoke}`. Local Full callers only. |
+| `Client::trusted_workspaces()`, `trust_workspace(path)`, `revoke_workspace_trust(path)` | `workspace_trust.list`, `.trust`, `.revoke`; `trust_settings::{TrustList, TrustGrant, TrustRevoke}` |
 | `Client::search_session_titles(query, limit, cursor)` | `session.list`; `sessions::SessionPage` |
 
 Provider-key reads expose only `is_set` and `ProviderKeySource::{Stored,
@@ -45,17 +45,17 @@ Environment, None}`. Stored keys win over `key_env`; removal falls back to it.
 They live at `<data_dir>/secrets/provider-<hex-encoded-provider-name>.key` as
 plain text protected by file permissions, like the Cloudflare token (atomic
 writes, Unix `0600`, inherited Windows directory ACLs). No values enter config,
-responses, events or transcripts. Set/remove require `Full`; `Read` and `Edit`
-are refused. Updates report `applied` and `restart_needed`; configured hosts use
+responses, events or transcripts. Set/remove are available to every caller,
+including paired remote devices. Updates report `applied` and `restart_needed`;
+configured hosts use
 the new key on their next request, while in-flight requests keep their generation.
 
 Cloudflare sign-out forgets only the browser certificate. Executable selection
 is validated with bounded `--version` execution and never copied; it takes effect
-when sharing restarts, and remote callers are refused even with `Full`.
-`Client::cloudflared_info()` returns an additive `checked` flag: remote reads
-never start a process and return `{info: null, checked: false}` until this host
-has validated the current executable. Local info reads validate it. Successful
-and failed checks are cached for unchanged executable contents and permissions;
+when sharing restarts. `Client::cloudflared_info()` returns an additive `checked`
+flag: info reads validate the current executable and return `{info: null,
+checked: false}` when none can be found. Successful and failed checks are cached
+for unchanged executable contents and permissions;
 sharing validates before any tunnel setup or launch and reports failures through
 `ShareState`. Workspace configuration cannot select `remote.cloudflared` or
 `storage.data_dir`, protecting managed executable discovery and stored keys.
@@ -80,7 +80,7 @@ cursor then go through `session.list` unchanged.
 
 Without `host` (`default-features = false`) the crate keeps the remote client
 only: `Client::connect_remote` and `Client::attach` with `call`, `subscribe`,
-`is_attached` and `close`, `Profile`, and the device side of `remote`:
+`is_attached` and `close`, and the device side of `remote`:
 `pair`, `RemotePair`, `PendingPairing`, `PairingPayload`, saved hosts
 (`list_hosts`, `forget_host`, `probe_host`, `SavedHost`), the device key
 (`load_or_create_key`, `device_key_info`, `export_device_key`,
@@ -102,14 +102,14 @@ test.
 ## Shared host methods
 
 `bubblepaw_sdk::host_api` re-exports the runner's single method table and all its
-public typed parameters/results. `dispatch`, `Method`, `Profile`, `ReadScope`, `HostCtx` and
+public typed parameters/results. `dispatch`, `Method`, `ReadScope`, `HostCtx` and
 `HostError` are also available at the SDK root and in the prelude. Use
-`dispatch(host.api(), Profile::Full, name, params).await` for the same behavior
+`dispatch(host.api(), name, params).await` for the same behavior
 as stdio, HTTP RPC and CLI. `Host::api()` retains the builder's workspace, harness
 and optional question/code-mode services. Existing todo and question helpers use
-the shared capability implementation. See [host API](host-api.md) for profiles,
-method names and adapter responsibilities. The builder defaults to workspace-scoped
-reads. `session.list` rows (`host_api::sessions::SessionWithUsage`) carry `workspace`, `needs_you`, `waiting_for` (`WaitingFor::Approval`, `WaitingFor::Question` or `None`) and `running` next to `usage`. `session.open` takes an optional `workspace` (`OpenParams.workspace`): a client over a tunnel gets `ClientError::Rpc` with code -32003 for a workspace the host does not know; see the [session API](session-api.md). For host-wide browsing, clone `host.api()` and set its `read_scope` to
+the shared capability implementation. See [host API](host-api.md) for method
+names and adapter responsibilities. The builder defaults to workspace-scoped
+reads. `session.list` rows (`host_api::sessions::SessionWithUsage`) carry `workspace`, `needs_you`, `waiting_for` (`WaitingFor::Approval`, `WaitingFor::Question` or `None`) and `running` next to `usage`. `session.open` takes an optional `workspace` (`OpenParams.workspace`) naming any existing directory; see the [session API](session-api.md). For host-wide browsing, clone `host.api()` and set its `read_scope` to
 `ReadScope::Host`; the mutation workspace stays unchanged.
 
 ## Modules
@@ -178,7 +178,7 @@ GET routes documented in [Session API](session-api.md); all reads write nothing.
 
 `Client` talks to a BubblePaw host through the shared method table, whether it
 runs in this process or in another. It adds no methods of its own: `call` sends
-any method name and parameters that stdio accepts, with `Profile::Full` and
+any method name and parameters that stdio accepts, with desktop access and
 host-wide reads (`ReadScope::Host`). Every constructor and method must run inside
 a Tokio runtime.
 
@@ -305,7 +305,7 @@ or `RemoteReach::Local` on `ws://127.0.0.1`.
 // reach: RemoteReach::Relay(url), Local { port, address } or Cloudflare(CloudflareTunnel { .. })
 let server = client.serve_remote(RemoteServeOptions::in_data_dir(&data_dir, reach, "My PC".into()))?;
 server.wait_online(Duration::from_secs(10)).await?;
-let mut offer = server.pair(Profile::Read).await?;      // show offer.qr_payload() / offer.code()
+let mut offer = server.pair().await?;                   // show offer.qr_payload() / offer.code()
 let request = offer.next().await.expect("a device");    // None when the code expires
 // show request.comparison(), then:
 let device = request.approve(None).await?;              // or request.decline()
@@ -320,8 +320,8 @@ remote_client.call("session.list", json!({})).await?;
 ```
 
 - `Client::serve_remote(RemoteServeOptions) -> Result<RemoteServer, ClientError>`
-  works only on an embedded client; tunnels run on its host context with each
-  device's profile and host-wide reads. `RemoteServeOptions {reach, key_file,
+  works only on an embedded client; tunnels run on its host context with
+  host-wide reads and the same method access as the desktop. `RemoteServeOptions {reach, key_file,
   clients, host_name, limits}`; `in_data_dir` uses `<data_dir>/remote/`.
   `RemoteReach::Cloudflare(CloudflareTunnel {mode: TunnelMode::Quick | Domain
   {hostname}, port, cloudflared, dir, api: Option<CloudflareApi>})` runs a managed
@@ -332,8 +332,8 @@ remote_client.call("session.list", json!({})).await?;
   `Online`, `Offline`), `wait_online(timeout)`, `address()` / `watch_address()`
   (`Option<RemoteAddress>`; a quick tunnel's changes on restart), `local_port()`,
   `last_error()`, `open_control(dir)` (lets `bubblepaw remote pair` and `revoke`
-  in other processes reach this server), `pair(Profile) -> PairingOffer`,
-  `pair_with_egress(Profile, egress) -> PairingOffer` (the extra model-traffic
+  in other processes reach this server), `pair() -> PairingOffer`,
+  `pair_with_egress(egress) -> PairingOffer` (the extra model-traffic
   grant), `devices() -> Vec<PairedDevice>`, `revoke(id) -> bool` (closes that device's
   live tunnels), `tunnel_count()`, `shutdown()`. It reconnects with backoff and
   stops on drop. One `PairingOffer` is open at a time; dropping it closes it.
@@ -341,7 +341,7 @@ remote_client.call("session.list", json!({})).await?;
   `next() -> Option<PairingRequest>`. A wrong code keeps the offer open.
   `PairingRequest`: `comparison()`, `device_name()`, `device_id()`,
   `approve(name) -> PairedDevice`, `decline()`.
-- `PairedDevice {id, label, profile, egress, paired_at}` (Serialize); also from
+- `PairedDevice {id, label, egress, paired_at}` (Serialize); also from
   `remote::list_devices(path)`, and `remote::revoke_device(path, id)` edits the
   store from another process (a running server notices within a second).
 - `remote::egress` re-exports `EgressRoute`, `EgressHandle`, `EgressProxy`,
@@ -354,8 +354,7 @@ remote_client.call("session.list", json!({})).await?;
   `finish() -> PairedHostInfo {id, name, relay}`. The device key is created at
   `key_file` when missing; the host is saved in `hosts` only after approval.
 - `Client::connect_remote(RemoteConnect) -> Result<Client, RemoteError>` returns a
-  client with the same `call`, `subscribe` and `close`. A call above the
-  device's profile is `ClientError::Rpc` with code -32003; a revoked or closed
+  client with the same `call`, `subscribe` and `close`. A revoked or closed
   tunnel gives `Disconnected`, and the next connect is `RemoteError::Refused`.
 - `RemoteError`: `WrongCode`, `ExpiredCode`, `ReusedCode`, `Declined`,
   `NotPaired`, `Refused`, `Unreachable(String)`, `Other(String)`.

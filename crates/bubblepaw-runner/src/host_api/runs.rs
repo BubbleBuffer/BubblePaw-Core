@@ -3,12 +3,12 @@ use crate::session_control::SlashCommand;
 use bubblepaw_core::MessageOrigin;
 
 methods! {
-    "run.start" => (Edit, Some("tools"), raw run_start),
-    "run.resume" => (Edit, Some("paragraphs"), future resume),
-    "run.steer" => (Edit, Some("steer"), raw run_steer),
-    "run.follow_up" => (Edit, Some("follow_up"), raw run_follow_up),
-    "run.cancel" => (Edit, Some("cancel"), future cancel),
-    "run.wait" => (Read, None, future wait),
+    "run.start" => (Some("tools"), raw run_start),
+    "run.resume" => (Some("paragraphs"), future resume),
+    "run.steer" => (Some("steer"), raw run_steer),
+    "run.follow_up" => (Some("follow_up"), raw run_follow_up),
+    "run.cancel" => (Some("cancel"), future cancel),
+    "run.wait" => (None, future wait),
 }
 
 pub type StartParams = RunParams;
@@ -146,12 +146,7 @@ enum RunKind {
     FollowUp,
 }
 
-async fn run_text(
-    ctx: &HostCtx,
-    profile: Profile,
-    params: Value,
-    kind: RunKind,
-) -> Result<Value, HostError> {
+async fn run_text(ctx: &HostCtx, params: Value, kind: RunKind) -> Result<Value, HostError> {
     let input: RunParams = decode(params)?;
     let text = input
         .text
@@ -168,7 +163,7 @@ async fn run_text(
     if input.attachments.is_empty()
         && let Some(command) = SlashCommand::parse(text)
     {
-        return super::runtime::slash(ctx, profile, Some(&input.session_id), command).await;
+        return super::runtime::slash(ctx, Some(&input.session_id), command).await;
     }
     if matches!(kind, RunKind::Start) {
         return encode(start(ctx, input).await?);
@@ -185,12 +180,12 @@ async fn run_text(
         encode(follow_up(ctx, input).await?)
     }
 }
-async fn run_start(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
-    run_text(ctx, profile, params, RunKind::Start).await
+async fn run_start(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
+    run_text(ctx, params, RunKind::Start).await
 }
-async fn run_steer(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
-    run_text(ctx, profile, params, RunKind::Steer).await
+async fn run_steer(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
+    run_text(ctx, params, RunKind::Steer).await
 }
-async fn run_follow_up(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
-    run_text(ctx, profile, params, RunKind::FollowUp).await
+async fn run_follow_up(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
+    run_text(ctx, params, RunKind::FollowUp).await
 }

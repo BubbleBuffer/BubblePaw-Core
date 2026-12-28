@@ -119,20 +119,19 @@ pub(super) async fn tunnel(
 pub(super) trait PairingUi {
     fn offer(&self, payload: &str, code: &str, expires_in: u64) -> Result<()>;
     async fn confirm(&self, device_name: &str, device_id: &str, comparison: &str) -> bool;
-    fn paired(&self, id: &str, label: &str, profile: &str, egress: bool) -> Result<()>;
+    fn paired(&self, id: &str, label: &str, egress: bool) -> Result<()>;
 }
 
 /// Pair through a running `remote serve`. `None` when none is running.
 pub(super) async fn pair_through_server(
     paths: &RemotePaths,
-    profile: super::cli::ProfileArg,
     egress: bool,
     ui: &impl PairingUi,
 ) -> Result<Option<()>> {
     let Some(mut channel) = Channel::connect(&paths.control).await? else {
         return Ok(None);
     };
-    channel.write(&Request::Pair { profile, egress }).await?;
+    channel.write(&Request::Pair { egress }).await?;
     loop {
         let event = tokio::select! {
             event = channel.read::<Event>() => event?,
@@ -156,13 +155,8 @@ pub(super) async fn pair_through_server(
                 };
                 channel.write(&answer).await?;
             }
-            Event::Paired {
-                id,
-                label,
-                profile,
-                egress,
-            } => {
-                ui.paired(&id, &label, &profile, egress)?;
+            Event::Paired { id, label, egress } => {
+                ui.paired(&id, &label, egress)?;
                 return Ok(Some(()));
             }
             Event::Declined => bail!("pairing declined; nothing was stored"),

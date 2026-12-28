@@ -5,7 +5,7 @@ use bubblepaw_remote::{
     device::DeviceKey,
     frame::ByteFrames,
     pairing::{self, ClientOptions, PairingCode, PendingClient, PendingHost},
-    store::{DeviceKind, PairStore, PairedClient, PairedHost, Profile},
+    store::{DeviceKind, PairStore, PairedClient, PairedHost},
 };
 use tokio::io::DuplexStream;
 
@@ -74,12 +74,12 @@ async fn success_comparison_numbers_match_and_both_stores_persist() {
     assert_eq!(clients.devices().count(), 0);
     assert_eq!(hosts.devices().count(), 0);
     let (host, client) = tokio::join!(
-        host.approve("My phone".to_owned(), Profile::Edit, &mut clients),
+        host.approve("My phone".to_owned(), &mut clients),
         client.finish(&mut hosts),
     );
     let (mut host, mut client) = (host.unwrap(), client.unwrap());
-    assert_eq!(host.authorization().unwrap().profile, Profile::Edit);
-    assert_eq!(client.authorization().unwrap().profile, Profile::Full);
+    assert!(host.authorization().is_some());
+    assert!(client.authorization().is_some());
     let (send, receive) = tokio::join!(client.send(b"paired protocol message"), host.recv());
     send.unwrap();
     assert_eq!(receive.unwrap(), b"paired protocol message");
@@ -88,7 +88,6 @@ async fn success_comparison_numbers_match_and_both_stores_persist() {
     let mut hosts = PairStore::<PairedHost>::open(client_path).unwrap();
     let paired_client = clients.get(&client_key.id()).unwrap();
     assert_eq!(paired_client.name, "My phone");
-    assert_eq!(paired_client.profile, Profile::Edit);
     assert_eq!(
         paired_client.kind,
         DeviceKind::Phone,
@@ -99,11 +98,6 @@ async fn success_comparison_numbers_match_and_both_stores_persist() {
     assert_eq!(paired_host.public_key, host_key.public_key());
     assert_eq!(paired_host.name, "Workstation");
     assert_eq!(paired_host.reach_address, "ws://relay.example.test/");
-    assert_eq!(
-        paired_host.profile,
-        Some(Profile::Edit),
-        "the granted profile is kept"
-    );
     assert!(paired_host.paired_at.is_some());
     assert!(hosts.revoke(&host_key.id()).unwrap());
     assert!(!hosts.revoke(&host_key.id()).unwrap());

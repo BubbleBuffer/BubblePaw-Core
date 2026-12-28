@@ -1,6 +1,6 @@
 //! Workspace trust over a host client: list, grant and revoke the user's trusted
-//! workspaces. Local Full callers only; a remote device is refused. A grant or
-//! revoke reloads the host's config, so sessions opened afterwards see it.
+//! workspaces. A grant or revoke reloads the host's config, so sessions opened
+//! afterwards see it.
 use crate::{Client, ClientError};
 use serde::Deserialize;
 use serde_json::{Value, json};

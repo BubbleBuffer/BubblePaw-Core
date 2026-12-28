@@ -4,7 +4,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::*;
 use bubblepaw_mcp::McpHost;
-use bubblepaw_runner::host_api::{HostCtx, Profile, dispatch};
+use bubblepaw_runner::host_api::{HostCtx, dispatch};
 use bubblepaw_runner::{
     agents::AgentTools, live_config::LiveConfig, provider::LiveProviderConfig, tools::ProcessTools,
 };
@@ -250,20 +250,13 @@ async fn live_reload_applies_settings_deny_rules_read_only_and_keeps_old_on_inva
 
     let mut ctx = HostCtx::new(f.harness.clone(), f.store.clone(), f._root.path());
     (ctx.provider_config, ctx.live_config) = (Some(f.providers.clone()), Some(f.live.clone()));
-    let cur = dispatch(&ctx, Profile::Full, "config.get", json!({}))
-        .await
-        .unwrap();
+    let cur = dispatch(&ctx, "config.get", json!({})).await.unwrap();
     assert!(cur["model"] == "alternate/second" && cur["read_only"] == true);
 
     // Invalid disk config leaves the active config and config.get untouched and surfaces a notice.
     f.write("[exec]\nmax_output_bytes=0\n[approvals]\nconfirm='allow'\n");
     assert!(!f.live.reload(None).await.applied);
-    assert_eq!(
-        dispatch(&ctx, Profile::Full, "config.get", json!({}))
-            .await
-            .unwrap(),
-        cur
-    );
+    assert_eq!(dispatch(&ctx, "config.get", json!({})).await.unwrap(), cur);
     f.turn("invalid").await;
     assert_eq!(f.providers.main_model(), "alternate/second");
     assert!(

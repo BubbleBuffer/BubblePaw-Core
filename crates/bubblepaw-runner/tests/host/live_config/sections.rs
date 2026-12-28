@@ -3,7 +3,7 @@ use super::*;
 use bubblepaw_runner::{
     config::LoadOptions,
     config_set::Applied,
-    host_api::{HostCtx, Profile, dispatch, rpc},
+    host_api::{HostCtx, dispatch, rpc},
     provider_setup::ProviderSetup,
 };
 
@@ -228,7 +228,6 @@ async fn config_set_preserves_comments_classifies_restart_and_reports_rpc_errors
     assert_eq!(
         dispatch(
             &ctx,
-            Profile::Full,
             "config.set",
             json!({"key": "agents.auto_wake", "value": false})
         )
@@ -236,9 +235,7 @@ async fn config_set_preserves_comments_classifies_restart_and_reports_rpc_errors
         .unwrap()["applied"],
         "live"
     );
-    let got = dispatch(&ctx, Profile::Read, "config.get", json!({}))
-        .await
-        .unwrap();
+    let got = dispatch(&ctx, "config.get", json!({})).await.unwrap();
     let find = |k: &str| {
         got["settings"]
             .as_array()
@@ -269,7 +266,7 @@ async fn config_set_preserves_comments_classifies_restart_and_reports_rpc_errors
         ("no.such", json!(1), -32010, None),
     ] {
         let req = json!({"jsonrpc":"2.0","id":1,"method":"config.set","params":{"key": key, "value": val}});
-        let res = rpc::handle(&ctx, Profile::Full, req).await.unwrap();
+        let res = rpc::handle(&ctx, req).await.unwrap();
         assert!(res["error"]["code"] == code && res["error"].get("data") == data.as_ref());
     }
     f.shutdown().await;

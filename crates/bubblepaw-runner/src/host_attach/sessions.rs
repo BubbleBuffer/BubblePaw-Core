@@ -3,7 +3,7 @@
 use super::*;
 use crate::session_host::host_context::HostContext;
 use bubblepaw_runner::{
-    host_api::{HostCtx, Profile, ReadScope},
+    host_api::{HostCtx, ReadScope},
     host_transport::HOST_PROTOCOL_VERSION,
     rpc_session,
 };
@@ -135,25 +135,14 @@ pub async fn serve_embedded(
 
 /// One host-API JSON-RPC session on the host context, after `attach.session`.
 /// The reply names the protocol version; the shared session loop serves the rest.
-/// An optional `profile` (`read`, `edit` or `full`, default `full`) lowers what
-/// the session may call, for a client that serves someone else, such as a
-/// paired remote device.
+/// Older clients' `profile` and `remote` fields are accepted and ignored.
 pub(super) async fn session_request(
     id: Value,
-    profile: Option<Value>,
-    remote: Option<Value>,
     reader: BufReader<tokio::io::ReadHalf<Connection>>,
     mut write: tokio::io::WriteHalf<Connection>,
     sessions: SessionSource,
     host_stop: CancellationToken,
 ) -> Result<()> {
-    let remote = match remote {
-        None => false,
-        Some(Value::Bool(remote)) => remote,
-        Some(_) => {
-            return write_json(&mut write, &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"remote must be a boolean"}})).await;
-        }
-    };
     if !(id.is_string() || id.is_number()) {
         let error = json!({"code":-32602,"message":"a session needs an id"});
         return write_json(
@@ -162,14 +151,6 @@ pub(super) async fn session_request(
         )
         .await;
     }
-    let profile = match profile.map(serde_json::from_value::<Profile>) {
-        None => Profile::Full,
-        Some(Ok(profile)) => profile,
-        Some(Err(_)) => {
-            let error = json!({"code":-32602,"message":"profile must be read, edit or full"});
-            return write_json(&mut write, &json!({"jsonrpc":"2.0","id":id,"error":error})).await;
-        }
-    };
     let started = tokio::select! {
         _ = host_stop.cancelled() => return Ok(()),
         started = sessions() => started,
@@ -182,12 +163,10 @@ pub(super) async fn session_request(
         }
     };
     ctx.read_scope = ReadScope::Host;
-    ctx.remote_caller = remote;
-    ctx.known_workspaces_only = remote;
     write_json(
         &mut write,
-        &json!({"jsonrpc":"2.0","id":id,"result":{"protocol_version":HOST_PROTOCOL_VERSION,"remote":remote}}),
+        &json!({"jsonrpc":"2.0","id":id,"result":{"protocol_version":HOST_PROTOCOL_VERSION}}),
     )
     .await?;
-    rpc_session::serve_stream(&ctx, profile, reader, write, &host_stop).await
+    rpc_session::serve_stream(&ctx, reader, write, &host_stop).await
 }

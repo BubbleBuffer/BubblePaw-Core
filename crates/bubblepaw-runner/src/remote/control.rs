@@ -3,7 +3,6 @@
 //! It listens like the host's own control endpoint (a socket or pipe for the
 //! current user only) in `RemotePaths::control` and speaks JSON lines: one
 //! request, then events, with an `approve` or `decline` answer while pairing.
-use super::cli::ProfileArg;
 use super::server::Inner;
 use crate::host_transport::{self, Connection, HostEndpoint};
 use anyhow::{Context, Result, bail};
@@ -26,7 +25,6 @@ const CONNECT_WAIT: Duration = Duration::from_secs(2);
 pub(super) enum Request {
     State,
     Pair {
-        profile: ProfileArg,
         /// Also grant the device model-traffic forwarding through this host.
         #[serde(default)]
         egress: bool,
@@ -61,7 +59,6 @@ pub(super) enum Event {
     Paired {
         id: String,
         label: String,
-        profile: String,
         #[serde(default)]
         egress: bool,
     },
@@ -112,7 +109,7 @@ async fn client(inner: Arc<Inner>, connection: Connection) -> Result<()> {
                 })
                 .await
         }
-        Request::Pair { profile, egress } => pair(&inner, &mut channel, profile, egress).await,
+        Request::Pair { egress } => pair(&inner, &mut channel, egress).await,
         Request::Revoke { id } => {
             let event = match inner.revoke(&id).await {
                 Ok(removed) => Event::Revoked { removed },
@@ -151,13 +148,8 @@ fn error_event(error: anyhow::Error) -> Event {
     }
 }
 
-async fn pair(
-    inner: &Inner,
-    channel: &mut Channel,
-    profile: ProfileArg,
-    egress: bool,
-) -> Result<()> {
-    let mut offer = match inner.pair(profile.into(), egress).await {
+async fn pair(inner: &Inner, channel: &mut Channel, egress: bool) -> Result<()> {
+    let mut offer = match inner.pair(egress).await {
         Ok(offer) => offer,
         Err(error) => return channel.write(&error_event(error)).await,
     };
@@ -195,10 +187,6 @@ async fn pair(
                 Ok(device) => Event::Paired {
                     id: device.id,
                     label: device.label,
-                    profile: serde_json::to_value(device.profile)?
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
                     egress: device.egress,
                 },
                 Err(error) => error_event(error),

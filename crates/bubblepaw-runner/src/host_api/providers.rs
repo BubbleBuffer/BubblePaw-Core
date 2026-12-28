@@ -1,11 +1,11 @@
 use super::*;
 methods! {
     // Protocol 0.1 ignored params entirely for this no-argument method.
-    "providers.list" => (Read, Some("providers.list"), raw list_wire),
-    "providers.key.get" => (Read, None, raw key_get_wire),
-    "providers.key.set" => (Full, None, raw key_set_wire),
-    "providers.key.remove" => (Full, None, raw key_remove_wire),
-    "roles.set_main" => (Full, Some("roles.set_main"), future set_main),
+    "providers.list" => (Some("providers.list"), raw list_wire),
+    "providers.key.get" => (None, raw key_get_wire),
+    "providers.key.set" => (None, raw key_set_wire),
+    "providers.key.remove" => (None, raw key_remove_wire),
+    "roles.set_main" => (Some("roles.set_main"), future set_main),
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -68,15 +68,15 @@ fn decode_key<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, HostEr
     serde_json::from_value(params)
         .map_err(|_| HostError::invalid("Invalid provider key parameters"))
 }
-async fn list_wire(ctx: &HostCtx, _profile: Profile, _params: Value) -> Result<Value, HostError> {
+async fn list_wire(ctx: &HostCtx, _params: Value) -> Result<Value, HostError> {
     list(ctx, EmptyParams {})
 }
-async fn key_get_wire(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn key_get_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     key_get(ctx, decode_key(params)?)
 }
-async fn key_set_wire(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn key_set_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     key_set(ctx, decode_key(params)?).await
 }
-async fn key_remove_wire(ctx: &HostCtx, _: Profile, params: Value) -> Result<Value, HostError> {
+async fn key_remove_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     key_remove(ctx, decode_key(params)?).await
 }

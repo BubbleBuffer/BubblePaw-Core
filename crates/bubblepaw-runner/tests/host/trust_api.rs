@@ -3,7 +3,7 @@ use crate::common::{live_stack, write_file};
 use bubblepaw_core::{Store, ToolRegistry};
 use bubblepaw_runner::{
     config::{EffectiveConfig, LoadOptions},
-    host_api::{HostCtx, Profile, dispatch},
+    host_api::{HostCtx, dispatch},
 };
 use serde_json::json;
 use std::time::Duration;
@@ -33,7 +33,7 @@ async fn untrusted_workspace_emits_the_event_and_a_grant_applies_the_config_to_t
         live_stack(effective, root.path(), &store, &mut tools).await;
     let mut ctx = HostCtx::for_store(store.clone(), workspace.clone());
     (ctx.live_config, ctx.provider_config) = (Some(live), Some(providers.clone()));
-    let call = |m: &'static str, p| dispatch(&ctx, Profile::Full, m, p);
+    let call = |m: &'static str, p| dispatch(&ctx, m, p);
 
     let first = call("session.open", json!({})).await.unwrap()["id"]
         .as_str()

@@ -13,15 +13,6 @@ use crate::{Error, Result};
 
 const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Host authorization metadata; enforcement belongs to the host dispatcher.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Profile {
-    Read,
-    Edit,
-    Full,
-}
-
 /// What sort of device a peer says it is. The device declares it while
 /// pairing; it is a display hint (an icon), never a trust input. Entries
 /// written before kinds existed read as `Other`.
@@ -54,7 +45,10 @@ pub fn unix_now() -> Option<u64> {
 pub struct PairedClient {
     pub public_key: [u8; 32],
     pub name: String,
-    pub profile: Profile,
+    /// Older stores recorded an access level here; any value loads and is
+    /// ignored, and new stores do not write it.
+    #[serde(default, rename = "profile", skip_serializing)]
+    pub legacy_profile: Option<serde_json::Value>,
     /// When the host approved the pairing, in Unix seconds. Absent in older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_at: Option<u64>,
@@ -67,8 +61,8 @@ pub struct PairedClient {
     pub last_seen: Option<u64>,
     /// Whether the host user let this device send its model traffic through
     /// this host (see `docs/remote.md`, "Model traffic through a paired
-    /// device"). A grant of its own, separate from `profile`; older files and
-    /// older pairings read as `false`.
+    /// device"). A grant of its own; older files and older pairings read as
+    /// `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub egress: bool,
 }
@@ -80,9 +74,10 @@ pub struct PairedHost {
     pub public_key: [u8; 32],
     pub name: String,
     pub reach_address: String,
-    /// The profile the host granted this device when it approved the pairing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<Profile>,
+    /// Older stores recorded the access level the host granted here; any value
+    /// loads and is ignored, and new stores do not write it.
+    #[serde(default, rename = "profile", skip_serializing)]
+    pub legacy_profile: Option<serde_json::Value>,
     /// When the host approved the pairing, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_at: Option<u64>,
@@ -319,22 +314,19 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Saved client profiles are the host's admission policy.
+/// Saved client records are the host's admission policy.
 impl crate::trust::PeerAuthorizer for PairStore<PairedClient> {
-    fn authorize(&self, id: &DeviceId, public_key: &crate::trust::PublicKey) -> Option<Profile> {
+    fn authorize(&self, id: &DeviceId, public_key: &crate::trust::PublicKey) -> bool {
         self.get(id)
-            .filter(|peer| peer.public_key == *public_key)
-            .map(|peer| peer.profile)
+            .is_some_and(|peer| peer.public_key == *public_key)
     }
 }
 
-/// A saved host grants a `Full` connection; request permissions remain a host
-/// dispatcher concern. Host records do not contain a per-host profile.
+/// A saved host with the matching key is admitted.
 impl crate::trust::PeerAuthorizer for PairStore<PairedHost> {
-    fn authorize(&self, id: &DeviceId, public_key: &crate::trust::PublicKey) -> Option<Profile> {
+    fn authorize(&self, id: &DeviceId, public_key: &crate::trust::PublicKey) -> bool {
         self.get(id)
-            .filter(|peer| peer.public_key == *public_key)
-            .map(|_| Profile::Full)
+            .is_some_and(|peer| peer.public_key == *public_key)
     }
 }
 
@@ -353,7 +345,7 @@ mod tests {
             .insert(PairedClient {
                 public_key: key.public_key(),
                 name: "Phone".into(),
-                profile: Profile::Full,
+                legacy_profile: None,
                 paired_at: None,
                 kind: DeviceKind::Other,
                 last_seen: None,

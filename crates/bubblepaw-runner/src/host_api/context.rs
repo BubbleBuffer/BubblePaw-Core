@@ -1,10 +1,10 @@
 use super::*;
 methods! {
-    "context.view" => (Read, Some("context"), blocking view),
-    "context.structure" => (Read, None, blocking structure),
-    "context.summary" => (Read, None, blocking summary),
-    "context.events" => (Read, None, blocking events),
-    "history.range" => (Read, None, blocking range),
+    "context.view" => (Some("context"), blocking view),
+    "context.structure" => (None, blocking structure),
+    "context.summary" => (None, blocking summary),
+    "context.events" => (None, blocking events),
+    "history.range" => (None, blocking range),
 }
 #[derive(Serialize, Deserialize)]
 pub struct SummaryParams {

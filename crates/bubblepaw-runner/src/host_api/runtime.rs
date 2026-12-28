@@ -2,39 +2,26 @@ use super::*;
 use crate::session_control::SlashCommand;
 
 methods! {
-    "session.rename" => (Edit, None, raw rename),
-    "session.rewind" => (Edit, Some("rewind"), raw rewind),
-    "session.compact" => (Edit, Some("compact"), raw compact),
-    "session.delete" => (Full, None, future session_delete),
-    "host.command" => (Edit, None, raw host_command),
-    "child.cancel" => (Edit, Some("child.cancel"), future child_cancel),
+    "session.rename" => (None, raw rename),
+    "session.rewind" => (Some("rewind"), raw rewind),
+    "session.compact" => (Some("compact"), raw compact),
+    "session.delete" => (None, future session_delete),
+    "host.command" => (None, raw host_command),
+    "child.cancel" => (Some("child.cancel"), future child_cancel),
 }
 
 pub(super) async fn slash(
     ctx: &HostCtx,
-    profile: Profile,
     id: Option<&str>,
     command: SlashCommand<'_>,
 ) -> Result<Value, HostError> {
-    let name = match command {
-        SlashCommand::Reload(_) => "config.reload",
-        SlashCommand::Rename(_) => "session.rename",
-        SlashCommand::Rewind(_) => "session.rewind",
-        SlashCommand::Compact(_) => "session.compact",
-    };
-    let method = methods()
-        .find(|method| method.name == name)
-        .expect("slash command method");
-    if profile < method.profile {
-        return Err(HostError::denied(name));
-    }
     if matches!(command, SlashCommand::Compact(_)) {
         ctx.require_model()?;
     }
     ctx.control().execute(id, command).await.map_err(Into::into)
 }
 
-async fn host_command(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn host_command(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     let input: HostCommandParams = decode(params)?;
     let Some(command) = SlashCommand::parse(&input.text) else {
         return Ok(Value::Null);
@@ -42,7 +29,7 @@ async fn host_command(ctx: &HostCtx, profile: Profile, params: Value) -> Result<
     if command.needs_session() && input.session_id.is_none() {
         return Ok(json!({"needs_session":true}));
     }
-    slash(ctx, profile, input.session_id.as_deref(), command).await
+    slash(ctx, input.session_id.as_deref(), command).await
 }
 
 async fn child_cancel(ctx: &HostCtx, input: ChildParams) -> Result<Value, HostError> {
@@ -73,33 +60,30 @@ async fn session_delete(ctx: &HostCtx, input: SessionParams) -> Result<DeleteRes
     })
 }
 
-async fn rename(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn rename(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     let input: RenameParams = decode_control(params, "title is required")?;
     slash(
         ctx,
-        profile,
         Some(&input.session_id),
         SlashCommand::Rename(&input.title),
     )
     .await
 }
 
-async fn rewind(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn rewind(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     let input: RewindParams = decode_control(params, "message_id is required")?;
     slash(
         ctx,
-        profile,
         Some(&input.session_id),
         SlashCommand::Rewind(&input.message_id),
     )
     .await
 }
 
-async fn compact(ctx: &HostCtx, profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn compact(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     let input: CompactParams = decode_control(params, "focus must be a string")?;
     slash(
         ctx,
-        profile,
         Some(&input.session_id),
         SlashCommand::Compact(input.focus.as_deref()),
     )

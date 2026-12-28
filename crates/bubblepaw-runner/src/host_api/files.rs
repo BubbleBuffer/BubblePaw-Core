@@ -7,9 +7,9 @@ use std::{
 };
 
 methods! {
-    "files.list" => (Read, None, blocking list),
-    "files.read" => (Read, None, blocking read),
-    "files.save" => (Read, None, blocking save),
+    "files.list" => (None, blocking list),
+    "files.read" => (None, blocking read),
+    "files.save" => (None, blocking save),
 }
 
 /// JSON-RPC code for a file or folder that does not exist (HTTP 404).

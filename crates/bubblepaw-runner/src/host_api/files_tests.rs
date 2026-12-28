@@ -12,7 +12,7 @@ fn fixture() -> Result<(tempfile::TempDir, HostCtx, String)> {
 }
 
 async fn call(ctx: &HostCtx, method: &str, params: Value) -> Result<Value, HostError> {
-    dispatch(ctx, Profile::Read, method, params).await
+    dispatch(ctx, method, params).await
 }
 
 fn absolute(path: &std::path::Path) -> Result<String> {

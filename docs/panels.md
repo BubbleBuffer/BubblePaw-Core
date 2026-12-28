@@ -51,8 +51,8 @@ Validation errors say what to fix:
 
 ## The `panel.act` method
 
-Params: `{"session_id", "panel_id", "control", "value"}`. Minimum profile:
-`Edit`. Unknown panels or controls, a disabled control, and a value of the
+Params: `{"session_id", "panel_id", "control", "value"}`.
+Unknown panels or controls, a disabled control, and a value of the
 wrong type are errors.
 
 - `toggle` and checklist items take a boolean `value`; it is saved as the

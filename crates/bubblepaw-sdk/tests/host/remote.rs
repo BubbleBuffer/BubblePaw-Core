@@ -1,7 +1,7 @@
 //! Remote access through an in-process relay and through the host's own
 //! WebSocket endpoint (`ws://127.0.0.1`, as a Cloudflare Tunnel would publish
 //! it): pairing, a paired device using the host through
-//! `Client::connect_remote`, profiles and revocation. The host is the CLI
+//! `Client::connect_remote` and revocation. The host is the CLI
 //! host's own context on the scripted demo provider.
 use anyhow::{Context, Result};
 use bubblepaw_remote::relay::{Relay, RelayConfig};
@@ -10,7 +10,7 @@ use bubblepaw_sdk::remote::{
     RemoteAddress, RemoteConnect, RemoteError, RemotePair, RemoteReach, RemoteServeOptions,
     RemoteServer, SavedHost, list_hosts,
 };
-use bubblepaw_sdk::{Client, ClientError, ConfigOptions, HostConfig, Profile};
+use bubblepaw_sdk::{Client, ClientError, ConfigOptions, HostConfig};
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
@@ -58,7 +58,7 @@ async fn fixture_with(reach: RemoteReach, relay: Option<Relay>) -> Result<Fixtur
         workspace: Some(root.path().to_owned()),
         data_dir: Some(root.path().join("data")),
         config_file: Some(root.path().join("config.toml")),
-        home: None,
+        home: Some(root.path().join("home")),
         env: Some(Vec::new()),
         overrides: Vec::new(),
     })?;
@@ -105,11 +105,11 @@ impl Fixture {
         }
     }
 
-    /// Pair the device in `name` with `profile`, as a person confirming the
-    /// same check number on both sides would.
-    async fn pair(&self, name: &str, profile: Profile) -> Result<(RemoteConnect, PairedDevice)> {
+    /// Pair the device in `name`, as a person confirming the same check number
+    /// on both sides would.
+    async fn pair(&self, name: &str) -> Result<(RemoteConnect, PairedDevice)> {
         let device = self.device_dir(name);
-        let mut offer = self.server.pair(profile).await?;
+        let mut offer = self.server.pair().await?;
         let payload = offer.qr_payload().clone();
         assert_eq!(payload.host, self.server.host_id());
         assert_eq!(payload.address(), self.address);
@@ -125,7 +125,6 @@ impl Fixture {
         let paired = paired?;
         let stored = stored?;
         assert_eq!(paired.id, self.server.host_id());
-        assert_eq!(stored.profile, profile);
         Ok((self.connect_options(&device), stored))
     }
 }
@@ -156,7 +155,7 @@ async fn paired_relay_and_direct_devices_run_turns_probe_and_record_metadata() -
 mod settings;
 
 async fn lists_sessions_and_runs_a_turn(fixture: Fixture) -> Result<()> {
-    let (connect, device) = fixture.pair("phone", Profile::Full).await?;
+    let (connect, device) = fixture.pair("phone").await?;
     assert_eq!(device.kind, DeviceKind::Phone);
     assert_eq!(device.last_seen, None);
     assert!(device.paired_at.is_some());
@@ -166,7 +165,6 @@ async fn lists_sessions_and_runs_a_turn(fixture: Fixture) -> Result<()> {
     assert_eq!(host.address, fixture.address);
     assert_eq!(host.id, fixture.server.host_id());
     assert_eq!(host.label, "Test host");
-    assert_eq!(host.profile, Some(Profile::Full));
     assert!(host.paired_at.is_some());
     let wait = Duration::from_secs(2);
     assert_eq!(
@@ -236,49 +234,43 @@ async fn lists_sessions_and_runs_a_turn(fixture: Fixture) -> Result<()> {
 }
 
 #[tokio::test]
-async fn pairing_auth_profiles_and_live_revocation() -> Result<()> {
+async fn pairing_auth_and_live_revocation() -> Result<()> {
     let fixture = fixture().await?;
     let device = fixture.device_dir("tablet");
-    let offer = fixture.server.pair(Profile::Read).await?;
+    let offer = fixture.server.pair().await?;
     let attempt = remote::pair(fixture.pair_options(&device, wrong(offer.code()))).await;
     assert_eq!(attempt.err(), Some(RemoteError::WrongCode));
     assert!(fixture.server.devices()?.is_empty());
     drop(offer);
 
-    let (read_connect, paired_read) = fixture.pair("tablet", Profile::Read).await?;
-    assert_eq!(fixture.server.devices()?, vec![paired_read.clone()]);
-    let (full_connect, paired_full) = fixture.pair("owner", Profile::Full).await?;
+    let (tablet_connect, paired_tablet) = fixture.pair("tablet").await?;
+    assert_eq!(fixture.server.devices()?, vec![paired_tablet.clone()]);
+    let (owner_connect, paired_owner) = fixture.pair("owner").await?;
     assert_eq!(fixture.server.devices()?.len(), 2);
-    let read = Client::connect_remote(read_connect.clone()).await?;
-    let full = Client::connect_remote(full_connect).await?;
+    let tablet = Client::connect_remote(tablet_connect.clone()).await?;
+    let owner = Client::connect_remote(owner_connect).await?;
     let set = json!({"key":"agents.wake_debounce_ms","value":77});
-    match read.call("config.set", set.clone()).await {
-        Err(ClientError::Rpc { code, message, .. }) => {
-            assert_eq!(code, -32003);
-            assert!(message.contains("does not permit config.set"), "{message}");
-        }
-        other => panic!("expected the profile error, got {other:?}"),
-    }
-    read.call("session.list", json!({})).await?;
-    full.call("config.set", set).await?;
-    let value = full
+    tablet.call("session.list", json!({})).await?;
+    tablet.call("config.set", set.clone()).await?;
+    owner.call("config.set", set).await?;
+    let value = owner
         .call("config.get", json!({"key":"agents.wake_debounce_ms"}))
         .await?;
     assert!(value.to_string().contains("77"), "{value}");
-    full.call(
-        "config.set",
-        json!({"key":"agents.wake_debounce_ms","value":null}),
-    )
-    .await?;
+    owner
+        .call(
+            "config.set",
+            json!({"key":"agents.wake_debounce_ms","value":null}),
+        )
+        .await?;
 
-    assert!(fixture.server.revoke(&paired_read.id).await?);
+    assert!(fixture.server.revoke(&paired_tablet.id).await?);
     let left = fixture.server.devices()?;
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0].id, paired_full.id);
-    assert_eq!(left[0].profile, Profile::Full);
+    assert_eq!(left[0].id, paired_owner.id);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        match read.call("session.list", json!({})).await {
+        match tablet.call("session.list", json!({})).await {
             Err(ClientError::Disconnected) => break,
             Ok(_) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -286,12 +278,40 @@ async fn pairing_auth_profiles_and_live_revocation() -> Result<()> {
             other => panic!("expected the revoked tunnel to close, got {other:?}"),
         }
     }
-    match Client::connect_remote(read_connect).await {
+    match Client::connect_remote(tablet_connect).await {
         Err(RemoteError::Refused) => {}
         Err(other) => panic!("expected a refusal, got {other}"),
         Ok(_) => panic!("a revoked device connected"),
     }
-    full.close().await?;
+    owner.close().await?;
+    fixture.server.shutdown().await;
+    fixture.host.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_stored_read_device_loads_and_calls_a_method_that_needed_full() -> Result<()> {
+    let fixture = direct_fixture().await?;
+    let (connect, _) = fixture.pair("phone").await?;
+    let clients = fixture.root.path().join("data/remote/clients.json");
+    let mut document: serde_json::Value = serde_json::from_slice(&std::fs::read(&clients)?)?;
+    for device in document["devices"]
+        .as_object_mut()
+        .context("stored devices")?
+        .values_mut()
+    {
+        device["profile"] = json!("read");
+    }
+    std::fs::write(&clients, serde_json::to_vec(&document)?)?;
+    let client = Client::connect_remote(connect).await?;
+    let result = client
+        .call(
+            "config.set",
+            json!({"key":"agents.wake_debounce_ms","value":77}),
+        )
+        .await?;
+    assert_eq!(result["applied"], "live");
+    client.close().await?;
     fixture.server.shutdown().await;
     fixture.host.close().await?;
     Ok(())
@@ -300,7 +320,7 @@ async fn pairing_auth_profiles_and_live_revocation() -> Result<()> {
 #[tokio::test]
 async fn serve_lock_and_device_key_export_import_regenerate() -> Result<()> {
     let fixture = fixture().await?;
-    let (connect, paired) = fixture.pair("phone", Profile::Full).await?;
+    let (connect, paired) = fixture.pair("phone").await?;
     let data = fixture.root.path().join("data");
     let paths = remote::RemotePaths::in_data_dir(&data);
     let key = DeviceKeyPaths::from(&paths);
@@ -377,16 +397,15 @@ async fn serve_lock_and_device_key_export_import_regenerate() -> Result<()> {
 }
 
 #[tokio::test]
-async fn egress_grant_is_separate_from_the_profile_and_reachable() -> Result<()> {
+async fn egress_grant_is_separate_and_reachable() -> Result<()> {
     let fixture = fixture().await?;
     let device = fixture.device_dir("forwarder-user");
-    let mut offer = fixture.server.pair_with_egress(Profile::Read, true).await?;
+    let mut offer = fixture.server.pair_with_egress(true).await?;
     let pairing = remote::pair(fixture.pair_options(&device, offer.code().to_owned()));
     let (pending, request) = tokio::join!(pairing, offer.next());
     let (pending, request) = (pending?, request.expect("a pairing request"));
     let (paired, stored) = tokio::join!(pending.finish(), request.approve(None));
     let (paired, stored) = (paired?, stored?);
-    assert_eq!(stored.profile, Profile::Read);
     assert!(stored.egress && paired.egress);
     let saved: Vec<SavedHost> = list_hosts(&device.join("hosts.json"))?;
     assert!(saved[0].egress);
@@ -400,7 +419,7 @@ async fn egress_grant_is_separate_from_the_profile_and_reachable() -> Result<()>
     assert_eq!(route.declared, vec!["api.example.com".to_owned()]);
     assert!(remote::egress::check_host("127.0.0.1").is_err());
     // A device paired without the flag has no grant.
-    let (_, plain) = fixture.pair("plain", Profile::Read).await?;
+    let (_, plain) = fixture.pair("plain").await?;
     assert!(!plain.egress);
     fixture.server.shutdown().await;
     fixture.host.close().await?;

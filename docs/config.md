@@ -66,7 +66,7 @@ distinct on Windows. These are **plain-text files protected by file permissions*
 like the Cloudflare token: atomic replacement, mode `0600` on Unix and inherited
 directory ACLs on Windows. They are not encrypted and do not use an OS keyring.
 `providers.key.get` returns only `is_set` and `source` (`stored`, `environment`,
-or `none`). Only `Full` callers may set or remove keys; `Read` and `Edit` cannot.
+or `none`). Every caller, local or paired remote, may set or remove keys.
 See [host API](host-api.md) and [SDK](sdk.md) for the write and reload results.
 
 A host starts without a usable main provider (no key variable set, no readable
@@ -460,7 +460,7 @@ block below.
 
 ### Reading and changing settings over the host API (2026-10-31)
 
-`config.get` (Read) answers with the host metadata it always returned plus `settings`:
+`config.get` answers with the host metadata it always returned plus `settings`:
 one entry per leaf key of the settings a running host holds, redacted exactly like
 `bubblepaw config` (`EffectiveConfig::redacted_value`). Each entry is
 `{key, value, live, pending_restart}`; `live` is the schema flag, `pending_restart`
@@ -469,7 +469,7 @@ is true when the file holds a startup-only change the host has not restarted for
 to everything under a section; a known key the config leaves unset answers `null`;
 an unknown key is a 400 error. Hosts without an effective config omit `settings`.
 
-`config.set` (Full) takes `{key, value}` for one leaf key, where `value` is JSON
+`config.set` takes `{key, value}` for one leaf key, where `value` is JSON
 converted to the TOML type the schema expects. It returns
 `{key, applied, reload}`: `applied` is `"live"` or `"restart_required"` from the
 key's flag, and `reload` is the `ReloadReport` of the reload it ran. `value: null`

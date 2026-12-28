@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::device::{DeviceId, DeviceKey, noise_public_key};
 use crate::frame::FrameIo;
 use crate::store::{
-    DeviceKind, PairStore, PairedClient, PairedHost, PeerRecord, Profile, unix_now, validate_name,
+    DeviceKind, PairStore, PairedClient, PairedHost, PeerRecord, unix_now, validate_name,
 };
 use crate::trust::AuthorizedPeer;
 use crate::tunnel::{Side, Tunnel, exchange};
@@ -40,7 +40,9 @@ struct Identity {
 #[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
 enum Decision {
     Approved {
-        profile: Profile,
+        /// Older clients require this field in the approval answer; send the
+        /// constant `"full"` for them, and ignore what an older host sends.
+        profile: ApprovedProfile,
         /// Sent only when the host granted model-traffic forwarding.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         egress: bool,
@@ -48,6 +50,26 @@ enum Decision {
     Declined,
     Expired,
     StorageFailed,
+}
+
+struct ApprovedProfile;
+
+impl Serialize for ApprovedProfile {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str("full")
+    }
+}
+
+impl<'de> Deserialize<'de> for ApprovedProfile {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
 }
 
 /// Address and expected host ID come from the caller's discovery or manual input.
@@ -195,7 +217,7 @@ async fn connect_inner<T: FrameIo>(
         public_key: identity.public_key,
         name: identity.name,
         reach_address: options.reach_address,
-        profile: None,
+        legacy_profile: None,
         paired_at: None,
         last_connected: None,
         egress: false,
@@ -281,23 +303,20 @@ impl<T: FrameIo> PendingHost<T> {
     }
 
     /// Call only after the host user confirms the number on both devices.
-    /// The host chooses the saved name and permission profile.
+    /// The host chooses the saved name.
     pub async fn approve(
         self,
         name: String,
-        profile: Profile,
         store: &mut PairStore<PairedClient>,
     ) -> Result<Tunnel<T>> {
-        self.approve_with_egress(name, profile, false, store).await
+        self.approve_with_egress(name, false, store).await
     }
 
     /// Like [`Self::approve`], and also grants (or withholds) forwarding of the
-    /// device's model traffic through this host, a grant of its own that no
-    /// profile implies.
+    /// device's model traffic through this host, a grant of its own.
     pub async fn approve_with_egress(
         mut self,
         name: String,
-        profile: Profile,
         egress: bool,
         store: &mut PairStore<PairedClient>,
     ) -> Result<Tunnel<T>> {
@@ -308,7 +327,7 @@ impl<T: FrameIo> PendingHost<T> {
         let peer = PairedClient {
             public_key: self.client.public_key,
             name,
-            profile,
+            legacy_profile: None,
             paired_at: unix_now(),
             kind: self.client.kind.unwrap_or_default(),
             last_seen: None,
@@ -321,9 +340,15 @@ impl<T: FrameIo> PendingHost<T> {
         self.tunnel.set_authorization(AuthorizedPeer {
             id: DeviceId::from_public_key(&self.client.public_key),
             public_key: self.client.public_key,
-            profile,
         });
-        send_decision(&mut self.tunnel, &Decision::Approved { profile, egress }).await?;
+        send_decision(
+            &mut self.tunnel,
+            &Decision::Approved {
+                profile: ApprovedProfile,
+                egress,
+            },
+        )
+        .await?;
         Ok(self.tunnel)
     }
 
@@ -350,15 +375,13 @@ impl<T: FrameIo> PendingClient<T> {
             return Err(Error::Protocol("pairing decision is oversized"));
         }
         match serde_json::from_slice::<Decision>(&bytes)? {
-            Decision::Approved { profile, egress } => {
+            Decision::Approved { profile: _, egress } => {
                 let mut host = self.host;
-                host.profile = Some(profile);
                 host.egress = egress;
                 host.paired_at = unix_now();
                 let authorized = AuthorizedPeer {
                     id: host.id(),
                     public_key: host.public_key,
-                    profile: Profile::Full,
                 };
                 store.insert(host)?;
                 self.tunnel.set_authorization(authorized);
@@ -370,5 +393,30 @@ impl<T: FrameIo> PendingClient<T> {
             }
         }
         Ok(self.tunnel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_decision_sends_full_profile_and_ignores_an_old_level() {
+        let sent = serde_json::to_value(Decision::Approved {
+            profile: ApprovedProfile,
+            egress: false,
+        })
+        .unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({"decision":"approved","profile":"full"})
+        );
+        for level in ["read", "edit", "full"] {
+            let received: Decision = serde_json::from_value(
+                serde_json::json!({"decision":"approved","profile":level,"egress":true}),
+            )
+            .unwrap();
+            assert!(matches!(received, Decision::Approved { egress: true, .. }));
+        }
     }
 }

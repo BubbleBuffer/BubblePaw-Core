@@ -18,7 +18,7 @@ pub struct OpenParams {
     #[serde(default, alias = "parent_id")]
     pub parent_session_id: Option<String>,
     /// Workspace directory of a new root session; ignored when `session_id` or
-    /// a parent is given. Tunnel callers may name only a workspace the host knows.
+    /// a parent is given.
     #[serde(default)]
     pub workspace: Option<PathBuf>,
 }

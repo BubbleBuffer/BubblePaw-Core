@@ -43,24 +43,10 @@ impl HostError {
     }
     pub fn denied(method: &str) -> Self {
         Self {
-            message: format!("Host profile does not permit {method}"),
+            message: format!("Host does not permit {method}"),
             status: 403,
             code: -32003,
             data: None,
-            source: None,
-        }
-    }
-    /// A tunnel caller named a workspace this host does not know: `-32003`,
-    /// HTTP 403, with `data = {"workspace": "<path as given>"}`.
-    pub fn unknown_workspace(path: &std::path::Path) -> Self {
-        Self {
-            message: format!(
-                "the host does not know the workspace {}; a remote caller may open only a workspace an existing session uses or the host's default",
-                path.display()
-            ),
-            status: 403,
-            code: -32003,
-            data: Some(json!({"workspace": path.display().to_string()})),
             source: None,
         }
     }

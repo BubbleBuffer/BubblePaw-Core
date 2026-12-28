@@ -97,7 +97,6 @@ pub(super) async fn serve_egress<T: SplitFrames + 'static>(
         id,
         Live {
             device,
-            profile: api_profile(peer.profile),
             egress: granted,
             stop: stop.clone(),
         },
@@ -142,14 +141,12 @@ pub(super) async fn serve_tunnel<T: SplitFrames + 'static>(
     let Some(backend) = inner.backend.clone() else {
         return Ok(());
     };
-    let profile = api_profile(peer.profile);
     let stop = CancellationToken::new();
     let id = inner.next.fetch_add(1, Ordering::Relaxed);
     inner.tunnels.lock().unwrap().insert(
         id,
         Live {
             device: peer.id.to_string(),
-            profile,
             egress: false,
             stop: stop.clone(),
         },
@@ -163,10 +160,10 @@ pub(super) async fn serve_tunnel<T: SplitFrames + 'static>(
         let (reader, writer) = tunnel.split().context("could not split the tunnel")?;
         match &backend {
             SessionBackend::Context(ctx) => {
-                adapter::serve_in_process(ctx, profile, reader, writer, stop.clone()).await
+                adapter::serve_in_process(ctx, reader, writer, stop.clone()).await
             }
             SessionBackend::Attach(data_dir) => {
-                adapter::serve_attached(data_dir, profile, reader, writer, stop.clone()).await
+                adapter::serve_attached(data_dir, reader, writer, stop.clone()).await
             }
         }
     }

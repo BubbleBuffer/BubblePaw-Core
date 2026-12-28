@@ -4,7 +4,7 @@ use bubblepaw_core::HarnessEvent;
 use tokio::sync::broadcast;
 
 methods! {
-    "events.after" => (Read, Some("events"), blocking after),
+    "events.after" => (Some("events"), blocking after),
 }
 
 pub const REPLAY_LIMIT: usize = 10 * bubblepaw_core::EVENTS_AFTER_LIMIT;

@@ -3,8 +3,8 @@ use super::*;
 use crate::{live_config::SkillList, toolsets::ToolInfo};
 
 methods! {
-    "tools.list" => (Read, None, blocking tools),
-    "skills.list" => (Read, None, blocking skills),
+    "tools.list" => (None, blocking tools),
+    "skills.list" => (None, blocking skills),
 }
 
 /// Every published tool, whatever the main chat's toolset.

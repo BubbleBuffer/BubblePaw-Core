@@ -31,7 +31,6 @@ async fn call(
 ) -> std::result::Result<Value, HostError> {
     dispatch(
         ctx,
-        Profile::Full,
         "panel.act",
         json!({
             "session_id": session,
@@ -149,13 +148,7 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
     }
     let result = call(&ctx, &session, "settings", "apply", json!("yes")).await?;
     assert_eq!(result, Value::Null);
-    dispatch(
-        &ctx,
-        Profile::Full,
-        "run.wait",
-        json!({"session_id": session}),
-    )
-    .await?;
+    dispatch(&ctx, "run.wait", json!({"session_id": session})).await?;
     let messages = store.messages(&session)?;
     let user: Vec<_> = messages
         .iter()
@@ -167,13 +160,7 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
         "Panel \"Settings Now\" (settings): pressed \"Apply now\" (apply).\nValues: {\"lint\":true,\"name\":\"Ada\",\"sync\":true,\"theme\":\"dark\"}"
     );
     call(&ctx, &session, "settings", "open", Value::Null).await?;
-    dispatch(
-        &ctx,
-        Profile::Full,
-        "run.wait",
-        json!({"session_id": session}),
-    )
-    .await?;
+    dispatch(&ctx, "run.wait", json!({"session_id": session})).await?;
     assert!(store.messages(&session)?.iter().any(|message| {
         message.role == Role::User && message.text().contains("pressed \"Open\" (open)")
     }));

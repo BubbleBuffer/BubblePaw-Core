@@ -1,6 +1,6 @@
 use bubblepaw_remote::{
     device::DeviceKey,
-    store::{DeviceKind, PairStore, PairedClient, PairedHost, Profile},
+    store::{DeviceKind, PairStore, PairedClient, PairedHost},
 };
 
 #[test]
@@ -14,7 +14,7 @@ fn stores_validate_revoke_clear_and_keep_atomic_and_kind_metadata() {
         .insert(PairedClient {
             public_key: key.public_key(),
             name: "Phone".into(),
-            profile: Profile::Read,
+            legacy_profile: None,
             paired_at: Some(10),
             kind: DeviceKind::Phone,
             last_seen: None,
@@ -41,7 +41,7 @@ fn stores_validate_revoke_clear_and_keep_atomic_and_kind_metadata() {
         .insert(PairedClient {
             public_key: key.public_key(),
             name: "Renamed".into(),
-            profile: Profile::Full,
+            legacy_profile: None,
             paired_at: None,
             kind: DeviceKind::Other,
             last_seen: None,
@@ -55,7 +55,7 @@ fn stores_validate_revoke_clear_and_keep_atomic_and_kind_metadata() {
             .insert(PairedClient {
                 public_key: [0; 32],
                 name: "bad key".into(),
-                profile: Profile::Read,
+                legacy_profile: None,
                 paired_at: None,
                 kind: DeviceKind::Other,
                 last_seen: None,
@@ -91,13 +91,14 @@ fn stores_validate_revoke_clear_and_keep_atomic_and_kind_metadata() {
 
     // Legacy file written before kinds/last_seen existed defaults to Other / None.
     let legacy = serde_json::json!({"version":1,"devices":{old_key.id().to_string(): {
-        "public_key": old_key.public_key(), "name": "Old", "profile": "edit"
+        "public_key": old_key.public_key(), "name": "Old", "profile": "read"
     }}});
     std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     let legacy = PairStore::<PairedClient>::open(&path).unwrap();
     let client = legacy.get(&old_key.id()).unwrap();
     assert_eq!(client.kind, DeviceKind::Other);
     assert_eq!(client.last_seen, None);
+    assert!(client.legacy_profile.is_some());
 
     // Clear removes all entries cleanly.
     let clear_path = dir.path().join("clear.json");
@@ -107,7 +108,7 @@ fn stores_validate_revoke_clear_and_keep_atomic_and_kind_metadata() {
             .insert(PairedClient {
                 public_key: DeviceKey::from_seed(&[seed; 32]).public_key(),
                 name: "Device".into(),
-                profile: Profile::Read,
+                legacy_profile: None,
                 paired_at: None,
                 kind: DeviceKind::Other,
                 last_seen: None,
@@ -138,7 +139,7 @@ fn store_rejects_corrupt_data_and_preserves_memory_on_write_failure() {
         public_key: key.public_key(),
         name: "Desktop".into(),
         reach_address: "ws://relay.test/".into(),
-        profile: None,
+        legacy_profile: None,
         paired_at: None,
         last_connected: None,
         egress: false,
@@ -156,7 +157,7 @@ fn store_rejects_corrupt_data_and_preserves_memory_on_write_failure() {
             .insert(PairedClient {
                 public_key: bad_write_key.public_key(),
                 name: "Phone".into(),
-                profile: Profile::Read,
+                legacy_profile: None,
                 paired_at: None,
                 kind: DeviceKind::Other,
                 last_seen: None,

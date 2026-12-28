@@ -6,10 +6,10 @@ use super::{
 use super::{list_devices, revoke_device};
 use crate::cli::{Cli, Command};
 use crate::config::{RemoteMode, Settings};
-use crate::host_api::{HostCtx, Profile};
+use crate::host_api::HostCtx;
 use anyhow::{Context, Result, bail};
 use bubblepaw_core::CancellationToken;
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -32,12 +32,9 @@ pub enum RemoteCommand {
     /// Pair a device: shows a QR code and a one-time code valid for 5 minutes.
     /// Goes through a running `remote serve` when there is one.
     Pair {
-        /// What the device may do.
-        #[arg(long, value_enum, default_value_t = ProfileArg::Read)]
-        profile: ProfileArg,
         /// Also let the device send its model traffic through this host, for a
         /// device whose own network blocks its model provider. A grant of its
-        /// own; no profile implies it.
+        /// own.
         #[arg(long)]
         egress: bool,
     },
@@ -57,24 +54,6 @@ pub enum RemoteCommand {
 pub enum DevicesCommand {
     /// Remove a paired device; a running `remote serve` closes its tunnels.
     Revoke { id: String },
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProfileArg {
-    Read,
-    Edit,
-    Full,
-}
-
-impl From<ProfileArg> for Profile {
-    fn from(value: ProfileArg) -> Self {
-        match value {
-            ProfileArg::Read => Profile::Read,
-            ProfileArg::Edit => Profile::Edit,
-            ProfileArg::Full => Profile::Full,
-        }
-    }
 }
 
 fn host_name() -> String {
@@ -100,9 +79,7 @@ pub async fn early(cli: &Cli, settings: &Settings, data_dir: &Path) -> Option<Re
         RemoteCommand::Devices {
             command: Some(DevicesCommand::Revoke { id }),
         } => Some(revoke(&paths, id).await),
-        RemoteCommand::Pair { profile, egress } => {
-            Some(pair(settings, data_dir, *profile, *egress, &ui).await)
-        }
+        RemoteCommand::Pair { egress } => Some(pair(settings, data_dir, *egress, &ui).await),
         RemoteCommand::Tunnel { command } => {
             Some(cli_tunnel::tunnel(command, settings, &paths).await)
         }
@@ -148,13 +125,10 @@ fn devices(paths: &RemotePaths, json: bool) -> Result<()> {
                 || "-".to_owned(),
                 |date| date.format("%Y-%m-%d").to_string(),
             );
-        let profile = serde_json::to_value(device.profile)?;
-        let profile = profile.as_str().unwrap_or_default();
         writeln!(
             out,
-            "{}  {:<5} {}  {:<6} {}",
+            "{}  {}  {:<6} {}",
             device.id,
-            profile,
             paired,
             if device.egress { "egress" } else { "-" },
             device.label
@@ -236,34 +210,26 @@ impl PairingUi for Ui {
         .unwrap_or(false)
     }
 
-    fn paired(&self, id: &str, label: &str, profile: &str, egress: bool) -> Result<()> {
+    fn paired(&self, id: &str, label: &str, egress: bool) -> Result<()> {
         match self.json {
             true => println!(
                 "{}",
                 serde_json::json!({
-                    "event": "paired", "id": id, "label": label, "profile": profile,
-                    "egress": egress,
+                    "event": "paired", "id": id, "label": label, "egress": egress,
                 })
             ),
-            false if egress => println!(
-                "Paired {label} ({id}) with the {profile} profile; it may send its model \
-                 traffic through this host."
-            ),
-            false => println!("Paired {label} ({id}) with the {profile} profile."),
+            false if egress => {
+                println!("Paired {label} ({id}); it may send its model traffic through this host.")
+            }
+            false => println!("Paired {label} ({id})."),
         }
         Ok(())
     }
 }
 
-async fn pair(
-    settings: &Settings,
-    data_dir: &Path,
-    profile: ProfileArg,
-    egress: bool,
-    ui: &Ui,
-) -> Result<()> {
+async fn pair(settings: &Settings, data_dir: &Path, egress: bool, ui: &Ui) -> Result<()> {
     let paths = RemotePaths::in_data_dir(data_dir);
-    if cli_tunnel::pair_through_server(&paths, profile, egress, ui)
+    if cli_tunnel::pair_through_server(&paths, egress, ui)
         .await?
         .is_some()
     {
@@ -280,7 +246,7 @@ async fn pair(
     options.process = ProcessKind::Cli;
     let server = RemoteServer::start(options, None)?;
     server.wait_online(ONLINE_WAIT).await?;
-    let mut offer = server.pair_with_egress(profile.into(), egress).await?;
+    let mut offer = server.pair_with_egress(egress).await?;
     ui.offer(
         &offer.qr_payload().encode(),
         offer.code(),
@@ -303,13 +269,7 @@ async fn pair(
         .await;
     let result = if approved {
         let device = request.approve(None).await?;
-        let profile = serde_json::to_value(device.profile)?;
-        ui.paired(
-            &device.id,
-            &device.label,
-            profile.as_str().unwrap_or_default(),
-            device.egress,
-        )
+        ui.paired(&device.id, &device.label, device.egress)
     } else {
         request.decline();
         Err(anyhow::anyhow!("pairing declined; nothing was stored"))

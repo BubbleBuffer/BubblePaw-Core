@@ -12,11 +12,11 @@ fn fixture() -> Result<(tempfile::TempDir, HostCtx, String)> {
     Ok((root, ctx, id))
 }
 async fn call(ctx: &HostCtx, method: &str, params: Value) -> Result<Value> {
-    Ok(dispatch(ctx, Profile::Full, method, params).await?)
+    Ok(dispatch(ctx, method, params).await?)
 }
 
 #[tokio::test]
-async fn descriptors_gate_every_mutation_before_decoding_and_advertise_methods() -> Result<()> {
+async fn descriptors_advertise_every_method() -> Result<()> {
     let (_root, ctx, _id) = fixture()?;
     let initialized = call(&ctx, "initialize", json!({})).await?;
     for method in methods() {
@@ -28,37 +28,7 @@ async fn descriptors_gate_every_mutation_before_decoding_and_advertise_methods()
             "{}",
             method.name
         );
-        if method.profile > Profile::Read {
-            let error = dispatch(&ctx, Profile::Read, method.name, Value::Null)
-                .await
-                .unwrap_err();
-            assert_eq!(
-                (error.http_status(), error.rpc_code()),
-                (403, -32003),
-                "{}",
-                method.name
-            );
-        }
     }
-    assert_eq!(
-        dispatch(&ctx, Profile::Edit, "session.delete", json!({}))
-            .await
-            .unwrap_err()
-            .http_status(),
-        403
-    );
-    assert_eq!(
-        dispatch(
-            &ctx,
-            Profile::Edit,
-            "host.command",
-            json!({"text":"/reload"})
-        )
-        .await
-        .unwrap_err()
-        .http_status(),
-        403
-    );
     Ok(())
 }
 

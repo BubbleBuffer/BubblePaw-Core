@@ -1,7 +1,7 @@
 //! SDK callers use the same descriptors and admission path as the transports.
 use anyhow::Result;
 use bubblepaw_sdk::{
-    HostBuilder, Profile, dispatch,
+    HostBuilder, dispatch,
     host_api::{SessionParams, methods},
     providers::{ProviderRegistry, ScriptedProvider},
     store::Store,
@@ -20,15 +20,10 @@ async fn sdk_dispatches_the_shared_table() -> Result<()> {
     .todo(true)
     .build()?;
     assert!(methods().any(|method| method.name == "run.start"));
-    let denied = dispatch(host.api(), Profile::Read, "session.open", json!({})).await;
-    assert_eq!(denied.unwrap_err().rpc_code(), -32003);
-    assert!(host.store.list_sessions()?.is_empty());
-
-    let session = dispatch(host.api(), Profile::Full, "session.open", json!({})).await?;
+    let session = dispatch(host.api(), "session.open", json!({})).await?;
     let id = session["id"].as_str().unwrap();
     dispatch(
         host.api(),
-        Profile::Full,
         "run.start",
         json!({"session_id":id,"text":"hello"}),
     )
@@ -36,7 +31,7 @@ async fn sdk_dispatches_the_shared_table() -> Result<()> {
     let params = serde_json::to_value(SessionParams {
         session_id: id.into(),
     })?;
-    let run = dispatch(host.api(), Profile::Full, "run.wait", params).await?;
+    let run = dispatch(host.api(), "run.wait", params).await?;
     assert_eq!(run["status"], "completed");
     assert_eq!(run["text"], "sdk answer");
     Ok(())

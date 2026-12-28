@@ -5,7 +5,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bubblepaw_remote::relay::{Relay, RelayConfig};
-use bubblepaw_runner::host_api::Profile;
 use bubblepaw_runner::remote::egress::{
     EgressDial, EgressErrorKind, EgressHandle, EgressRoute, Refusal,
 };
@@ -185,7 +184,7 @@ impl Fixture {
         let server = self.forwarder.as_ref().context("forwarder running")?;
         let address = server.address().context("an online host has an address")?;
         let paths = RemotePaths::in_data_dir(&self.root.path().join(label));
-        let mut offer = server.pair_with_egress(Profile::Read, egress).await?;
+        let mut offer = server.pair_with_egress(egress).await?;
         let pairing = bubblepaw_runner::remote::pair(RemotePair {
             address,
             host_id: server.host_id(),

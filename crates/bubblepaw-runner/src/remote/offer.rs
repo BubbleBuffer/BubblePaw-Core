@@ -1,8 +1,7 @@
 //! Host-side pairing: one active offer at a time, holding a one-time code.
 //! A device that proves the code becomes a [`PairingRequest`] the person at
 //! the host confirms (after comparing the check number) or declines.
-use super::{PairedDevice, PairingPayload, RemoteAddress, paired_profile};
-use crate::host_api::Profile;
+use super::{PairedDevice, PairingPayload, RemoteAddress};
 use anyhow::{Result, anyhow};
 use bubblepaw_remote::device::{DeviceId, DeviceKey};
 use bubblepaw_remote::frame::FrameIo;
@@ -23,7 +22,6 @@ pub(super) type OfferSlot = Arc<Mutex<Option<ActiveOffer>>>;
 pub(super) struct ActiveOffer {
     id: u64,
     code: PairingCode,
-    profile: Profile,
     egress: bool,
     requests: mpsc::Sender<PairingRequest>,
 }
@@ -54,7 +52,6 @@ impl PairingOffer {
         id: u64,
         address: &RemoteAddress,
         host: &DeviceId,
-        profile: Profile,
         egress: bool,
     ) -> Result<Self> {
         let code = PairingCode::generate().map_err(|error| anyhow!("{error}"))?;
@@ -64,7 +61,6 @@ impl PairingOffer {
         *slot.lock().await = Some(ActiveOffer {
             id,
             code,
-            profile,
             egress,
             requests,
         });
@@ -160,8 +156,8 @@ impl PairingRequest {
         self.device_kind
     }
 
-    /// Store the device with the offer's profile and egress grant, under `name` or the name it
-    /// suggested, and tell it the pairing succeeded.
+    /// Store the device with the offer's egress grant, under `name` or the name
+    /// it suggested, and tell it the pairing succeeded.
     pub async fn approve(self, name: Option<String>) -> Result<PairedDevice> {
         let (done, result) = oneshot::channel();
         self.answer
@@ -230,17 +226,15 @@ pub(super) async fn attempt<T: FrameIo>(
         }
     };
     // The code is used now; later attempts see it as expired.
-    let profile = offer.profile;
     let egress = offer.egress;
     let requests = offer.requests.clone();
     *guard = None;
     drop(guard);
-    decide(pending, profile, egress, requests, clients, store).await
+    decide(pending, egress, requests, clients, store).await
 }
 
 async fn decide<T: FrameIo>(
     pending: PendingHost<T>,
-    profile: Profile,
     egress: bool,
     requests: mpsc::Sender<PairingRequest>,
     clients: &Path,
@@ -269,12 +263,7 @@ async fn decide<T: FrameIo>(
         let mut clients_store = PairStore::<PairedClient>::open(clients)
             .map_err(|error| anyhow!("could not read the paired-device store: {error}"))?;
         pending
-            .approve_with_egress(
-                name.clone(),
-                paired_profile(profile),
-                egress,
-                &mut clients_store,
-            )
+            .approve_with_egress(name.clone(), egress, &mut clients_store)
             .await
             .map_err(|error| anyhow!("pairing failed: {error}"))?;
         let id = DeviceId::from_public_key(&public_key);
@@ -282,7 +271,6 @@ async fn decide<T: FrameIo>(
         Ok(PairedDevice {
             id: id.to_string(),
             label: name,
-            profile,
             paired_at: stored.and_then(|client| client.paired_at),
             kind: stored.map(|client| client.kind).unwrap_or_default(),
             last_seen: None,

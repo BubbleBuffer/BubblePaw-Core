@@ -87,7 +87,7 @@ impl Lab {
 }
 
 #[tokio::test]
-async fn attach_enforces_private_endpoint_protocol_9_profiles_and_clean_exit() {
+async fn attach_enforces_private_endpoint_protocol_9_accepts_old_fields_and_clean_exit() {
     let lab = Lab::new();
     let (data, a) = (lab.0.path().join("data"), lab.dir("a"));
     let mut cmd = lab.cmd(&data, &a, "fake/code-model", &["stdio"]);
@@ -132,7 +132,7 @@ async fn attach_enforces_private_endpoint_protocol_9_profiles_and_clean_exit() {
         async move {
             let (r, mut w) = tokio::io::split(connect(data, WAIT).await.unwrap());
             let mut lines = tokio::io::BufReader::new(r);
-            let msg = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile}});
+            let msg = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile,"remote":true}});
             w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
             let reply: Value =
                 serde_json::from_slice(&read_record_async(&mut lines).await.unwrap().unwrap())
@@ -140,18 +140,18 @@ async fn attach_enforces_private_endpoint_protocol_9_profiles_and_clean_exit() {
             (reply, lines, w)
         }
     };
-    assert_eq!(raw("owner").await.0["error"]["code"], -32602);
     let (reply, mut lines, mut w) = raw("read").await;
     assert_eq!(reply["result"]["protocol_version"], 9);
     w.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":1,"method":"config.set","params":{"key":"agents.wake_debounce_ms","value":77}})).as_bytes()).await.unwrap();
-    let refused = loop {
+    let changed = loop {
         let rec: Value =
             serde_json::from_slice(&read_record_async(&mut lines).await.unwrap().unwrap()).unwrap();
         if rec["id"] == 1 {
             break rec;
         }
     };
-    assert_eq!(refused["error"]["code"], -32003);
+    assert!(changed.get("error").is_none(), "{changed}");
+    assert_eq!(changed["result"]["applied"], "live");
     drop((w, lines));
 
     host.child
