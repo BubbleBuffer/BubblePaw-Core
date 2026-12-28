@@ -30,25 +30,25 @@ fn a_call_changes_single_tasks_in_a_fixed_order_or_nothing() -> Result<()> {
             json!({"add":[{"text":"a","start":true},"b",{"text":"c","note":"n"}]}),
             "#1 [in_progress] a\n#2 [pending] b\n#3 [pending] c\n  note: n\n0 done, 1 in progress, 2 pending",
         ),
-        // Single values without their arrays; the next task is named when none runs.
+        // Single values without their arrays; the next pending task is named unless it is listed.
         (
             json!({"finish":1,"edit":{"id":3,"note":""}}),
-            "#1 [done] a\n#3 [pending] c\n1 done, 0 in progress, 2 pending (next: #2 b)",
+            "#1 [done] a\n#3 [pending] c\n1 done, 0 in progress, 2 pending\nNext: #2 [pending] b",
         ),
         // Finishing twice is no error; a pending task finishes without a start.
         (
             json!({"finish":[1,2]}),
-            "#1 [done] a\n#2 [done] b\n2 done, 0 in progress, 1 pending (next: #3 c)",
+            "#1 [done] a\n#2 [done] b\n2 done, 0 in progress, 1 pending\nNext: #3 [pending] c",
         ),
         // Reopen.
         (
             json!({"start":[1]}),
-            "#1 [in_progress] a\n1 done, 1 in progress, 1 pending",
+            "#1 [in_progress] a\n1 done, 1 in progress, 1 pending\nNext: #3 [pending] c",
         ),
         // Later fields see what earlier ones did: 4 is added, edited, started, finished.
         (
             json!({"drop":[2],"finish":[4],"start":[4],"edit":[{"id":4,"text":"D"}],"add":{"text":"d"}}),
-            "#2 [dropped] b\n#4 [done] D\n1 done, 1 in progress, 1 pending",
+            "#2 [dropped] b\n#4 [done] D\n1 done, 1 in progress, 1 pending\nNext: #3 [pending] c",
         ),
         (
             json!({}),
@@ -75,7 +75,7 @@ fn a_call_changes_single_tasks_in_a_fixed_order_or_nothing() -> Result<()> {
 
     assert_eq!(
         invoke(&store, &sid, json!({"add":["new"],"reset":true}))?,
-        "#1 [pending] new\n0 done, 0 in progress, 1 pending (next: #1 new)"
+        "#1 [pending] new\n0 done, 0 in progress, 1 pending"
     );
     let text = |history| after_compaction(store.clone())(&sid, history);
     assert!(text(true)?.unwrap().contains("history_read"));

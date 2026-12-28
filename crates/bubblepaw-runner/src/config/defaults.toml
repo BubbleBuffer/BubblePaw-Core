@@ -5,6 +5,8 @@ fallbacks = []
 [agent]
 execution_mode = "native"
 toolset = "all"
+todo_remind_missing = 5
+todo_remind_stale = 10
 [storage]
 data_dir = ""
 finished_event_retention_hours = 24

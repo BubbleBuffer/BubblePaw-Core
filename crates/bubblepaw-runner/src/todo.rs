@@ -1,8 +1,11 @@
 //! The task list of a chat: host state the model changes task by task. It is not
 //! part of the system prompt; it returns to the model after a compaction.
+use crate::todo_reminders::TodoReminders;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
-use bubblepaw_core::{Store, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult};
+use bubblepaw_core::{
+    Reminder, Store, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, sync::Arc};
@@ -11,7 +14,7 @@ pub const MAX_TODO_ITEMS: usize = 50;
 const MAX_TEXT_BYTES: usize = 400;
 /// The limit of the whole-list form, which older chats still call.
 const MAX_LIST_TEXT_BYTES: usize = 1024;
-const DESCRIPTION: &str = "Maintain this chat's task list, which returns when older messages are summarized. Pass any of these fields; they apply in this order in one transaction: reset (true clears the list and restarts the numbers; use it for a new unrelated request), add ([{text, start?: true, note?}]), edit ([{id, text?, note?}]; an empty note clears it), start ([id]; reopens finished tasks), finish ([id]), drop ([id]). Start and finish record each task's message range, so batch updates with your other tool calls as work begins and ends, e.g. {finish:[1],start:[2]}. Use note for brief decisions or findings to keep. Returns the changed tasks and counts; pass {} for the whole list. At most 50 tasks, 400 bytes per text or note.";
+const DESCRIPTION: &str = "Maintain this chat's task list, which returns when older messages are summarized. Pass any of these fields; they apply in this order in one transaction: reset (true clears the list and restarts the numbers; use it for a new unrelated request), add ([{text, start?: true, note?}]), edit ([{id, text?, note?}]; an empty note clears it), start ([id]; reopens finished tasks), finish ([id]), drop ([id]). Start and finish record each task's message range, so batch updates with your other tool calls as work begins and ends, e.g. {finish:[1],start:[2]}. Use note for brief decisions or findings to keep. Returns the changed tasks, the counts and the next pending task; pass {} for the whole list. At most 50 tasks, 400 bytes per text or note.";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -73,7 +76,7 @@ impl TodoItem {
         }
     }
     /// The task as the model reads it: one line, and its note on a second one.
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let range = match (self.from, self.to) {
             (Some(from), Some(to)) => format!(" (messages {from}..{to})"),
             (Some(from), None) => format!(" (messages {from}..)"),
@@ -106,18 +109,6 @@ fn counts(items: &[TodoItem]) -> String {
         count(TodoStatus::InProgress),
         count(TodoStatus::Pending)
     )
-}
-
-/// The counts, and what comes next when no task is in progress.
-fn summary(items: &[TodoItem]) -> String {
-    let mut summary = counts(items);
-    let idle = !items
-        .iter()
-        .any(|item| item.status == TodoStatus::InProgress);
-    if idle && let Some(next) = items.iter().find(|item| item.status == TodoStatus::Pending) {
-        summary.push_str(&format!(" (next: #{} {})", next.id, one_line(&next.text)));
-    }
-    summary
 }
 
 fn decode(stored: Option<Value>) -> Result<Vec<TodoItem>> {
@@ -325,7 +316,12 @@ impl Change {
                 }
             );
         }
-        Ok(answer + &summary(items))
+        answer.push_str(&counts(items));
+        let next = items.iter().find(|item| item.status == TodoStatus::Pending);
+        if let Some(next) = next.filter(|next| !changed.contains(&next.id)) {
+            answer.push_str(&format!("\nNext: {}", next.line()));
+        }
+        Ok(answer)
     }
 }
 
@@ -378,7 +374,7 @@ fn call(store: &Store, context: &ToolContext, input: Value) -> Result<String> {
     let session = &context.session_id;
     if change.is_empty() {
         let items = list(store, session)?;
-        return Ok(lines(&items) + &summary(&items));
+        return Ok(lines(&items) + &counts(&items));
     }
     let message = match context.model_message_id() {
         Some(id) => store.message_index(session, id)?,
@@ -427,10 +423,21 @@ fn replace(store: &Store, context: &ToolContext, tasks: Value) -> Result<String>
 }
 
 pub fn register(registry: &mut ToolRegistry, store: Store) -> Result<()> {
-    registry.register_host(Arc::new(TodoTool(store)))
+    register_with(registry, store, None)
 }
 
-struct TodoTool(Store);
+pub(crate) fn register_with(
+    registry: &mut ToolRegistry,
+    store: Store,
+    reminders: Option<TodoReminders>,
+) -> Result<()> {
+    registry.register_host(Arc::new(TodoTool { store, reminders }))
+}
+
+struct TodoTool {
+    store: Store,
+    reminders: Option<TodoReminders>,
+}
 #[async_trait]
 impl Tool for TodoTool {
     fn definition(&self) -> ToolDefinition {
@@ -462,11 +469,16 @@ impl Tool for TodoTool {
         },"additionalProperties":false}))
     }
 
+    fn take_reminders(&self, session: &str) -> Vec<Reminder> {
+        let due = self.reminders.as_ref().and_then(|own| own.due(session));
+        due.into_iter().collect()
+    }
+
     async fn invoke(&self, context: ToolContext, input: Value) -> Result<ToolResult> {
         if context.cancellation.is_cancelled() {
             return Ok(ToolResult::error("Execution cancelled"));
         }
-        Ok(match call(&self.0, &context, input) {
+        Ok(match call(&self.store, &context, input) {
             Ok(answer) => ToolResult::text(answer),
             Err(error) => ToolResult::error(format!("{error:#}")),
         })

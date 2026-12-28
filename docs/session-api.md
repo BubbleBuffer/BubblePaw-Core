@@ -219,7 +219,8 @@ applied in this order in one transaction:
 A single value also counts without its array, and a bare string in `add` is a task's
 text. An unknown number fails the whole call and saves nothing. The list holds at most
 50 tasks, with 400 UTF-8 bytes per text and per note. The answer has a line for each
-changed task and one with the counts; `{}` returns the whole list and writes nothing.
+changed task, one with the counts and, unless it is already listed, one with the next
+pending task; `{}` returns the whole list and writes nothing.
 
 A stored task is `{id, text, status, note?, from?, to?}`, with status `pending`,
 `in_progress` or `done`. The core sets `from` and `to`: the 0-based indexes, as in
@@ -229,6 +230,17 @@ finished without a start has only `to`, and reopening clears `to`. `history_read
 runs to the end of the chat. Each chat has its own latest list, stored in the
 authoritative chat file. The list returns to the model after a compaction (see
 [LCM contract](lcm-contract.md#after-a-compaction)).
+
+A root chat whose model is offered `todo` directly is reminded of a missing or stale
+list. The runner counts the model's own tool calls other than `todo` since the user's
+last message, the last successful `todo` call or the last reminder. In JS mode a cell is
+one call, and a cell that calls `tools.todo` counts as a `todo` call. Without an open task
+the reminder comes after 5 calls and asks for the steps; with one it comes after 10 and
+shows up to 10 open tasks. It repeats at that interval while nothing changes. It follows
+the tool results of the step as a stored message `<harness kind="todo_reminder:...">`,
+so earlier messages stay unchanged, and it never blocks a call or the final answer.
+[Two settings](config.md#task-list-reminders) change the numbers. The default
+instructions name `todo` only when the model is offered it.
 
 Chats that declared the tool earlier call `{items: [{text, status}]}`. That form
 replaces the whole list, numbers it from 1 without message indexes and returns the

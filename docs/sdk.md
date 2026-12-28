@@ -415,7 +415,7 @@ model adds, edits, starts, finishes and drops single tasks; the fields and the
 stored task shape are in [session API](session-api.md#todo-and-questions-built-2026-10-15).
 The latest list per chat is host state under the key `todo`. It is not part of the
 system prompt; with `HostBuilder::summarize` it returns to the model after a
-compaction.
+compaction. An SDK host sends no reminders of a missing or stale list.
 `Host::todo(session_id)` (or `todo::list(&store, session_id)`) reads it, empty
 when none was set. Each change emits `EventKind::HostStateChanged { key:
 "todo", value }` with the bare item array. In native mode the tool is a model
