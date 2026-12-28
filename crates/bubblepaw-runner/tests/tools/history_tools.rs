@@ -217,9 +217,9 @@ async fn episode_index_search_id_lookup_forks_and_js_readonly() {
     let search = f.c("history_search", json!({"query":"match"})).await;
     let m = &search["matches"];
     assert!(
-        m[0]["chapter_id"] == legacy_id
+        m[0]["chapter_id"].is_null()
             && m[1]["episode_id"] == ep1
-            && m[3]["chapter_id"].is_null()
+            && m[3]["chapter_id"] == legacy_id
     );
     assert!(
         f.err(&f.session, "history_read", json!({"episode":ep1,"from":0}))

@@ -1,6 +1,7 @@
 mod codemode_runtime;
 mod command_template;
 mod exec_jobs;
+mod history_search;
 mod mcp;
 mod native_effects;
 mod scratchpads;

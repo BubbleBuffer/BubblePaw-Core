@@ -231,7 +231,8 @@ finished without a start, or started and finished in one call, takes the latest
 earlier `from` or `to` of the list as its `from`, or only `to` when there is none;
 reopening clears `to` and finishing again keeps the original `from`. `history_read` and
 `history_search` take `task: <number>` and stay within that range; an unfinished task
-runs to the end of the chat. Each chat has its own latest list, stored in the
+runs to the end of the chat. `history_search` matches stored episode summaries as well
+as messages, newest first, with filters applied to summaries by range overlap. Each chat has its own latest list, stored in the
 authoritative chat file. The list returns to the model after a compaction (see
 [LCM contract](lcm-contract.md#after-a-compaction)).
 
