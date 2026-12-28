@@ -26,12 +26,13 @@ enum ControlKind {
     ChecklistItem,
 }
 
-fn node_kind(kind: &str) -> Option<ControlKind> {
-    match kind {
+fn node_kind(node: &Value) -> Option<ControlKind> {
+    match node.get("type").and_then(Value::as_str)? {
         "toggle" => Some(ControlKind::Toggle),
         "choice" => Some(ControlKind::Choice),
         "field" => Some(ControlKind::Field),
         "button" => Some(ControlKind::Button),
+        "tile" if panel::tappable(node) => Some(ControlKind::Button),
         _ => None,
     }
 }
@@ -52,10 +53,7 @@ fn item_control(node: &Value, id: &str) -> Option<(usize, ControlKind)> {
 
 fn find_control_mut<'a>(value: &'a mut Value, id: &str) -> Option<(&'a mut Value, ControlKind)> {
     if value.get("id").and_then(Value::as_str) == Some(id)
-        && let Some(kind) = value
-            .get("type")
-            .and_then(Value::as_str)
-            .and_then(node_kind)
+        && let Some(kind) = node_kind(value)
     {
         return Some((value, kind));
     }
@@ -220,7 +218,7 @@ fn button_message(panel: &mut Value, control: &str) -> Result<String, HostError>
         let (node, _) = find_control_mut(panel, control)
             .ok_or_else(|| HostError::invalid(format!("unknown control \"{control}\" in panel")))?;
         ensure_enabled(node, control)?;
-        // A tappable list item is a button named by its title.
+        // A tappable list item or tile is a button named by its title.
         let label = node
             .get("label")
             .or_else(|| node.get("title"))

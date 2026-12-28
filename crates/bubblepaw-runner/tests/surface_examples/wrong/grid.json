@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "grid",
+      "fallback": "Missing children"
+    },
+    {
+      "type": "grid",
+      "children": "two",
+      "fallback": "Children are not a list"
+    }
+  ]
+}

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bubblepaw_core::{Store, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const HOST_STATE_PREFIX: &str = "panel:";
@@ -14,26 +14,210 @@ const MAX_TITLE_CHARS: usize = 80;
 const MAX_SURFACE_BYTES: usize = 48 * 1024;
 const MAX_SURFACE_DEPTH: usize = 8;
 const MAX_SURFACE_NODES: usize = 500;
-const KNOWN_TYPES: [&str; 18] = [
-    "section",
-    "row",
-    "card",
-    "list",
-    "facts",
-    "text",
-    "notice",
-    "empty",
-    "progress",
-    "chart",
-    "table",
-    "checklist",
-    "actions",
-    "toggle",
-    "choice",
-    "field",
-    "button",
-    "status",
+/// Columns and rows a table can have in the app.
+const TABLE_COLUMNS: std::ops::RangeInclusive<usize> = 1..=8;
+const MAX_TABLE_ROWS: usize = 200;
+
+/// What a field must hold. Only fields the app cannot draw a part without are
+/// listed; it ignores a wrong optional field or an unknown styling word.
+enum Need {
+    Text,
+    TextOrNumber,
+    Number,
+    Bool,
+    Any,
+    Node,
+    Button,
+    List(&'static Need),
+    Object(&'static [Field]),
+    Optional(&'static Need),
+}
+type Field = (&'static str, Need);
+
+use Need::{Any, Bool, Button, List, Node, Number, Object, Optional, Text, TextOrNumber};
+
+static PARTS: [(&str, &[Field]); 22] = [
+    ("section", &[("title", Text), ("children", List(&Node))]),
+    ("row", &[("label", Text)]),
+    ("card", &[("children", List(&Node))]),
+    ("grid", &[("children", List(&Node))]),
+    ("split", &[("main", List(&Node)), ("side", List(&Node))]),
+    ("stat", &[("label", Text), ("value", TextOrNumber)]),
+    ("tile", &[("id", Text), ("title", Text)]),
+    (
+        "list",
+        &[(
+            "items",
+            List(&Object(&[
+                ("id", Text),
+                ("title", Text),
+                ("actions", Optional(&List(&Button))),
+            ])),
+        )],
+    ),
+    (
+        "facts",
+        &[(
+            "items",
+            List(&Object(&[("label", Text), ("value", TextOrNumber)])),
+        )],
+    ),
+    ("text", &[("text", Text)]),
+    ("notice", &[("title", Text)]),
+    ("empty", &[("title", Text)]),
+    ("progress", &[]),
+    ("chart", &[("values", List(&Number))]),
+    (
+        "table",
+        &[
+            ("columns", List(&Object(&[("label", Text)]))),
+            ("rows", List(&List(&TextOrNumber))),
+        ],
+    ),
+    (
+        "checklist",
+        &[("items", List(&Object(&[("id", Text), ("label", Text)])))],
+    ),
+    ("actions", &[("children", List(&Button))]),
+    ("toggle", &[("id", Text), ("value", Bool)]),
+    (
+        "choice",
+        &[
+            ("id", Text),
+            ("options", List(&Object(&[("label", Text), ("value", Any)]))),
+        ],
+    ),
+    ("field", &[("id", Text), ("value", TextOrNumber)]),
+    (
+        "button",
+        &[
+            ("id", Text),
+            ("label", Text),
+            (
+                "confirm",
+                Optional(&Object(&[("title", Text), ("confirmLabel", Text)])),
+            ),
+        ],
+    ),
+    ("status", &[("text", Text)]),
 ];
+
+impl Need {
+    fn expected(&self) -> &'static str {
+        match self {
+            Text => "text",
+            TextOrNumber => "text or a number",
+            Number => "a number",
+            Bool => "true or false",
+            Any => "a value",
+            Node => "a node",
+            Button => "a button node",
+            List(Node) => "a list of nodes",
+            List(Button) => "a list of button nodes",
+            List(_) => "a list",
+            Object(_) => "an object",
+            Optional(need) => need.expected(),
+        }
+    }
+
+    /// Refuses a missing or wrong value, naming its path in the surface.
+    fn check(&self, value: Option<&Value>, path: &str) -> Result<()> {
+        let value = value.filter(|value| !value.is_null());
+        if let Optional(need) = self {
+            return value.map_or(Ok(()), |value| need.check(Some(value), path));
+        }
+        let Some(value) = value else {
+            bail!("{path}: {} is missing", self.expected());
+        };
+        match (self, value) {
+            (Any, _)
+            | (Text | TextOrNumber, Value::String(_))
+            | (Number | TextOrNumber, Value::Number(_))
+            | (Bool, Value::Bool(_)) => {}
+            (List(need), Value::Array(items)) => {
+                for (index, item) in items.iter().enumerate() {
+                    need.check(Some(item), &format!("{path}[{index}]"))?;
+                }
+            }
+            (Object(fields), Value::Object(object)) => check_fields(fields, object, path)?,
+            (Node, Value::Object(object)) => {
+                part(object, path)?;
+            }
+            (Button, Value::Object(object)) => {
+                let (kind, _) = part(object, path)?;
+                ensure!(
+                    *kind == "button",
+                    "{path}: expected {}, got a {kind} node",
+                    self.expected()
+                );
+            }
+            _ => {
+                let got = match value {
+                    Value::String(_) => "text",
+                    Value::Number(_) => "a number",
+                    Value::Bool(_) => "true or false",
+                    Value::Array(_) => "a list",
+                    _ => "an object",
+                };
+                bail!("{path}: expected {}, got {got}", self.expected());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_fields(fields: &[Field], object: &Map<String, Value>, path: &str) -> Result<()> {
+    for (name, need) in fields {
+        need.check(object.get(*name), &format!("{path}.{name}"))?;
+    }
+    Ok(())
+}
+
+/// The known part a node's `type` names.
+fn part(
+    object: &Map<String, Value>,
+    path: &str,
+) -> Result<&'static (&'static str, &'static [Field])> {
+    let kind = object.get("type").and_then(Value::as_str);
+    if let Some(part) = PARTS.iter().find(|(name, _)| Some(*name) == kind) {
+        return Ok(part);
+    }
+    let problem = match kind {
+        Some(kind) => format!("unknown node type \"{kind}\""),
+        None => "a node type is missing".to_owned(),
+    };
+    let known = PARTS.map(|(name, _)| name).join(", ");
+    bail!("{path}.type: {problem}; known types: {known}")
+}
+
+/// A table whose rows don't fit its columns is not drawn at all.
+fn check_table(object: &Map<String, Value>, path: &str) -> Result<()> {
+    let list = |name| object.get(name).and_then(Value::as_array);
+    let (Some(columns), Some(rows)) = (list("columns"), list("rows")) else {
+        return Ok(());
+    };
+    ensure!(
+        TABLE_COLUMNS.contains(&columns.len()),
+        "{path}.columns: expected {} to {} columns, got {}",
+        TABLE_COLUMNS.start(),
+        TABLE_COLUMNS.end(),
+        columns.len()
+    );
+    ensure!(
+        rows.len() <= MAX_TABLE_ROWS,
+        "{path}.rows: expected at most {MAX_TABLE_ROWS} rows, got {}",
+        rows.len()
+    );
+    for (index, row) in rows.iter().enumerate() {
+        let cells = row.as_array().map_or(0, Vec::len);
+        ensure!(
+            cells == columns.len(),
+            "{path}.rows[{index}]: expected {} cells, one per column, got {cells}",
+            columns.len()
+        );
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,9 +248,9 @@ pub(crate) fn valid_id(id: &str) -> bool {
     true
 }
 
-/// Whether a list item reports a tap, which makes its id a control id.
-pub(crate) fn tappable(item: &Value) -> bool {
-    item.get("tappable") == Some(&Value::Bool(true))
+/// Whether a list item or tile reports a tap, which makes its id a control id.
+pub(crate) fn tappable(value: &Value) -> bool {
+    value.get("tappable") == Some(&Value::Bool(true))
 }
 
 pub(crate) fn state_key(id: &str) -> String {
@@ -89,99 +273,84 @@ fn open_panel_count(store: &Store, session: &str) -> Result<usize> {
 #[derive(Default)]
 struct SurfaceCheck {
     nodes: usize,
-    controls: BTreeSet<String>,
+    /// Each control id with the path of the part that has it.
+    controls: BTreeMap<String, String>,
 }
 
 impl SurfaceCheck {
-    fn add_control(&mut self, id: &str) -> Result<()> {
+    fn control(&mut self, control: &Value, path: &str) -> Result<()> {
+        let id = control
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         ensure!(
-            self.controls.insert(id.to_owned()),
-            "panel control id \"{id}\" must be unique in the panel"
+            !id.trim().is_empty(),
+            "{path}.id: a control id must be nonempty text"
         );
+        if let Some(first) = self.controls.insert(id.to_owned(), path.to_owned()) {
+            bail!(
+                "{path}.id: control id \"{id}\" is already used by {first}; it must be unique in the panel"
+            );
+        }
         Ok(())
     }
 
-    fn control_id(value: Option<&Value>) -> Result<String> {
-        let Some(id) = value.and_then(Value::as_str) else {
-            bail!("panel control id must be a nonempty string");
-        };
-        ensure!(
-            !id.trim().is_empty(),
-            "panel control id must be a nonempty string"
-        );
-        Ok(id.to_owned())
-    }
-
-    fn node(&mut self, object: &Map<String, Value>, depth: usize) -> Result<()> {
+    fn node(
+        &mut self,
+        node: &Value,
+        object: &Map<String, Value>,
+        path: &str,
+        depth: usize,
+    ) -> Result<()> {
         ensure!(
             depth <= MAX_SURFACE_DEPTH,
-            "panel surface exceeds the maximum node depth of {MAX_SURFACE_DEPTH}; flatten nested children"
+            "{path}: exceeds the maximum node depth of {MAX_SURFACE_DEPTH}; flatten nested children"
         );
         self.nodes += 1;
         ensure!(
             self.nodes <= MAX_SURFACE_NODES,
-            "panel surface has more than {MAX_SURFACE_NODES} nodes; split or shorten the panel"
+            "{path}: the panel has more than {MAX_SURFACE_NODES} nodes; split or shorten the panel"
         );
-        let Some(kind) = object.get("type").and_then(Value::as_str) else {
-            bail!(
-                "each panel node needs a string \"type\"; known types: {}",
-                KNOWN_TYPES.join(", ")
-            );
-        };
-        ensure!(
-            KNOWN_TYPES.contains(&kind),
-            "unknown panel node type \"{kind}\"; known types: {}",
-            KNOWN_TYPES.join(", ")
-        );
-        match kind {
-            "toggle" | "choice" | "field" | "button" => {
-                let id = Self::control_id(object.get("id"))?;
-                self.add_control(&id)?;
-            }
-            "checklist" => {
-                if let Some(items) = object.get("items").and_then(Value::as_array) {
-                    for item in items {
-                        if let Some(item) = item.as_object() {
-                            let id = Self::control_id(item.get("id"))?;
-                            self.add_control(&id)?;
-                        }
-                    }
-                }
-            }
-            "list" => {
-                if let Some(items) = object.get("items").and_then(Value::as_array) {
-                    for item in items.iter().filter(|item| tappable(item)) {
-                        let id = Self::control_id(item.get("id"))?;
-                        self.add_control(&id)?;
+        let (kind, fields) = part(object, path)?;
+        check_fields(fields, object, path)?;
+        match *kind {
+            "toggle" | "choice" | "field" | "button" => self.control(node, path)?,
+            "tile" if tappable(node) => self.control(node, path)?,
+            "table" => check_table(object, path)?,
+            "checklist" | "list" => {
+                let items = object.get("items").and_then(Value::as_array);
+                for (index, item) in items.into_iter().flatten().enumerate() {
+                    if *kind == "checklist" || tappable(item) {
+                        self.control(item, &format!("{path}.items[{index}]"))?;
                     }
                 }
             }
             _ => {}
         }
-        for value in object.values() {
-            self.value(value, depth)?;
+        self.fields(object, path, depth)
+    }
+
+    fn fields(&mut self, object: &Map<String, Value>, path: &str, depth: usize) -> Result<()> {
+        for (name, value) in object {
+            self.value(value, &format!("{path}.{name}"), depth)?;
         }
         Ok(())
     }
 
-    fn value(&mut self, value: &Value, depth: usize) -> Result<()> {
+    fn value(&mut self, value: &Value, path: &str, depth: usize) -> Result<()> {
         match value {
             Value::Object(object) if object.contains_key("type") => {
-                self.node(object, depth + 1)?;
+                self.node(value, object, path, depth + 1)
             }
-            Value::Object(object) => {
-                for child in object.values() {
-                    self.value(child, depth)?;
-                }
-            }
+            Value::Object(object) => self.fields(object, path, depth),
             Value::Array(items) => {
-                for item in items {
-                    self.value(item, depth)?;
+                for (index, item) in items.iter().enumerate() {
+                    self.value(item, &format!("{path}[{index}]"), depth)?;
                 }
+                Ok(())
             }
-            _ => {}
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -193,21 +362,15 @@ fn validate_surface(surface: &Value) -> Result<()> {
         object.get("v") == Some(&json!(1)),
         "panel surface.v must be 1"
     );
-    let children = object
-        .get("children")
-        .and_then(Value::as_array)
-        .context("panel surface must have a children array")?;
     let encoded = serde_json::to_string(surface)?;
     ensure!(
         encoded.len() <= MAX_SURFACE_BYTES,
         "panel surface is {} bytes serialized; keep it at most 48 KiB",
         encoded.len()
     );
-    let mut check = SurfaceCheck::default();
-    for child in children {
-        check.value(child, 0)?;
-    }
-    Ok(())
+    let children = object.get("children").unwrap_or(&Value::Null);
+    List(&Node).check(Some(children), "children")?;
+    SurfaceCheck::default().value(children, "children", 0)
 }
 
 pub fn replace(store: &Store, context: &ToolContext, input: Value) -> Result<Value> {
@@ -265,7 +428,7 @@ impl Tool for PanelTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "panel".into(),
-            description: "Show a small interactive panel in this chat from JSON, or close it with surface null. Node types and fields: section{title, action?, children}; row{label, description?, trailing?}; card{title?, detail?, children}; list{items:[{id,title,detail?,tappable?,actions}], empty?}; facts{items:[{label,value,copy?}]}; text{text,tone? normal|muted|danger}; notice{tone info|warning|danger,title,message?,action?}; empty{title,message?,action?}; progress{value? 0..1,label?}; chart{values,label?,value?,style? line|bars}; table{columns:[{label,align? start|end}],rows of text cells}; checklist{items:[{id,label,detail?,checked?}]}; actions{children}; toggle{id,value,label?,enabled?}; choice{id,value?,options:[{value,label}],style? segmented|menu,enabled?}; field{id,value,label?,placeholder?,enabled?}; button{id,label,kind? primary|secondary|quiet|danger,enabled?,confirm? {title,message?,confirmLabel}}; status{text,tone neutral|good|warning|danger}. Control ids must be nonempty and unique; at most 8 open panels, 48 KiB, depth 8 and 500 nodes. Example: {\"v\":1,\"children\":[{\"type\":\"toggle\",\"id\":\"sync\",\"label\":\"Sync\",\"value\":true},{\"type\":\"actions\",\"children\":[{\"type\":\"button\",\"id\":\"apply\",\"label\":\"Apply\"}]}]}. A press of a button or a tappable list item returns to you as a message with the current values.".into(),
+            description: "Show a small interactive panel in this chat from JSON, or close it with surface null. Put things that go side by side in a grid instead of a long column; the app picks the columns. Node types and fields: grid{children}; split{main, side} two node lists, side goes with main, like a form and its summary; stat{label,value,detail?,status?,tone?} one number; tile{id,title,detail?,status?,tappable?,tone?,wide?} one thing, tappable to open or pick it; card{title?,detail?,children,tone?,wide?}; section{title, action?, children}; row{label, description?, trailing?}; list{items:[{id,title,detail?,tappable?,actions}], empty?}; facts{items:[{label,value,copy?}]}; text{text,tone? normal|muted|danger}; notice{tone info|warning|danger,title,message?,action?}; empty{title,message?,action?}; progress{value? 0..1,label?}; chart{values,label?,value?,style? line|bars}; table{columns:[{label,align? start|end}],rows of text cells}; checklist{items:[{id,label,detail?,checked?}]}; actions{children}; toggle{id,value,label?,enabled?}; choice{id,value?,options:[{value,label}],style? segmented|menu,enabled?}; field{id,value,label?,placeholder?,enabled?}; button{id,label,kind? primary|secondary|quiet|danger,enabled?,confirm? {title,message?,confirmLabel}}; status{text,tone neutral|good|warning|danger}. wide gives a card or tile its own row in a grid. tone? on stat, tile and card is neutral|apricot|sun|moss|sky|lilac|paw, only decoration: say a state in words, e.g. status? with a status node. fallback? on any node is the text an older app shows instead. Control ids must be nonempty and unique; at most 8 open panels, 48 KiB, depth 8 and 500 nodes. Example: {\"v\":1,\"children\":[{\"type\":\"grid\",\"fallback\":\"48 builds, 45 passed.\",\"children\":[{\"type\":\"stat\",\"label\":\"Builds\",\"value\":48},{\"type\":\"stat\",\"label\":\"Passed\",\"value\":45,\"tone\":\"moss\"},{\"type\":\"card\",\"title\":\"Per hour\",\"wide\":true,\"children\":[{\"type\":\"chart\",\"values\":[4,7,5]}]},{\"type\":\"tile\",\"id\":\"slow\",\"title\":\"Slow tests\",\"tappable\":true}]}]}. A press of a button, a tappable tile or a tappable list item returns to you as a message with the current values.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

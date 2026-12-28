@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "stat",
+      "label": "Open tasks",
+      "value": "7"
+    },
+    {
+      "type": "stat",
+      "label": "Storage",
+      "value": "18 GB",
+      "detail": "of 50 GB",
+      "status": {
+        "type": "status",
+        "text": "Plenty left",
+        "tone": "good"
+      },
+      "tone": "moss"
+    }
+  ]
+}

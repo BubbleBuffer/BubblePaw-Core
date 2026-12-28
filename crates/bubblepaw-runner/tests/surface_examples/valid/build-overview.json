@@ -1,0 +1,219 @@
+{
+  "v": 1,
+  "title": "Builds",
+  "children": [
+    {
+      "type": "grid",
+      "children": [
+        {
+          "type": "stat",
+          "label": "Builds today",
+          "value": "48",
+          "detail": "6 more than yesterday"
+        },
+        {
+          "type": "stat",
+          "label": "Passed",
+          "value": "94 %",
+          "detail": "45 of 48",
+          "status": {
+            "type": "status",
+            "text": "Good",
+            "tone": "good"
+          },
+          "tone": "moss"
+        },
+        {
+          "type": "stat",
+          "label": "Typical time",
+          "value": "3 min 12 s",
+          "detail": "20 s faster than last week",
+          "tone": "sky"
+        },
+        {
+          "type": "stat",
+          "label": "Waiting",
+          "value": "2",
+          "detail": "Longest for 4 min",
+          "status": {
+            "type": "status",
+            "text": "Busy",
+            "tone": "warning"
+          },
+          "tone": "sun"
+        },
+        {
+          "type": "card",
+          "title": "Builds per hour",
+          "detail": "The last 24 hours",
+          "wide": true,
+          "children": [
+            {
+              "type": "chart",
+              "label": "Busiest between 9 and 11",
+              "value": "48 in total",
+              "style": "bars",
+              "values": [
+                0,
+                0,
+                1,
+                0,
+                0,
+                1,
+                2,
+                3,
+                5,
+                7,
+                6,
+                4,
+                2,
+                3,
+                4,
+                3,
+                2,
+                1,
+                1,
+                1,
+                1,
+                0,
+                1,
+                0
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "split",
+      "main": [
+        {
+          "type": "list",
+          "items": [
+            {
+              "id": "build-318",
+              "title": "Faster cold start",
+              "detail": "main · 3 min 12 s",
+              "icon": "gitCommit",
+              "status": {
+                "type": "status",
+                "text": "Passed",
+                "tone": "good"
+              },
+              "actions": [],
+              "tappable": true
+            },
+            {
+              "id": "build-317",
+              "title": "Keep drafts on sign-out",
+              "detail": "drafts · 2 min 58 s",
+              "icon": "gitCommit",
+              "status": {
+                "type": "status",
+                "text": "Failed",
+                "tone": "danger"
+              },
+              "actions": [],
+              "tappable": true
+            },
+            {
+              "id": "build-316",
+              "title": "Update the icons",
+              "detail": "main · 3 min 20 s",
+              "icon": "gitCommit",
+              "status": {
+                "type": "status",
+                "text": "Passed",
+                "tone": "good"
+              },
+              "actions": [],
+              "tappable": true
+            },
+            {
+              "id": "build-315",
+              "title": "Shorter welcome",
+              "detail": "welcome · 3 min 05 s",
+              "icon": "gitCommit",
+              "status": {
+                "type": "status",
+                "text": "Passed",
+                "tone": "good"
+              },
+              "actions": [],
+              "tappable": true
+            }
+          ]
+        }
+      ],
+      "side": [
+        {
+          "type": "card",
+          "title": "Last release",
+          "children": [
+            {
+              "type": "facts",
+              "items": [
+                {
+                  "label": "Version",
+                  "value": "2.8.1"
+                },
+                {
+                  "label": "Branch",
+                  "value": "main"
+                },
+                {
+                  "label": "Size",
+                  "value": "41 MB"
+                },
+                {
+                  "label": "Commit",
+                  "value": "9f3c1ab",
+                  "copy": true
+                }
+              ]
+            },
+            {
+              "type": "actions",
+              "children": [
+                {
+                  "type": "button",
+                  "id": "release",
+                  "label": "Start a release",
+                  "kind": "primary"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "grid",
+      "children": [
+        {
+          "type": "tile",
+          "id": "open-tests",
+          "title": "Slow tests",
+          "detail": "5 tests take longer than 10 s",
+          "icon": "clock",
+          "tappable": true,
+          "tone": "apricot"
+        },
+        {
+          "type": "tile",
+          "id": "open-machines",
+          "title": "Build machines",
+          "detail": "3 in use, 1 free",
+          "icon": "server",
+          "status": {
+            "type": "status",
+            "text": "Online",
+            "tone": "good"
+          },
+          "tappable": true,
+          "tone": "lilac"
+        }
+      ]
+    }
+  ]
+}

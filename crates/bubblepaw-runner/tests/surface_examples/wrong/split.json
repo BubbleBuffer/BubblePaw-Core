@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "children": [
+    {
+      "type": "split",
+      "main": [],
+      "fallback": "Missing side"
+    },
+    {
+      "type": "split",
+      "side": [],
+      "fallback": "Missing main"
+    },
+    {
+      "type": "split",
+      "main": {
+        "type": "text",
+        "text": "One"
+      },
+      "side": [],
+      "fallback": "Main is not a list"
+    }
+  ]
+}

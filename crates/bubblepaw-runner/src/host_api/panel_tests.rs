@@ -123,7 +123,12 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
             {"type": "toggle", "id": "sync", "label": "Sync", "value": true},
             {"type": "choice", "id": "theme", "value": "dark", "options":
                 [{"value": "light", "label": "Light"}, {"value": "dark", "label": "Dark"}]},
-            {"type": "field", "id": "name", "value": "Ada"},
+            {"type": "split",
+                "main": [{"type": "grid", "children": [
+                    {"type": "tile", "id": "slow", "title": "Slow tests", "tappable": true},
+                    {"type": "tile", "id": "plain", "title": "Plain"}
+                ]}],
+                "side": [{"type": "field", "id": "name", "value": "Ada"}]},
             {"type": "checklist", "items": [{"id": "lint", "label": "Lint", "checked": true}]},
             {"type": "actions", "children": [
                 {"type": "button", "id": "apply", "label": "Apply\nnow", "value": "yes"}
@@ -140,7 +145,11 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
         json!({"id": "settings", "title": "Settings\nNow", "surface": surface}),
     )?;
     let before = store.host_state(&session, "panel:settings")?;
-    for (control, value) in [("apply", json!("no")), ("still", Value::Null)] {
+    for (control, value) in [
+        ("apply", json!("no")),
+        ("still", Value::Null),
+        ("plain", Value::Null),
+    ] {
         assert!(
             call(&ctx, &session, "settings", control, value)
                 .await
@@ -166,17 +175,27 @@ async fn panel_act_button_delivers_one_message_with_values() -> Result<()> {
         user[0].text(),
         "Panel \"Settings Now\" (settings): pressed \"Apply now\" (apply).\nValues: {\"lint\":true,\"name\":\"Ada\",\"sync\":true,\"theme\":\"dark\"}"
     );
-    call(&ctx, &session, "settings", "open", Value::Null).await?;
-    dispatch(
-        &ctx,
-        Profile::Full,
-        "run.wait",
-        json!({"session_id": session}),
-    )
-    .await?;
-    assert!(store.messages(&session)?.iter().any(|message| {
-        message.role == Role::User && message.text().contains("pressed \"Open\" (open)")
-    }));
+    for (control, title) in [("open", "Open"), ("slow", "Slow tests")] {
+        call(&ctx, &session, "settings", control, Value::Null).await?;
+        dispatch(
+            &ctx,
+            Profile::Full,
+            "run.wait",
+            json!({"session_id": session}),
+        )
+        .await?;
+        let pressed = format!(
+            "Panel \"Settings Now\" (settings): pressed \"{title}\" ({control}).\nValues: {{\"lint\":true,\"name\":\"Ada\",\"sync\":true,\"theme\":\"dark\"}}"
+        );
+        let sent = store.messages(&session)?;
+        assert_eq!(
+            sent.iter()
+                .filter(|message| message.role == Role::User && message.text() == pressed)
+                .count(),
+            1,
+            "{control}"
+        );
+    }
     assert_eq!(store.host_state(&session, "panel:settings")?, before);
     Ok(())
 }
