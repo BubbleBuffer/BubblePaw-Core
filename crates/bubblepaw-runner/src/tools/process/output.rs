@@ -1,4 +1,4 @@
-use super::{REPLY_BYTES, RETAIN_BYTES};
+use super::RETAIN_BYTES;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -85,7 +85,7 @@ impl Output {
         }
     }
 
-    pub(super) fn since(&mut self, cursor: u64) -> Result<(String, Value)> {
+    pub(super) fn since(&mut self, cursor: u64, limit: usize) -> Result<(String, Value)> {
         ensure!(
             cursor <= self.total,
             "output cursor exceeds captured stream length"
@@ -105,10 +105,10 @@ impl Output {
         }
         let available = retained.iter().map(|(from, to)| to - from).sum::<u64>();
         // Reserve space for visible omission markers without expanding the reply.
-        let payload_budget = if available > REPLY_BYTES as u64 || available < self.total - cursor {
-            REPLY_BYTES - 256
+        let payload_budget = if available > limit as u64 || available < self.total - cursor {
+            limit - 256
         } else {
-            REPLY_BYTES
+            limit
         } as u64;
         let mut selected = Vec::new();
         if available <= payload_budget {
