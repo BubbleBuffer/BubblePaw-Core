@@ -159,7 +159,7 @@ async fn remote_callers_choose_and_inspect_cloudflared_in_direct_and_attached_se
         assert_eq!(info["checked"], true, "attached={attached}: {info}");
         assert_eq!(info["info"]["chosen"], true, "attached={attached}: {info}");
         assert_eq!(
-            Path::new(info["info"]["path"].as_str().unwrap()),
+            Path::new(info["info"]["path"].as_str().unwrap()).canonicalize()?,
             fake.program.canonicalize()?,
             "attached={attached}"
         );

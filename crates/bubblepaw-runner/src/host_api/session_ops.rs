@@ -14,7 +14,7 @@ pub fn open(ctx: &HostCtx, input: OpenParams) -> Result<OpenResult, HostError> {
         .map_err(|e| HostError::invalid(e.to_string()))?;
     let root = input.parent_session_id.is_none();
     let requested = match (&input.workspace, &input.parent_session_id) {
-        (Some(path), None) => Some(open_workspace(ctx, path)?),
+        (Some(path), None) => Some(open_workspace(path)?),
         _ => None,
     };
     let workspace = requested.as_deref().unwrap_or(&ctx.workspace);
@@ -46,7 +46,7 @@ pub fn open(ctx: &HostCtx, input: OpenParams) -> Result<OpenResult, HostError> {
     Ok(session)
 }
 /// The canonical directory a new root session opens in.
-fn open_workspace(ctx: &HostCtx, path: &std::path::Path) -> Result<PathBuf, HostError> {
+fn open_workspace(path: &std::path::Path) -> Result<PathBuf, HostError> {
     path.canonicalize()
         .ok()
         .filter(|path| path.is_dir())

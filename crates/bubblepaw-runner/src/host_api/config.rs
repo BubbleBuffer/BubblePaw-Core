@@ -156,23 +156,23 @@ fn settings_list(ctx: &HostCtx, key: Option<&str>) -> Result<Option<Value>, Host
     )))
 }
 pub async fn set(ctx: &HostCtx, input: ConfigSetParams) -> Result<Value, HostError> {
-    if input.key == "remote" || input.key == "remote.cloudflared" {
-        if input.key == "remote.cloudflared" && !input.value.is_null() {
-            let path =
-                PathBuf::from(input.value.as_str().ok_or_else(|| {
-                    HostError::invalid("remote.cloudflared must be a path or null")
-                })?);
-            let paths = ctx
-                .store
-                .data_dir()
-                .map(crate::remote::RemotePaths::in_data_dir)
-                .ok_or_else(|| {
-                    HostError::unavailable("Remote settings need a persistent data directory")
-                })?;
-            crate::remote::cloudflared_info(&path, &paths)
-                .await
-                .map_err(|error| HostError::invalid(error.to_string()))?;
-        }
+    if input.key == "remote.cloudflared" && !input.value.is_null() {
+        let path = PathBuf::from(
+            input
+                .value
+                .as_str()
+                .ok_or_else(|| HostError::invalid("remote.cloudflared must be a path or null"))?,
+        );
+        let paths = ctx
+            .store
+            .data_dir()
+            .map(crate::remote::RemotePaths::in_data_dir)
+            .ok_or_else(|| {
+                HostError::unavailable("Remote settings need a persistent data directory")
+            })?;
+        crate::remote::cloudflared_info(&path, &paths)
+            .await
+            .map_err(|error| HostError::invalid(error.to_string()))?;
     }
     let setup = ctx
         .providers
