@@ -168,6 +168,8 @@ mod lcm_runner_tests;
 #[cfg(feature = "host")]
 pub mod todo;
 #[cfg(feature = "host")]
+mod todo_change;
+#[cfg(feature = "host")]
 mod todo_reminders;
 #[cfg(feature = "host")]
 pub mod tools;

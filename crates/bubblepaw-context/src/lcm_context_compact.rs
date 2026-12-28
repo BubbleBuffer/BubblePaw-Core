@@ -30,9 +30,7 @@ impl LcmContext {
         let mut config = self.config_for_request(session, &request);
         let original_threshold = config.threshold();
         if let Some((tokens, bytes)) = pressure {
-            config.threshold_cap = original_threshold
-                .saturating_sub(tokens)
-                .saturating_add(config.lcm.output_reserve_tokens);
+            config.pressure_tokens = tokens;
             config.max_request_bytes = config.max_request_bytes.saturating_sub(bytes);
             ensure!(
                 config.threshold() > 0,

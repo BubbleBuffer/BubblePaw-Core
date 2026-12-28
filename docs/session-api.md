@@ -227,7 +227,9 @@ pending task; `{}` returns the whole list and writes nothing.
 A stored task is `{id, text, status, note?, from?, to?}`, with status `pending`,
 `in_progress` or `done`. The core sets `from` and `to`: the 0-based indexes, as in
 `history_read`, of the messages whose calls started and finished the task. A task
-finished without a start has only `to`, and reopening clears `to`. `history_read` and
+finished without a start, or started and finished in one call, takes the latest
+earlier `from` or `to` of the list as its `from`, or only `to` when there is none;
+reopening clears `to` and finishing again keeps the original `from`. `history_read` and
 `history_search` take `task: <number>` and stay within that range; an unfinished task
 runs to the end of the chat. Each chat has its own latest list, stored in the
 authoritative chat file. The list returns to the model after a compaction (see
