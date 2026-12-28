@@ -273,7 +273,7 @@ async fn stream_errors_classify_drops_error_events_and_disabled_tools() {
 
     // Chat stream rejects tool calls while tools are disabled.
     let body = chat_body(&[
-        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"workspace_read","arguments":"{}"}}]}}]}),
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"workspace_read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
     ]);
     let provider =
         ChatCompletionsProvider::api_key("synthetic-key", raw_server(body, false).await).unwrap();
