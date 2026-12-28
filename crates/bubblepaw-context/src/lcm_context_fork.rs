@@ -173,11 +173,13 @@ impl LcmContext {
                 }
             }
         }
+        // Requests carry the model-facing form; the store also keeps `details`.
         let mut exact = true;
         snapshot.walk(
             first_index,
             (captured_end + 1).min(last_index + 1),
             |index, message| {
+                let message = message.without_details();
                 exact &= source.get(&index).is_some_and(|saved| **saved == message);
                 Ok(())
             },
@@ -186,7 +188,7 @@ impl LcmContext {
             return Ok(None);
         }
         snapshot.walk(captured_end + 1, last_index + 1, |_, message| {
-            request.messages.push(message);
+            request.messages.push(message.without_details());
             Ok(())
         })?;
         if !complete_tool_groups(&request.messages) {

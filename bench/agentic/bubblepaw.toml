@@ -24,9 +24,6 @@ memory_files = false
 compact_threshold_tokens = 200000
 window_tokens = 200000
 
-[context.lcm]
-summary_input = "episode"
-
 [skills]
 enabled = false
 
