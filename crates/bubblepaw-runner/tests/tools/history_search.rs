@@ -1,6 +1,7 @@
 use crate::test_support::assert_budget;
 use bubblepaw_core::{
-    ContextEpisode, ContextSubjectChapter, Message, Role, Store, SubjectChapterStatus, ToolRegistry,
+    ContextEpisode, ContextSubjectChapter, Message, Role, Store, SubjectChapterStatus, ToolCall,
+    ToolRegistry,
 };
 use bubblepaw_runner::tools::register_history_tools;
 use serde_json::{Value, json};
@@ -208,9 +209,37 @@ async fn search_returns_summaries_and_filters_them_by_range() {
 }
 
 #[tokio::test]
+async fn earlier_searches_are_not_found() {
+    let f = Fixture::new();
+    let found = f.msg("the needle");
+    let call = Message {
+        id: "earlier-search".into(),
+        role: Role::Assistant,
+        content: vec![],
+        tool_calls: vec![ToolCall {
+            id: "search-call".into(),
+            name: "history_search".into(),
+            arguments: json!({"query": "needle"}),
+        }],
+        ..found.clone()
+    };
+    let result = Message {
+        id: "earlier-result".into(),
+        role: Role::Tool,
+        content: bubblepaw_core::text_blocks("1 match: the needle"),
+        tool_call_id: Some("search-call".into()),
+        ..found
+    };
+    f.store.append_batch(&[call, result]).unwrap();
+    let matches = f.search(json!({"query": "needle"})).await["matches"].clone();
+    assert_eq!(matches.as_array().unwrap().len(), 1);
+    assert_eq!(matches[0]["index"], 0);
+}
+
+#[tokio::test]
 async fn a_full_result_keeps_both_summaries_and_messages() {
     let f = Fixture::new();
-    let long = format!("needle {}", "x".repeat(400));
+    let long = format!("needle {}", "漢".repeat(400));
     for ordinal in 1..=20 {
         let message = f.msg(&long);
         f.episode(ordinal, &[message], "Part", &long);

@@ -9,7 +9,7 @@ use bubblepaw_core::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -239,7 +239,7 @@ impl HistoryTool {
             }
             "history_search" => {
                 let query = string(&input, "query")?;
-                let terms = query_terms(&query)?;
+                let terms = query_terms(query)?;
                 let limit = count(&input, "limit")?;
                 let selected = selected_range(&input, task, &legacy, &chapters, &episodes)?;
                 let mut summaries = Vec::new();
@@ -259,15 +259,26 @@ impl HistoryTool {
                     summaries.push(json!({"id":range.episode.id,"title":range.episode.title,"from":range.from,"to":range.to,"snippet":snippet}));
                 }
                 let mut matches = VecDeque::new();
+                // Searches contain the words they look for, so they would find themselves.
+                let mut searches = HashSet::new();
                 let (start, end) = selected.unwrap_or((0, message_index.len().saturating_sub(1)));
                 let bounds = message_index.get(start).zip(message_index.get(end));
                 if let Some(((first, _), (last, _))) = bounds {
                     self.store.for_each_message_range_while(&context.session_id, *first, *last, |_, message| {
                     let index = indexes[message.id.as_str()];
                     ensure!(!context.cancellation.is_cancelled(), "cancelled");
+                    if context.model_message_id() == Some(message.id.as_str())
+                        || message.tool_call_id.as_ref().is_some_and(|id| searches.contains(id))
+                    {
+                        return Ok(true);
+                    }
                     let mut searchable = message.text().into_owned();
                     for call in &message.tool_calls {
-                        push_values(&mut searchable, &call.arguments);
+                        if call.name == self.name {
+                            searches.insert(call.id.clone());
+                        } else {
+                            push_values(&mut searchable, &call.arguments);
+                        }
                     }
                     let Some(snippet) = excerpt(&searchable, &terms) else {
                         return Ok(true);
