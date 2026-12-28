@@ -48,11 +48,9 @@ impl LcmContext {
                 selected.push(snapshot.message(start + index)?);
             }
         }
-        let (per_message, per_span) = config.user_message_limits();
         Ok(lcm::extract_verbatim_users(
             &selected,
-            per_message,
-            per_span,
+            config.user_message_budget(),
         ))
     }
 

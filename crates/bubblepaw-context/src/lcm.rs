@@ -119,12 +119,11 @@ impl SummaryConfig {
             .min(self.threshold_cap)
     }
 
-    /// Token caps for verbatim user messages, per message and per span. A small
-    /// window needs the room for other things. They leave out what differs between
-    /// requests of a chat, so its rendered summaries stay byte-identical.
-    pub fn user_message_limits(&self) -> (usize, usize) {
-        let per_message = (self.usable_window() / 16).clamp(2_000, 10_000);
-        (per_message, per_message * 2)
+    /// Room for the user's own messages in one summarized span: an eighth of the
+    /// window. It leaves out what differs between requests of a chat, so its
+    /// rendered summaries stay byte-identical.
+    pub fn user_message_budget(&self) -> usize {
+        (self.usable_window() / 8).max(2_000)
     }
 }
 
@@ -346,42 +345,46 @@ pub fn is_verbatim_user(message: &Message) -> bool {
         || (message.role == Role::User && message.origin == Some(MessageOrigin::ChildTask))
 }
 
-/// Extract verbatim user messages from a span, enforcing per-message and per-span
-/// token budgets via head+tail clipping (`token_excerpt`).
-pub fn extract_verbatim_users(
-    messages: &[Message],
-    per_msg_cap: usize,
-    per_span_cap: usize,
-) -> VerbatimUsers {
-    // The span cap is spent newest-first so the latest instruction always
-    // survives; the kept entries are returned in chronological order.
-    let mut entries = Vec::new();
-    let mut omitted = 0_usize;
-    let mut remaining = per_span_cap;
-    for message in messages
+/// The user's messages of a span, whole as long as they fit `budget` tokens
+/// together. Beyond that the longest are shortened in the middle first, so one
+/// huge paste never pushes out a short instruction. Only when that would leave
+/// every message a few words are the oldest omitted.
+pub fn extract_verbatim_users(messages: &[Message], budget: usize) -> VerbatimUsers {
+    const SHORTEST_EXCERPT: usize = 100;
+    let mut kept: Vec<_> = messages
         .iter()
-        .rev()
         .filter(|message| is_verbatim_user(message))
-    {
-        let text = message.text();
-        if text.trim().is_empty() {
-            continue;
-        }
-        let budget = per_msg_cap.min(remaining);
-        if budget == 0 {
-            omitted += 1;
-            continue;
-        }
-        let clipped = if text_tokens(&text) <= budget {
-            text.into_owned()
-        } else {
-            token_excerpt(&text, budget)
-        };
-        remaining = remaining.saturating_sub(text_tokens(&clipped));
-        entries.push((message.id.clone(), clipped));
+        .map(|message| (message.id.clone(), message.text().into_owned()))
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(id, text)| (text_tokens(&text), id, text))
+        .collect();
+    let mut omitted = 0;
+    let mut cap = longest_within(kept.iter().map(|entry| entry.0), budget);
+    while cap < SHORTEST_EXCERPT && kept.len() > 1 {
+        kept.remove(0);
+        omitted += 1;
+        cap = longest_within(kept.iter().map(|entry| entry.0), budget);
     }
-    entries.reverse();
+    let entries = kept
+        .into_iter()
+        .map(|(_, id, text)| (id, token_excerpt(&text, cap)))
+        .collect();
     VerbatimUsers { entries, omitted }
+}
+
+/// The largest length to which texts can be shortened so that all fit `budget`.
+fn longest_within(lengths: impl Iterator<Item = usize>, budget: usize) -> usize {
+    let mut lengths: Vec<_> = lengths.collect();
+    lengths.sort_unstable();
+    let mut left = budget;
+    for (index, length) in lengths.iter().enumerate() {
+        let share = left / (lengths.len() - index);
+        if *length > share {
+            return share;
+        }
+        left -= length;
+    }
+    usize::MAX
 }
 
 /// Render one span's body from its verbatim user messages and model summary.

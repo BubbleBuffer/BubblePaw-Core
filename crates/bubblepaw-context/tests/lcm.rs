@@ -167,53 +167,34 @@ async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_u
 }
 
 #[test]
-fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
+fn user_messages_stay_whole_and_the_longest_give_way_when_they_do_not_fit() {
     let s = "s-verb";
-    let huge_user = "word ".repeat(3_200);
+    let huge = "word ".repeat(3_200);
     let msgs = vec![
         user_msg(s, "u-small", "exact user instruction"),
         child_task_msg(s, "c-task", "delegated child instruction"),
         generated_user_msg(s, "g-ignore", "harness scaffolding should stay out"),
         assistant_msg(s, "a-ignore", "assistant prose should stay out"),
-        user_msg(s, "u-huge", &huge_user),
-        user_msg(s, "u-huge2", &huge_user),
-        user_msg(
-            s,
-            "u-over-span-cap",
-            "the newest instruction always survives",
-        ),
+        user_msg(s, "u-huge", &huge),
+        user_msg(s, "u-huge2", &huge),
+        user_msg(s, "u-new", "the newest instruction"),
     ];
-    let (per_message, per_span) =
-        config_with(31_000, Some(32_000), EpisodeSummaryInput::Episode).user_message_limits();
-    let extracted = extract_verbatim_users(&msgs, per_message, per_span);
-    // The span cap is spent newest-first; kept entries stay chronological.
-    let ids: Vec<_> = extracted.entries.iter().map(|e| e.0.as_str()).collect();
-    assert!(
-        ids.ends_with(&["u-huge", "u-huge2", "u-over-span-cap"]),
-        "{ids:?}"
-    );
-    assert!(
-        !ids.contains(&"u-small") && extracted.omitted >= 1,
-        "{ids:?}"
-    );
-    assert_eq!(ids.len() + extracted.omitted, 5);
-    assert_eq!(
-        extracted.entries.last().unwrap().1,
-        "the newest instruction always survives"
-    );
-    let huge2 = &extracted.entries[extracted.entries.len() - 2].1;
-    assert!(text_tokens(huge2) <= per_message + 32);
-    assert!(huge2.contains("clipped"));
-    assert!(
-        extracted
-            .entries
-            .iter()
-            .map(|e| text_tokens(&e.1))
-            .sum::<usize>()
-            <= per_span + 64
-    );
+    let roomy = extract_verbatim_users(&msgs, 10_000);
+    let ids: Vec<_> = roomy.entries.iter().map(|e| e.0.as_str()).collect();
+    assert_eq!(ids, ["u-small", "c-task", "u-huge", "u-huge2", "u-new"]);
+    assert!(roomy.entries[2].1 == huge && roomy.entries[3].1 == huge);
 
-    let tight = extract_verbatim_users(&msgs, 20, 30);
+    let extracted = extract_verbatim_users(&msgs, 4_000);
+    assert_eq!((extracted.entries.len(), extracted.omitted), (5, 0));
+    assert_eq!(extracted.entries[0].1, "exact user instruction");
+    assert_eq!(extracted.entries[4].1, "the newest instruction");
+    assert!(extracted.entries[2].1.contains("clipped"));
+    let total: usize = extracted.entries.iter().map(|e| text_tokens(&e.1)).sum();
+    assert!((3_900..=4_064).contains(&total), "{total}");
+
+    let tight = extract_verbatim_users(&msgs, 220);
+    assert_eq!(tight.entries.last().unwrap().1, "the newest instruction");
+    let tight = extract_verbatim_users(&msgs, 90);
     assert!(tight.omitted >= 1);
     let body = render_span_body(&tight, "# Title\nState.\nOpen: none");
     assert!(body.contains("### User messages (verbatim)"));
