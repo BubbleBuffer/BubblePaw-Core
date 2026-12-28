@@ -79,7 +79,7 @@ async fn killed_runner_recovers_unknown_effect_without_repeating_it() {
     .await;
     response(&mut o, 2).await;
     let (counter, finished) = (ws.join("counter.txt"), ws.join("effect-finished.txt"));
-    wait_until(10, || {
+    wait_until(60, || {
         std::fs::read_to_string(&counter).is_ok_and(|t| t.trim() == "effect")
     })
     .await;

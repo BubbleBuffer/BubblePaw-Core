@@ -6,7 +6,9 @@ pub(crate) mod process;
 mod workspace;
 pub use history::register_history_tools;
 pub use process::ProcessTools;
+pub(crate) use workspace::SaveFileOutcome;
 pub use workspace::WorkspaceTools;
+pub(crate) use workspace::save_file;
 
 use anyhow::Result;
 use bubblepaw_core::{Store, ToolRegistry};
