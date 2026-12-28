@@ -195,6 +195,16 @@ An error `finish_reason` also fails the turn, including streams that end with
 explicit zeros, remains available; partial streamed text marks the error as
 published and prevents retry. The same rule applies to JSON responses.
 
+Tool calls that end with `stop` or the old `function_call` are run like calls
+that end with `tool_calls`. A reply the provider broke off is a Transient
+failure: the host retries it while no text has reached the listener, and none of
+its calls run. That covers `insufficient_system_resource` and `aborted` always,
+an unknown marker when the reply has tool calls or no text, and a missing marker
+when it has tool calls. An unknown marker on a text reply is accepted, because
+some providers send their own word for `stop`; it is reported as
+`StopReason::Other`. Tool calls that end with `content_filter` are a Fatal
+failure. The error names the marker when it is a short ASCII code.
+
 Assistant history carries `tool_calls` alongside text (or null content for a
 call-only turn); tool results carry `tool_call_id` and content. These fields
 remain when the host offers no further tools. Reasoning replay follows the

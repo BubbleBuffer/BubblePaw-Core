@@ -1,6 +1,6 @@
 # Files over 500 lines: the number is the ceiling. Split a listed file rather than raising it, lower it when the file shrinks, delete the line at 500 or fewer. Enforced by crates/bubblepaw-core/tests/file_size.rs.
-crates/bubblepaw-ai/src/adapter/chat.rs 961
-crates/bubblepaw-ai/src/adapter/messages.rs 737
+crates/bubblepaw-ai/src/adapter/chat.rs 944
+crates/bubblepaw-ai/src/adapter/messages.rs 734
 crates/bubblepaw-ai/src/extension.rs 582
 crates/bubblepaw-core/src/approvals/mod.rs 604
 crates/bubblepaw-core/src/approvals_tests.rs 939

@@ -21,6 +21,14 @@ use bubblepaw_ai::{
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::time::Instant;
 
+/// The error chain on one line. Wrappers that only attach usage or retry facts
+/// repeat the message they wrap, so a repeated message is shown once.
+fn failure_text(error: &anyhow::Error) -> String {
+    let mut causes: Vec<_> = error.chain().map(ToString::to_string).collect();
+    causes.dedup();
+    causes.join(": ")
+}
+
 impl RunLoop {
     /// Run exactly one run. A failure keeps the partial reply and closes the run's
     /// open records through the journal before the outcome is returned.
@@ -43,14 +51,14 @@ impl RunLoop {
                 } else {
                     "failed"
                 };
-                let mut message = format!("{error:#}");
+                let mut message = failure_text(&error);
                 self.keep_partial_reply(
                     &run.session_id,
                     &partial,
                     inputs.cancellation.is_cancelled(),
                 );
                 if let Err(storage_error) = self.journal.run_closed(&run.session_id, &run.id) {
-                    message = format!("{error:#}; recovery failed: {storage_error}");
+                    message = format!("{message}; recovery failed: {storage_error}");
                 }
                 RunOutcome {
                     status: status.into(),

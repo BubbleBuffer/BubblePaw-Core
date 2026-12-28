@@ -150,7 +150,16 @@ impl std::error::Error for MeteredModelError {}
 
 /// Attach the usage of a billed request to `error`, typed as fatal.
 pub fn metered_model_error(error: anyhow::Error, usage: Option<Usage>) -> anyhow::Error {
-    let mut source = ProviderError::new(ProviderErrorKind::Fatal, error.to_string());
+    metered_error(ProviderErrorKind::Fatal, error, usage)
+}
+
+/// Attach the usage of a billed request to `error`, typed as `kind`.
+pub(super) fn metered_error(
+    kind: ProviderErrorKind,
+    error: anyhow::Error,
+    usage: Option<Usage>,
+) -> anyhow::Error {
+    let mut source = ProviderError::new(kind, error.to_string());
     source.usage.clone_from(&usage);
     let metadata = MeteredModelError {
         message: error.to_string(),
