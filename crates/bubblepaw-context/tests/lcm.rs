@@ -4,9 +4,9 @@ use anyhow::Result;
 use bubblepaw_ai::{MessageOrigin, Role};
 use bubblepaw_context::context_reads::{structure, view};
 use bubblepaw_context::lcm::{
-    EpisodeSummaryInput, LcmSpan, MAX_SPAN_USER_TOKENS, MAX_USER_MESSAGE_TOKENS,
-    complete_prefix_end, extract_verbatim_users, plan_cut, plan_cut_squeezed, render_lcm_message,
-    render_span_body, summary_target_tokens,
+    EpisodeSummaryInput, LcmSpan, complete_prefix_end, extract_verbatim_users, plan_cut,
+    plan_cut_squeezed, render_lcm_message, render_span_body, summary_target_tokens,
+    user_message_limits,
 };
 use bubblepaw_context::lcm_context::{LcmContext, prepare_main};
 use bubblepaw_context::lcm_tokens::text_tokens;
@@ -184,7 +184,8 @@ fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
             "the newest instruction always survives",
         ),
     ];
-    let extracted = extract_verbatim_users(&msgs, MAX_USER_MESSAGE_TOKENS, MAX_SPAN_USER_TOKENS);
+    let (per_message, per_span) = user_message_limits(Some(32_000));
+    let extracted = extract_verbatim_users(&msgs, per_message, per_span);
     // The span cap is spent newest-first; kept entries stay chronological.
     let ids: Vec<_> = extracted.entries.iter().map(|e| e.0.as_str()).collect();
     assert!(
@@ -201,7 +202,7 @@ fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
         "the newest instruction always survives"
     );
     let huge2 = &extracted.entries[extracted.entries.len() - 2].1;
-    assert!(text_tokens(huge2) <= MAX_USER_MESSAGE_TOKENS + 32);
+    assert!(text_tokens(huge2) <= per_message + 32);
     assert!(huge2.contains("clipped"));
     assert!(
         extracted
@@ -209,7 +210,7 @@ fn verbatim_user_and_child_task_messages_are_preserved_with_caps() {
             .iter()
             .map(|e| text_tokens(&e.1))
             .sum::<usize>()
-            <= MAX_SPAN_USER_TOKENS + 64
+            <= per_span + 64
     );
 
     let tight = extract_verbatim_users(&msgs, 20, 30);

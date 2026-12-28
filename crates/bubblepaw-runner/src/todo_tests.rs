@@ -1,5 +1,6 @@
 use super::*;
 use crate::provider::ScriptedProvider;
+use crate::todo_change::Change;
 use bubblepaw_core::{CancellationToken, EventKind, Harness, HarnessConfig};
 
 fn ctx(session: &str) -> ToolContext {
@@ -10,6 +11,80 @@ fn ctx(session: &str) -> ToolContext {
         cancellation: CancellationToken::new(),
         extensions: Default::default(),
     }
+}
+
+fn item(id: u32, status: TodoStatus, from: Option<usize>, to: Option<usize>) -> TodoItem {
+    let mut item = TodoItem::new(id, format!("t{id}"), status);
+    item.from = from;
+    item.to = to;
+    item
+}
+
+#[test]
+fn finishing_without_a_start_or_in_the_start_call_inherits_the_previous_mark() -> Result<()> {
+    let marked = || {
+        vec![
+            item(1, TodoStatus::Done, Some(0), Some(1)),
+            item(2, TodoStatus::Pending, None, None),
+        ]
+    };
+    for (mut items, input, message, id, expected) in [
+        // Finished without a start after an earlier mark.
+        (marked(), json!({"finish":[2]}), 5, 2, (Some(1), Some(5))),
+        // Started and finished in one call after an earlier mark.
+        (
+            marked(),
+            json!({"start":[2],"finish":[2]}),
+            5,
+            2,
+            (Some(1), Some(5)),
+        ),
+        // Added as done after an earlier mark.
+        (
+            marked(),
+            json!({"add":[{"text":"c","status":"done"}]}),
+            5,
+            3,
+            (Some(1), Some(5)),
+        ),
+        // Really started earlier: its own start stays.
+        (
+            vec![item(1, TodoStatus::InProgress, Some(3), None)],
+            json!({"finish":[1]}),
+            5,
+            1,
+            (Some(3), Some(5)),
+        ),
+        // Reopened and finished again: the original start stays.
+        (
+            vec![item(1, TodoStatus::Done, Some(0), Some(1))],
+            json!({"start":[1],"finish":[1]}),
+            5,
+            1,
+            (Some(0), Some(5)),
+        ),
+        // Very first mark of the list: unchanged.
+        (
+            vec![],
+            json!({"add":[{"text":"a","status":"done"}]}),
+            0,
+            1,
+            (None, Some(0)),
+        ),
+        (
+            vec![],
+            json!({"add":[{"text":"a","start":true}],"finish":[1]}),
+            0,
+            1,
+            (Some(0), Some(0)),
+        ),
+    ] {
+        let change = Change::parse(input.as_object().unwrap().clone())?;
+        change.apply(&mut items, Some(message))?;
+        let item = items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!((item.from, item.to), expected, "{input}");
+    }
+    Ok(())
 }
 
 /// A model call: the registry's argument check, then the tool.

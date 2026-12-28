@@ -11,8 +11,13 @@ use std::{collections::HashSet, path::Path, time::Duration};
 pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
 pub const MIN_SUMMARY_TARGET_TOKENS: usize = 1_500;
 pub const MAX_SUMMARY_TARGET_TOKENS: usize = 5_000;
-pub const MAX_USER_MESSAGE_TOKENS: usize = 2_000;
-pub const MAX_SPAN_USER_TOKENS: usize = 4_000;
+
+/// Per-message and per-span token caps for verbatim user messages; small context
+/// windows need more of the room for the summary itself.
+pub fn user_message_limits(context_window: Option<usize>) -> (usize, usize) {
+    let per_message = (context_window.unwrap_or(200_000) / 16).clamp(2_000, 10_000);
+    (per_message, per_message * 2)
+}
 
 pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
 

@@ -40,6 +40,7 @@ impl LcmContext {
         snapshot: &HistorySnapshot,
         start: usize,
         end: usize,
+        context_window: Option<usize>,
     ) -> Result<lcm::VerbatimUsers> {
         let mut selected = Vec::new();
         for (index, meta) in snapshot.metadata[start..end].iter().enumerate() {
@@ -47,10 +48,11 @@ impl LcmContext {
                 selected.push(snapshot.message(start + index)?);
             }
         }
+        let (per_message, per_span) = lcm::user_message_limits(context_window);
         Ok(lcm::extract_verbatim_users(
             &selected,
-            lcm::MAX_USER_MESSAGE_TOKENS,
-            lcm::MAX_SPAN_USER_TOKENS,
+            per_message,
+            per_span,
         ))
     }
 
@@ -59,6 +61,7 @@ impl LcmContext {
         session: &str,
         snapshot: &HistorySnapshot,
         episodes: &[ContextEpisode],
+        context_window: Option<usize>,
     ) -> Result<RenderedLcm> {
         let mut spans = Vec::with_capacity(episodes.len());
         let mut span_blocks = Vec::with_capacity(episodes.len());
@@ -68,7 +71,7 @@ impl LcmContext {
         for ep in episodes {
             let start = snapshot.position(&ep.first_message_id)?;
             let end = snapshot.position(&ep.last_message_id)? + 1;
-            let verbatim = self.verbatim_for_range(snapshot, start, end)?;
+            let verbatim = self.verbatim_for_range(snapshot, start, end, context_window)?;
             let body = lcm::render_span_body(&verbatim, &ep.summary);
             total_source_tokens = total_source_tokens.saturating_add(ep.source_tokens as u64);
             total_summary_tokens =
@@ -127,9 +130,10 @@ impl LcmContext {
         snapshot: &HistorySnapshot,
         episodes: &[ContextEpisode],
         tail_start: usize,
+        context_window: Option<usize>,
         request: &mut ModelRequest,
     ) -> Result<RenderedLcm> {
-        let rendered = self.render_episodes(session, snapshot, episodes)?;
+        let rendered = self.render_episodes(session, snapshot, episodes, context_window)?;
         let mut messages = vec![rendered.message.clone()];
         snapshot.walk(tail_start, snapshot.metadata.len(), |_, message| {
             messages.push(message);
@@ -151,8 +155,14 @@ impl LcmContext {
         config: &SummaryConfig,
         request: &mut ModelRequest,
     ) -> Result<(RenderedLcm, usize)> {
-        let mut rendered =
-            self.assemble_request(session, snapshot, episodes, tail_start, request)?;
+        let mut rendered = self.assemble_request(
+            session,
+            snapshot,
+            episodes,
+            tail_start,
+            config.context_window,
+            request,
+        )?;
         let mut tokens = self.estimated_tokens(request);
         let mut trim = 0;
         while (tokens > config.threshold()
@@ -160,8 +170,14 @@ impl LcmContext {
             && trim + 1 < episodes.len()
         {
             trim += 1;
-            rendered =
-                self.assemble_request(session, snapshot, &episodes[trim..], tail_start, request)?;
+            rendered = self.assemble_request(
+                session,
+                snapshot,
+                &episodes[trim..],
+                tail_start,
+                config.context_window,
+                request,
+            )?;
             tokens = self.estimated_tokens(request);
         }
         Ok((rendered, tokens))

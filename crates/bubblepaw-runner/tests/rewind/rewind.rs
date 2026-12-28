@@ -361,7 +361,7 @@ async fn tasks_keep_their_messages_across_a_rewind() {
     let after = json!([
         {"id":1,"text":"one","status":"in_progress","from":1},
         {"id":2,"text":"two","status":"done","from":5,"to":9},
-        {"id":3,"text":"three","status":"done","to":9},
+        {"id":3,"text":"three","status":"done","from":5,"to":9},
         {"id":4,"text":"four","status":"pending"}
     ]);
     assert_eq!(todos(&f.session), after);
@@ -371,7 +371,7 @@ async fn tasks_keep_their_messages_across_a_rewind() {
     };
     assert_eq!(indexes(&f.session, 1).await, (1..12).collect::<Vec<_>>());
     assert_eq!(indexes(&f.session, 2).await, [5, 6, 7, 8, 9]);
-    assert_eq!(indexes(&f.session, 3).await, [9]);
+    assert_eq!(indexes(&f.session, 3).await, [5, 6, 7, 8, 9]);
     for (task, reason) in [(4, "no message range"), (7, "1, 2, 3, 4")] {
         let error = task_messages(&f.store, &f.session, task).await.unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
