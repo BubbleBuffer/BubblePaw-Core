@@ -204,13 +204,47 @@ This mode does not change tool access to the working directory.
 Both are host capabilities under `tools.*` inside `js`; the model-facing tool
 surface remains only `js`.
 
-`tools.todo({items: [{text, status}]})` replaces the entire list and returns it. Status is
-`pending`, `in_progress` or `done`; the cap is 50 items, with nonempty text up to
-1024 UTF-8 bytes per item. `{items: []}` clears it; a bare array is still accepted
-when it reaches the handler, but JavaScript calls are checked against the object
-schema, which providers require for native function tools. Each chat has its own latest list,
-stored in the authoritative chat file. The tool call stays in ordinary history;
-there is no separate prompt injection.
+`todo` changes single tasks of the chat's list. One call takes any of these fields,
+applied in this order in one transaction:
+
+| Field | Effect |
+| --- | --- |
+| `reset: true` | clears the list; numbering starts at 1 again |
+| `add: [{text, start?, note?}]` | appends tasks with the next numbers |
+| `edit: [{id, text?, note?}]` | changes the text or the note; an empty note removes it |
+| `start: [id]` | marks tasks in progress; reopens a finished one |
+| `finish: [id]` | marks tasks done, also ones that were never started |
+| `drop: [id]` | removes tasks |
+
+A single value also counts without its array, and a bare string in `add` is a task's
+text. An unknown number fails the whole call and saves nothing. The list holds at most
+50 tasks, with 400 UTF-8 bytes per text and per note. The answer has a line for each
+changed task, one with the counts and, unless it is already listed, one with the next
+pending task; `{}` returns the whole list and writes nothing.
+
+A stored task is `{id, text, status, note?, from?, to?}`, with status `pending`,
+`in_progress` or `done`. The core sets `from` and `to`: the 0-based indexes, as in
+`history_read`, of the messages whose calls started and finished the task. A task
+finished without a start has only `to`, and reopening clears `to`. `history_read` and
+`history_search` take `task: <number>` and stay within that range; an unfinished task
+runs to the end of the chat. Each chat has its own latest list, stored in the
+authoritative chat file. The list returns to the model after a compaction (see
+[LCM contract](lcm-contract.md#after-a-compaction)).
+
+A root chat whose model is offered `todo` directly is reminded of a missing or stale
+list. The runner counts the model's own tool calls other than `todo` since the user's
+last message, the last successful `todo` call or the last reminder. In JS mode a cell is
+one call, and a cell that calls `tools.todo` counts as a `todo` call. Without an open task
+the reminder comes after 5 calls and asks for the steps; with one it comes after 10 and
+shows up to 10 open tasks. It repeats at that interval while nothing changes. It follows
+the tool results of the step as a stored message `<harness kind="todo_reminder:...">`,
+so earlier messages stay unchanged, and it never blocks a call or the final answer.
+[Two settings](config.md#task-list-reminders) change the numbers. The default
+instructions name `todo` only when the model is offered it.
+
+Chats that declared the tool earlier call `{items: [{text, status}]}`. That form
+replaces the whole list, numbers it from 1 without message indexes and returns the
+items as JSON. Items stored without `id` are numbered by position when read.
 
 `tools.question({text, options?})` waits for free text; options are suggestions.
 A root question appears in `session.state.question` and the web session view.
@@ -258,8 +292,6 @@ until the next question replaces it; the root and parent answer paths can retry
 failed continuation admission with the same question ID and text. The host user
 child-answer path requires pending state, so a repeated accepted answer returns
 a conflict; recovery delivers a saved answer without accepting a second one.
-There is no model context injection
-of todo lists.
 If a restart lands between saving an answer and admitting its continuation, the
 next ordinary turn receives the saved answer once through a durable host notice.
 Startup does not make a model call.

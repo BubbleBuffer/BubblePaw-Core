@@ -104,9 +104,10 @@ async fn sdk_scripted_chat_runs_host_and_todo_tools() -> Result<()> {
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(Echo { ran: ran.clone() }))?;
 
+    // The todo call is the fourth stored message.
     let todo_items = json!([
-        {"text": "port the gateway", "status": "in_progress"},
-        {"text": "bump the pin", "status": "pending"}
+        {"id": 1, "text": "port the gateway", "status": "in_progress", "from": 3},
+        {"id": 2, "text": "bump the pin", "status": "pending"}
     ]);
     let steps = vec![
         ScriptedStep::Calls {
@@ -120,7 +121,7 @@ async fn sdk_scripted_chat_runs_host_and_todo_tools() -> Result<()> {
             calls: vec![ToolCall {
                 id: "call-todo-1".into(),
                 name: "todo".into(),
-                arguments: json!({"items": todo_items.clone()}),
+                arguments: json!({"add": [{"text": "port the gateway", "start": true}, {"text": "bump the pin"}]}),
             }],
         },
     ];

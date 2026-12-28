@@ -18,6 +18,7 @@ use std::{
 
 mod compaction;
 mod sections;
+mod todo_reminders;
 
 #[derive(Default)]
 pub(crate) struct Script {
@@ -101,11 +102,12 @@ impl Fixture {
         let file = p.join("config.toml");
         std::fs::write(&file, text).unwrap();
         let eff = load_cfg(p, &file);
-        let agents_cfg = eff.settings().unwrap().agents;
+        let settings = eff.settings().unwrap();
         let store = Store::open_data_dir(p.join("data")).unwrap();
         let session = session.unwrap_or_else(|| store.create_session("fixture").unwrap().id);
         let mut tools = ToolRegistry::new();
         let (processes, mcp, providers, live) = live_stack(eff, p, &store, &mut tools).await;
+        live.register_todo(&mut tools, &settings.agent).unwrap();
         let (script, sink) = (Arc::new(Script::default()), Arc::new(Sink::default()));
         let provider: Arc<dyn Provider> = custom.unwrap_or_else(|| script.clone());
         let mut hc = HarnessConfig {
@@ -126,7 +128,7 @@ impl Fixture {
             p,
             tools,
             &hc,
-            agents_cfg,
+            settings.agents,
             provider.clone(),
             providers.clone(),
             processes.clone(),

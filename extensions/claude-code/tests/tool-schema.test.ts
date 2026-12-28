@@ -6,22 +6,22 @@ import { createToolServer, ParkingLot } from "../src/mcp-server.js";
 // checks the extension serves todo with that shape.
 const todo = {
 	name: "todo",
-	description: "Replace the entire todo list for this chat.",
+	description: "Maintain this chat's task list.",
 	input_schema: {
 		type: "object",
 		properties: {
-			items: {
+			reset: { type: "boolean" },
+			add: {
 				type: "array",
-				maxItems: 50,
 				items: {
 					type: "object",
-					properties: { text: { type: "string", minLength: 1, maxLength: 1024 }, status: { type: "string", enum: ["pending", "in_progress", "done"] } },
-					required: ["text", "status"],
+					properties: { text: { type: "string", minLength: 1, maxLength: 400 }, start: { type: "boolean" }, note: { type: "string", maxLength: 400 } },
+					required: ["text"],
 					additionalProperties: false,
 				},
 			},
+			finish: { type: "array", items: { type: "integer", minimum: 1 } },
 		},
-		required: ["items"],
 		additionalProperties: false,
 	},
 };
@@ -32,7 +32,7 @@ describe("MCP tool schemas", () => {
 	});
 
 	test("a bare array schema is rejected naming the tool", () => {
-		const bare = { ...todo, input_schema: todo.input_schema.properties.items };
+		const bare = { ...todo, input_schema: todo.input_schema.properties.add };
 		expect(() => createToolServer("bubblepaw", [bare], new ParkingLot())).toThrow(/^todo: MCP tool parameters must be an object schema/);
 	});
 });

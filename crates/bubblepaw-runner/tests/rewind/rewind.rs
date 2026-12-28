@@ -9,7 +9,7 @@ use bubblepaw_runner::{
     artifacts::ArtifactStore,
     codemode::CodeMode,
     rewind::{RewindResult, rewind_command, rewind_session},
-    tools::WorkspaceTools,
+    tools::{WorkspaceTools, register_history_tools},
 };
 use serde_json::{Value, json};
 use std::{fs, sync::Arc};
@@ -319,26 +319,69 @@ async fn replacement_symlink_conflicts_without_touching_target() {
     assert_eq!(fs::read(&target).unwrap(), b"two\n");
 }
 
+/// The text and indexes `history_read` returns for a task, or its error.
+async fn task_messages(store: &Store, session: &str, task: u32) -> Result<Vec<(u64, String)>> {
+    let mut tools = ToolRegistry::new();
+    register_history_tools(&mut tools, store.clone())?;
+    let input = json!({"task": task});
+    let tool = tools.get_host("history_read").unwrap();
+    let answer = tool
+        .invoke(crate::test_support::ctx(session), input)
+        .await?;
+    let answer: Value = serde_json::from_str(&answer.body())?;
+    let messages = answer["messages"].as_array().unwrap().iter();
+    Ok(messages
+        .map(|m| (m["index"].as_u64().unwrap(), m["text"].to_string()))
+        .collect())
+}
+
 #[tokio::test]
-async fn rewind_fork_takes_the_target_todo_list_and_leaves_the_source_alone() {
+async fn tasks_keep_their_messages_across_a_rewind() {
     let f = Fixture::new();
     f.w("a", "original\n");
-    let (a, b) = (
-        json!([{"text":"A","status":"pending"}]),
-        json!([{"text":"B","status":"done"}]),
-    );
     let todos = |sid: &str| {
         serde_json::to_value(bubblepaw_runner::todo::list(&f.store, sid).unwrap()).unwrap()
     };
-    f.code(&format!("return await tools.todo({{items:{a}}});"))
+    // Each prompt stores four messages: request, js call, its result, answer.
+    f.code("await tools.todo({add:['one','two','three','four'],start:1}); return 'started';")
         .await;
+    f.code("return await tools.todo({finish:1,start:2});").await;
+    let before = json!([
+        {"id":1,"text":"one","status":"done","from":1,"to":5},
+        {"id":2,"text":"two","status":"in_progress","from":5},
+        {"id":3,"text":"three","status":"pending"},
+        {"id":4,"text":"four","status":"pending"}
+    ]);
+    assert_eq!(todos(&f.session), before);
     let edit = json!({"path":"a","old_string":"original","new_string":"changed"});
     f.code(&format!(
-        "await tools.todo({{items:{b}}}); return await tools.edit({edit});"
+        "await tools.todo({{start:1,finish:[2,3]}}); return await tools.edit({edit});"
     ))
     .await;
+    let after = json!([
+        {"id":1,"text":"one","status":"in_progress","from":1},
+        {"id":2,"text":"two","status":"done","from":5,"to":9},
+        {"id":3,"text":"three","status":"done","to":9},
+        {"id":4,"text":"four","status":"pending"}
+    ]);
+    assert_eq!(todos(&f.session), after);
+    let indexes = async |session: &str, task| {
+        let messages = task_messages(&f.store, session, task).await.unwrap();
+        messages.iter().map(|m| m.0).collect::<Vec<_>>()
+    };
+    assert_eq!(indexes(&f.session, 1).await, (1..12).collect::<Vec<_>>());
+    assert_eq!(indexes(&f.session, 2).await, [5, 6, 7, 8, 9]);
+    assert_eq!(indexes(&f.session, 3).await, [9]);
+    for (task, reason) in [(4, "no message range"), (7, "1, 2, 3, 4")] {
+        let error = task_messages(&f.store, &f.session, task).await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+
     let res = f.rw(&f.latest());
     assert!(res.conflicts.is_empty() && res.restored == ["a"] && f.r("a") == "original\n");
-    assert_eq!(todos(&res.session_id), a);
-    assert_eq!(todos(&f.session), b);
+    assert_eq!(todos(&res.session_id), before);
+    assert_eq!(todos(&f.session), after);
+    let source = task_messages(&f.store, &f.session, 1).await.unwrap();
+    let fork = task_messages(&f.store, &res.session_id, 1).await.unwrap();
+    assert!(fork.len() == 5 && fork == source[..5]);
 }

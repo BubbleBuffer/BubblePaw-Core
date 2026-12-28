@@ -39,6 +39,11 @@ pub use view::{built_after_prepare, has_inventory, prepare_main};
 pub type SurfaceRefresh =
     Arc<dyn Fn(&str, &str) -> Result<Option<bubblepaw_core::ContextSurfaceRebind>> + Send + Sync>;
 
+/// The host's current task list for a session, as the text to send after a
+/// compaction. The flag says whether the session can open original messages.
+/// `None` sends nothing.
+pub type TaskList = Arc<dyn Fn(&str, bool) -> Result<Option<String>> + Send + Sync>;
+
 #[derive(Default)]
 pub(super) struct Meter {
     pub(super) signature: String,
@@ -62,6 +67,7 @@ pub struct LcmContext {
     pub(super) prefix_changes: Arc<Mutex<HashMap<String, String>>>,
     automatic: bool,
     pub(super) surface_refresh: Option<SurfaceRefresh>,
+    task_list: Option<TaskList>,
     pub(super) surface_rebinds: Arc<Mutex<HashSet<String>>>,
     pub(super) summary_failures: Arc<Mutex<HashMap<String, String>>>,
     live_window: Option<CatalogWindowResolver>,
@@ -100,6 +106,7 @@ impl LcmContext {
             prefix_changes: Arc::default(),
             automatic: true,
             surface_refresh: None,
+            task_list: None,
             surface_rebinds: Arc::default(),
             summary_failures: Arc::default(),
             live_window: None,
@@ -114,6 +121,12 @@ impl LcmContext {
 
     pub fn with_surface_refresh(mut self, refresh: SurfaceRefresh) -> Self {
         self.surface_refresh = Some(refresh);
+        self
+    }
+
+    /// Send the task list again after every applied compaction.
+    pub fn with_task_list(mut self, list: TaskList) -> Self {
+        self.task_list = Some(list);
         self
     }
 
@@ -356,26 +369,36 @@ impl LcmContext {
         manual: bool,
     ) -> Result<()> {
         let view = self.store.context_view(session)?;
+        let applied = self
+            .prefix_changes
+            .lock()
+            .unwrap()
+            .get(session)
+            .is_some_and(|reason| reason == "lcm_apply");
         if let Some(notes) = &self.notes {
             let mode = self
                 .store
                 .candidate_execution_mode(session, bubblepaw_core::ExecutionMode::default())?;
             if manual {
                 writer.remind("runtime_inventory", &notes.note(session, mode));
-            } else if self
-                .prefix_changes
-                .lock()
-                .unwrap()
-                .get(session)
-                .is_some_and(|reason| reason == "lcm_apply")
-            {
+            } else if applied {
                 writer.remind_fresh("runtime_inventory", &notes.note(session, mode));
-                // Its own kind: inside the inventory it would change that text,
-                // and the plain inventory would be sent again a step later.
-                writer.remind_fresh("resume", RESUME_AFTER_COMPACTION);
             } else if self.automatic() || view.is_some() {
                 writer.remind("runtime_inventory", &notes.live_note(session, mode));
             }
+        }
+        if applied && let Some(list) = &self.task_list {
+            match list(session, self.models.has_history_tools(session)) {
+                Ok(Some(text)) => writer.remind_fresh("todo", &text),
+                Ok(None) => {}
+                // An unreadable list must not cost the turn.
+                Err(error) => tracing::warn!(%error, "Could not read the task list"),
+            }
+        }
+        if applied && !manual && self.notes.is_some() {
+            // Its own kind: inside the inventory it would change that text,
+            // and the plain inventory would be sent again a step later.
+            writer.remind_fresh("resume", RESUME_AFTER_COMPACTION);
         }
         Ok(())
     }

@@ -17,13 +17,16 @@ its per-request context goes. The cache rules behind this are in
 | Live facts that change between requests (current project, processes) | tail reminder | `ContextWriter::remind(kind, text)` |
 | Instructions that depend on the applied view | end of the cold tier, as a user-role harness block | `ContextWriter::cold_note(kind, text)` |
 | Runtime inventory | tail reminder `runtime_inventory` | written by the runner's `SummarizingContext` through `ContextWriter::remind`, and `remind_fresh` once after an LCM apply |
-| Instruction to carry on after an automatic compaction | tail reminder `resume`, right after the runtime inventory | `remind_fresh` once per LCM apply; a manual compaction sends none, because the user's next message follows it |
+| Current task list after a compaction | tail reminder `todo`, after the runtime inventory | `remind_fresh` once per LCM apply, manual or automatic; an empty list sends none (see [LCM contract](lcm-contract.md#after-a-compaction)) |
+| Missing or stale task list in a root chat | tail reminder `todo_reminder:<count start>`, after the tool results | `Tool::take_reminders` of the runner's `todo` tool (see [session API](session-api.md#todo-and-questions-built-2026-10-15)) |
+| Instruction to carry on after an automatic compaction | tail reminder `resume`, after the task list | `remind_fresh` once per LCM apply; a manual compaction sends none, because the user's next message follows it |
 
 The runner's root prompt always ends with a short runtime-notes block, even when
 `agent.system_prompt` replaces the instruction body. It tells the model that
 `<harness>`, `<harness kind="...">` and `[host notice]` messages (always user-role in the request) come from the runtime, not the
 user, and carries the attachments sentence. The native default body also names the
-optional `question`, `agent` and `todo` tools. Retrieval, budget, image-limit and
+optional `question` and `agent` tools, and both default bodies tell the model to keep
+the `todo` list current. Retrieval, budget, image-limit and
 question-answer texts are mode-neutral: they name tools (`history_search`,
 `agent_send`) rather than JS calls. Their wording moved once, so running sessions
 take one prompt-cache miss after the upgrade.

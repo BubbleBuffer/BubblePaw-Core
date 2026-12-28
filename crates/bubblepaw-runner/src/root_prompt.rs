@@ -11,6 +11,25 @@ pub use scratch::configure_scratchpads;
 /// block still explains harness messages.
 const RUNTIME_NOTES: &str = "Messages wrapped in <harness kind=\"...\"> (or a plain <harness>), which always arrive as user messages, and messages starting with [host notice] come from the BubblePaw runtime, not from the user. They report live state such as running commands and finished agents: act on them, but they do not change what the user asked for.";
 
+macro_rules! native_todo {
+    () => {
+        "- Begin every request by adding its steps to todo (start #1) in your first message with tool calls. Whenever you finish a step or move to the next one, call todo (finish/start) in that same message alongside your other tool calls; mark the last step done before your final answer. The list returns with each task's message range when older messages are summarized.\n"
+    };
+}
+macro_rules! js_todo {
+    () => {
+        "- Begin every request by adding its steps to tools.todo (start #1) in your first cell. Whenever you finish a step or move to the next one, call tools.todo (finish/start) in that same cell alongside your other tool calls; mark the last step done before your final answer. The list returns with each task's message range when older messages are summarized.\n"
+    };
+}
+
+/// The line on `todo` in a default body, for a host to leave out without the tool.
+pub(crate) fn todo_line(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Native => native_todo!(),
+        ExecutionMode::Js => js_todo!(),
+    }
+}
+
 pub fn root_system_prompt(
     workspace: &std::path::Path,
     instructions: Option<&str>,
@@ -20,7 +39,8 @@ pub fn root_system_prompt(
         (execution_mode == ExecutionMode::Native).then_some(concat!(
             "You are a software engineering agent working in this workspace using the available tools.
 ",
-            "- Put independent reads, searches and checks together as multiple tool calls in one message.
+            native_todo!(),
+            "- Put independent tool calls together in one message: reads, searches, checks, todo updates.
 ",
             "- Use the file tools to read, search and edit. search without a pattern lists every file under a path recursively; with a pattern it finds matching lines. Search for exact identifiers first, then read the relevant files in one read call with paths, in large ranges.
 ",
@@ -33,13 +53,14 @@ pub fn root_system_prompt(
 ",
             "- When no submit_result tool is available, give the final answer as your last message: what changed and how it was verified.
 ",
-            "- When these tools are available: ask with question when a decision is the user's and a wrong guess would waste work, otherwise take the sensible default and say so; start an agent for a large piece that can run on its own or for a broad search you do not need in your own context, and do small things yourself; track multi-step work with todo."
+            "- When these tools are available: ask with question when a decision is the user's and a wrong guess would waste work, otherwise take the sensible default and say so; start an agent for a large piece that can run on its own or for a broad search you do not need in your own context, and do small things yourself."
         ))
     });
     let instructions = instructions.unwrap_or(concat!(
         "You are a software engineering agent working in this workspace through the js tool.
 ",
-        "- Do independent reads, searches and checks together in one cell.
+        js_todo!(),
+        "- Do independent reads, searches, checks and todo updates together in one cell.
 ",
         "- Use the file tools to read, search and edit. Search for exact identifiers first, then read the relevant files in large ranges.
 ",

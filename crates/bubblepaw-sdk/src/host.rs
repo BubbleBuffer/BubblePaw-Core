@@ -321,7 +321,8 @@ impl HostBuilder {
                     .with_history_tools(history_tools),
                 );
                 let lcm = LcmContext::new(store.clone(), provider.clone(), models, summary, notes)
-                    .context("cannot configure summarization")?;
+                    .context("cannot configure summarization")?
+                    .with_task_list(bubblepaw_runner::todo::after_compaction(store.clone()));
                 config.context = match context_wrap {
                     Some(wrap) => wrap(lcm),
                     None => Arc::new(lcm),

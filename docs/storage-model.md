@@ -117,7 +117,7 @@ state in the authoritative chat file. Values are bounded to 64 KiB and replaced
 atomically with their `host_state_changed` event under the snapshot lock. The
 runner uses one row for the latest todo list and one row for question/answer
 state; the engine does not interpret either. Todo calls remain ordinary history,
-without repeated prompt injection. Directory-store event snapshots live in the
+and the list is sent to the model again only after a compaction. Directory-store event snapshots live in the
 disposable serving journal. Question state retains only its latest value.
 Todo additionally opts into immutable state snapshots in the existing attachment
 and content-addressed blob tables so rewind can select its value at a canonical

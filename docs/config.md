@@ -158,6 +158,17 @@ with `call_tool`. Omit the setting to declare every built-in tool.
 - It is live for new chats. A chat keeps the declarations it started with.
 - Child sessions and chats in JS mode are not affected.
 
+### Task list reminders
+
+```toml
+[agent]
+todo_remind_missing = 5   # tool calls without an open task before a reminder; 0 is off
+todo_remind_stale = 10    # tool calls without a todo call while tasks are open; 0 is off
+```
+
+They apply to root chats whose model is offered `todo` directly, and take effect when the
+host starts. See [todo](session-api.md#todo-and-questions-built-2026-10-15).
+
 ### Root worker instructions, rounds and task files
 
 The root harness keeps its existing instructions and runs without a round ceiling

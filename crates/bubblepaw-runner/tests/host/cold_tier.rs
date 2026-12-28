@@ -9,6 +9,7 @@ use bubblepaw_runner::{
     lcm_context::LcmContext,
     provider::MessagesProvider,
     runtime_note::RuntimeNotes,
+    todo::after_compaction,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -45,8 +46,21 @@ impl EpisodeModels for Models {
     }
 }
 
+const TASK_LIST: &str = "<harness kind=\"todo\">";
+
+fn save_tasks(store: &Store, session: &str) -> Result<()> {
+    store.update_host_state_snapshot(session, "run", "todo", |_| {
+        Ok(json!([
+            {"id":1,"text":"Port the parser","status":"done","note":"Keeps the old names","from":0,"to":1},
+            {"id":2,"text":"Move the callers","status":"in_progress","from":1},
+            {"id":3,"text":"Update the docs","status":"pending"}
+        ]))
+    })?;
+    Ok(())
+}
+
 #[tokio::test]
-async fn automatic_compaction_ends_with_the_instruction_to_go_on() -> Result<()> {
+async fn automatic_compaction_ends_with_the_task_list_and_the_instruction_to_go_on() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open_data_dir(dir.path())?;
     let session = store
@@ -56,6 +70,7 @@ async fn automatic_compaction_ends_with_the_instruction_to_go_on() -> Result<()>
         Message::new(&session, Role::User, "Initial task".into()),
         Message::new(&session, Role::Assistant, " datum".repeat(34_000)),
     ])?;
+    save_tasks(&store, &session)?;
     let main = Arc::new(Main::default());
     let ctx = LcmContext::new(
         store.clone(),
@@ -70,7 +85,8 @@ async fn automatic_compaction_ends_with_the_instruction_to_go_on() -> Result<()>
             ..Default::default()
         },
         Some(Arc::new(RuntimeNotes::without_processes(new_repl(dir.path()))) as _),
-    )?;
+    )?
+    .with_task_list(after_compaction(store.clone()));
     let hc = HarnessConfig {
         model: "scripted".into(),
         context: Arc::new(ctx),
@@ -94,8 +110,21 @@ async fn automatic_compaction_ends_with_the_instruction_to_go_on() -> Result<()>
     assert_eq!(reqs.len(), 2);
     let last = reqs[0].messages.last().unwrap().text().into_owned();
     let inventory = last.find(RUNTIME_INVENTORY_HEADER).unwrap();
-    assert!(last.find(RESUME_AFTER_COMPACTION).unwrap() > inventory);
-    // Neither note is repeated on the next request.
+    let list = last.find(TASK_LIST).unwrap();
+    assert!(inventory < list && list < last.find(RESUME_AFTER_COMPACTION).unwrap());
+    for line in [
+        "#1 [done] (messages 0..1) Port the parser\n  note: Keeps the old names\n",
+        "#2 [in_progress] (messages 1..) Move the callers\n",
+        "#3 [pending] Update the docs\n",
+    ] {
+        assert!(last[list..].contains(line), "{last}");
+    }
+    // It follows the kept messages, and the next request repeats none of the
+    // notes and leaves everything before it as it was.
+    assert_eq!(count(&reqs[0], TASK_LIST), 1);
+    assert!(!reqs[0].system_prompt.contains(TASK_LIST));
+    assert_eq!(reqs[1].messages[..reqs[0].messages.len()], reqs[0].messages);
+    assert_eq!(count(&reqs[1], TASK_LIST), 1);
     assert_eq!(count(&reqs[1], RUNTIME_INVENTORY_HEADER), 1);
     assert_eq!(count(&reqs[1], RESUME_AFTER_COMPACTION), 1);
     Ok(())
@@ -122,6 +151,7 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
             SummaryConfig::default(),
             notes,
         )?
+        .with_task_list(after_compaction(store.clone()))
         .with_auto_summarize(false),
     );
     let mut tools = ToolRegistry::new();
@@ -137,6 +167,7 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
         }),
         ..Default::default()
     };
+    save_tasks(&store, &session)?;
     let harness = Harness::new(store, main.clone(), tools, hc);
     for i in 0..3 {
         assert_eq!(
@@ -159,6 +190,15 @@ async fn lcm_apply_changes_only_the_cold_tier() -> Result<()> {
         serde_json::to_vec(&json!({"system": r.system_prompt, "tools": r.tools})).unwrap()
     };
     assert!(!after.tools.is_empty() && frozen(after) == frozen(before));
+    let listed = |r: &ModelRequest| {
+        r.messages
+            .iter()
+            .filter(|m| m.text().contains(TASK_LIST))
+            .count()
+    };
+    assert_eq!((listed(before), listed(after)), (0, 1));
+    let last = after.messages.last().unwrap();
+    assert!(last.text().contains(TASK_LIST));
     let sink_recs = sink.0.lock().unwrap();
     let build = &sink_recs
         .iter()

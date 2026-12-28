@@ -1,5 +1,7 @@
 //! Live config changes: typed changes share the reminder queue; root access follows read-only.
 use super::*;
+use crate::{root_prompt::todo_line, todo_reminders::TodoReminders};
+use bubblepaw_core::ExecutionMode;
 
 impl LiveConfig {
     /// Begin observing host config changes without replaying older reloads.
@@ -63,14 +65,55 @@ fn root_access_line(read_only: bool) -> &'static str {
 }
 
 impl LiveConfig {
+    /// Register `todo` with the reminders of a missing or stale list for root chats.
+    pub fn register_todo(
+        self: &Arc<Self>,
+        registry: &mut ToolRegistry,
+        settings: &RootAgentSettings,
+    ) -> Result<()> {
+        let live = Arc::downgrade(self);
+        let offered = Arc::new(move |session: &str| -> Result<bool> {
+            let Some(live) = live.upgrade() else {
+                return Ok(false);
+            };
+            // A chat with messages has its mode, so the default is not used.
+            let mode = live
+                .store
+                .candidate_execution_mode(session, ExecutionMode::Native)?;
+            Ok(live.offers_todo(mode))
+        });
+        let reminders = TodoReminders::new(
+            self.store.clone(),
+            settings.todo_remind_missing,
+            settings.todo_remind_stale,
+            offered,
+        );
+        crate::todo::register_with(registry, self.store.clone(), Some(reminders))
+    }
+
+    /// Whether the main chat's model is offered `todo` without a lookup.
+    fn offers_todo(&self, mode: ExecutionMode) -> bool {
+        let tools = self.main_registry();
+        // JS mode never defers built-in tools.
+        tools.get_host("todo").is_some()
+            && (mode == ExecutionMode::Js || !tools.is_deferred("todo"))
+    }
+
     /// The session's system prompt. Root sessions get the access sentence from the
-    /// live read-only setting, before the memory files; children keep the static
-    /// access text in their own prompts.
+    /// live read-only setting, before the memory files, and the default body's line on
+    /// `todo` only with the tool; children keep the static access text in their own
+    /// prompts.
     pub(crate) fn system_prompt_base(&self, session: &str, base: &str) -> Result<String> {
         self.initialize_config_cursor(session);
         let base = if self.store.session(session)?.parent_session_id.is_some() {
             base.to_owned()
         } else {
+            let mut base = base.to_owned();
+            for mode in [ExecutionMode::Native, ExecutionMode::Js] {
+                if !self.offers_todo(mode) {
+                    base = base.replace(todo_line(mode), "");
+                }
+            }
             let read_only = self.providers.hub().approvals().read_only;
             format!("{base} {}", root_access_line(read_only))
         };

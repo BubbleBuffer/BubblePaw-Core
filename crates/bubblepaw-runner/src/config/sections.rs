@@ -323,6 +323,12 @@ impl ProviderSettings {
 fn all_toolset() -> String {
     "all".into()
 }
+fn todo_remind_missing() -> usize {
+    5
+}
+fn todo_remind_stale() -> usize {
+    10
+}
 config_section! {
     /// Root harness settings, resolved at host startup. None retains the runner's instructions.
     #[derive(Clone, Debug, Deserialize)]
@@ -337,6 +343,12 @@ config_section! {
         /// The built-in tools the main chat declares up front, as toolset entries. The other
         /// ones are found with `tool_search` and run with `call_tool`. None declares them all.
         pub declared_tools: Option<Vec<String>> => LIVE,
+        /// Tool calls without an open task before the main chat is reminded to use `todo`. 0 is off.
+        #[serde(default = "todo_remind_missing")]
+        pub todo_remind_missing: usize => RESTART,
+        /// Tool calls without a `todo` call before the open tasks are shown again. 0 is off.
+        #[serde(default = "todo_remind_stale")]
+        pub todo_remind_stale: usize => RESTART,
     }
 }
 config_section! {

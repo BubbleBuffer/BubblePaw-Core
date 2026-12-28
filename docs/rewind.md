@@ -100,7 +100,8 @@ builds its restore plan under that same guard before the fork is created
 The fork carries the todo list as of the selected message, using durable todo
 snapshots rather than the source's latest list. A change made inside a tool cell
 is included after its completed tool result, not at the owning assistant message.
-Copied snapshot boundaries follow the fork's fresh message positions, so later
+A task's message indexes stay right, because the fork copies the messages from the
+start. Copied snapshot boundaries follow the fork's fresh message positions, so later
 rewinds of that fork retain the same behavior. A pending question is never copied;
 its waiter and answer routing belong to the original session. The original todo
 and question state remain unchanged. Todo values written before snapshot support

@@ -1,7 +1,7 @@
 //! Host-owned config refresh. Disk edits are checked once at each turn boundary.
 use crate::{
     agents::AgentTools,
-    config::{ApprovalSettings, EffectiveConfig, Settings, SkillsConfig},
+    config::{ApprovalSettings, EffectiveConfig, RootAgentSettings, Settings, SkillsConfig},
     memory_files::MemoryFiles,
     provider::LiveProviderConfig,
     skills::Skills,
