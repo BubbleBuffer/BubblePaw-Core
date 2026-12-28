@@ -27,7 +27,7 @@ mod search;
 #[path = "workspace_tool.rs"]
 mod tool;
 pub(crate) use files::SaveFileOutcome;
-pub(crate) use paths::WorkspacePathError;
+pub(crate) use files::save_file;
 use tool::WorkspaceTool;
 
 const MAX_FILE: u64 = 8 * 1024 * 1024;

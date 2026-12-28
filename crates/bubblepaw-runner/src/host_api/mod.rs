@@ -56,6 +56,9 @@ pub mod config;
 pub mod context;
 mod error;
 pub mod events;
+pub mod files;
+#[cfg(test)]
+mod files_tests;
 pub mod mcp;
 pub mod panels;
 mod params;
@@ -81,9 +84,6 @@ pub mod sessions;
 #[cfg(test)]
 mod tests;
 pub mod trust;
-pub mod workspace;
-#[cfg(test)]
-mod workspace_tests;
 
 use bubblepaw_core::{ContextStrategy, Harness, RootStoragePolicy, Store};
 pub use error::HostError;
@@ -255,7 +255,7 @@ pub fn methods() -> impl Iterator<Item = &'static Method> {
         approvals::METHODS,
         questions::METHODS,
         catalog::METHODS,
-        workspace::METHODS,
+        files::METHODS,
         services::METHODS,
     ]
     .into_iter()
