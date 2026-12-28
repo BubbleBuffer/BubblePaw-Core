@@ -3,8 +3,8 @@ use super::foreground::{ForegroundOutcome, await_foreground, await_session, set_
 use super::spool::remove_spool;
 use super::start::{exec_yield_ms, process_wait_ms};
 use super::{
-    MAX_YIELD_MS, ProcessSession, ProcessStatus, ProcessTools, cancel, process_diagnostic,
-    with_process_diagnostic,
+    MAX_YIELD_MS, ProcessSession, ProcessStatus, ProcessTools, REPLY_BYTES, TEXT_STDOUT_BYTES,
+    cancel, process_diagnostic, with_process_diagnostic,
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use bubblepaw_core::ToolContext;
@@ -12,14 +12,15 @@ use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, time::Duration};
 
 impl ProcessTools {
-    /// `save_cut` keeps the full output of a finished command whenever the reply
-    /// omits part of it, for a caller that is not given the handle to poll.
+    /// `as_text`: the model called this itself and reads the result as text. It
+    /// sees more of stdout than a script, and the full output of a finished
+    /// command is kept whenever part is omitted, since it gets no handle to poll.
     pub(super) async fn execute(
         &self,
         name: &str,
         context: ToolContext,
         input: Value,
-        save_cut: bool,
+        as_text: bool,
     ) -> Result<Value> {
         if name == "wait" {
             return self.wait(context, input).await;
@@ -122,7 +123,7 @@ impl ProcessTools {
                 stdout_cursor,
                 stderr_cursor,
                 reason,
-                save_cut,
+                as_text,
             )?;
             *cursors = (
                 value["cursor"]["stdout"].as_u64().unwrap_or(stdout_cursor),
@@ -136,7 +137,7 @@ impl ProcessTools {
                 stdout_cursor,
                 stderr_cursor,
                 reason,
-                save_cut,
+                as_text,
             )?
         };
         if value["status"] != "running" && value["status"] != "backgrounded" {
@@ -156,7 +157,7 @@ impl ProcessTools {
         stdout_cursor: u64,
         stderr_cursor: u64,
         reason: Option<&str>,
-        save_cut: bool,
+        as_text: bool,
     ) -> Result<Value> {
         let status = session
             .state
@@ -173,8 +174,13 @@ impl ProcessTools {
             .stderr
             .lock()
             .map_err(|_| anyhow!("stderr poisoned"))?;
-        let (out, out_capture) = stdout.since(stdout_cursor)?;
-        let (err, err_capture) = stderr.since(stderr_cursor)?;
+        let stdout_limit = if as_text {
+            TEXT_STDOUT_BYTES
+        } else {
+            REPLY_BYTES
+        };
+        let (out, out_capture) = stdout.since(stdout_cursor, stdout_limit)?;
+        let (err, err_capture) = stderr.since(stderr_cursor, REPLY_BYTES)?;
         let mut value = json!({
             "status": status.as_ref().map_or(
                 if reason.is_some() { "backgrounded" } else { "running" },
@@ -202,7 +208,7 @@ impl ProcessTools {
         });
         if status.is_some()
             && (stdout.total.saturating_add(stderr.total) > crate::spill::RESULT_LIMIT_BYTES as u64
-                || save_cut && cut)
+                || as_text && cut)
             && let Some(spills) = &self.spills
         {
             let mut saved = session

@@ -53,6 +53,9 @@ pub mod config;
 pub mod context;
 mod error;
 pub mod events;
+pub mod files;
+#[cfg(test)]
+mod files_tests;
 pub mod mcp;
 pub mod panels;
 mod params;
@@ -239,6 +242,7 @@ pub fn methods() -> impl Iterator<Item = &'static Method> {
         approvals::METHODS,
         questions::METHODS,
         catalog::METHODS,
+        files::METHODS,
         services::METHODS,
     ]
     .into_iter()

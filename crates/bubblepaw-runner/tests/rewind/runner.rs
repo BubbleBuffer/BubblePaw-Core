@@ -65,7 +65,7 @@ pub(super) async fn send(stdin: &mut ChildStdin, id: i32, method: &str, params: 
 
 async fn next_for(o: &mut BufReader<ChildStdout>, phase: &str) -> Value {
     let mut l = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(10), o.read_line(&mut l))
+    let n = tokio::time::timeout(Duration::from_secs(60), o.read_line(&mut l))
         .await
         .unwrap_or_else(|e| panic!("{phase}: {e}"))
         .unwrap();

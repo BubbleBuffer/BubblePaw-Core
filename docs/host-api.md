@@ -97,6 +97,9 @@ every host method is in the table.
 | `context.summary` |
 | `context.events` |
 | `history.range` |
+| `files.list` |
+| `files.read` |
+| `files.save` |
 | `run.start` |
 | `run.resume` |
 | `run.steer` |
@@ -127,6 +130,40 @@ The effective policy retains inherited per-tool denies, confirmation rules, the
 `deny` list, and the hardline setting. Run options can add denies or require
 confirmation. For overlapping rules, the strictest mode applies as described in
 [Tool-call approvals](approvals.md#tool-metadata-and-policy).
+
+### Files
+
+All three methods are available to any caller. They reach any
+folder or file the host process can access; no folder is confined. `session_id`
+is optional. `path` is absolute, or relative to the chat's project folder when
+`session_id` is given. Without `path`, the project folder is used when
+`session_id` is given, otherwise the user's home folder. Every path in a result
+is absolute.
+
+- `files.list {session_id?, path?}` lists one folder, not recursively, and
+  returns `{path, parent?, entries: [{name, kind: "file" | "dir", size?,
+  hidden?}], truncated}`. Folders come first, then entries sort by name. `size`
+  is present for files; `hidden` is `true` on hidden entries. A symlink has the
+  kind of its target, and a broken symlink is a file. An entry whose metadata
+  cannot be read is still listed. At most 5000 entries are returned; `truncated`
+  is true when more exist. `parent` is absent at a root. On Windows the special
+  path `/` lists the drives (`C:\`, `D:\`, ...), and a drive root has
+  `parent: "/"`.
+- `files.read {session_id?, path}` returns `{path, text, size, version}` for one
+  whole UTF-8 text file of at most 8 MiB. `version` is the lowercase hex SHA-256
+  of the bytes on disk.
+- `files.save {session_id?, path, text, version?}` writes a UTF-8 text file and
+  returns `{version}`. With `version`, the bytes on disk must hash to it or the
+  call fails with `changed` and writes nothing. Without `version`, the save
+  overwrites or creates the file regardless. Missing parent folders are created.
+  The save reuses the `write` tool's staged replacement, keeps the file's
+  permissions, and holds the workspace mutation lock across the version check
+  and write. A save is the person's own action: it asks for no approval prompt.
+
+File errors keep distinct JSON-RPC codes: `-32020` `missing` (HTTP 404),
+`-32021` `folder` (400), `-32022` `too_large` (413), `-32023` `not_text` (400),
+`-32024` `changed` (409) and `-32025` `no_permission` (403). A save with an
+outdated `version` returns `changed` and leaves the file untouched.
 
 ### Settings methods
 

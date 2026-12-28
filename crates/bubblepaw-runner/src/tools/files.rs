@@ -1,11 +1,88 @@
 use super::{MAX_MUTATION_FILE, WorkspaceTools};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bubblepaw_core::{CancellationToken, Store, ToolContext};
 use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
+
+pub(crate) enum SaveFileOutcome {
+    Saved(String),
+    Changed,
+    Folder,
+    TooLarge,
+}
+
+/// Save a text file anywhere on the host, reusing the write tool's staged
+/// replacement and permission preservation. With `expected_version` the bytes
+/// on disk must still hash to it; without it a missing file is created and
+/// missing parent folders are made.
+pub(crate) fn save_file(
+    path: &Path,
+    content: &str,
+    expected_version: Option<&str>,
+) -> Result<SaveFileOutcome> {
+    if content.len() as u64 > MAX_MUTATION_FILE {
+        return Ok(SaveFileOutcome::TooLarge);
+    }
+    ensure!(path.is_absolute(), "save path must be absolute");
+    // Saving through a symlink writes the file it points to.
+    let target = fs::canonicalize(path);
+    let path = target.as_deref().unwrap_or(path);
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("save path needs a file name"))?;
+    let mut ancestor = path
+        .parent()
+        .ok_or_else(|| anyhow!("save path needs a parent"))?;
+    let mut missing = vec![name.to_os_string()];
+    while !ancestor.exists() {
+        let part = ancestor
+            .file_name()
+            .ok_or_else(|| anyhow!("save path has no existing ancestor"))?;
+        missing.push(part.to_os_string());
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| anyhow!("save path has no existing ancestor"))?;
+    }
+    let root = fs::canonicalize(ancestor)
+        .with_context(|| format!("cannot resolve {}", ancestor.display()))?;
+    ensure!(
+        root.is_dir(),
+        "save parent is not a directory: {}",
+        ancestor.display()
+    );
+    let mut relative = PathBuf::new();
+    for part in missing.into_iter().rev() {
+        relative.push(part);
+    }
+    let relative = relative
+        .to_str()
+        .ok_or_else(|| anyhow!("save path is not UTF-8"))?
+        .to_owned();
+    let workspace = WorkspaceTools::new(&root)?;
+    let _guard = workspace.mutation_guard()?;
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(SaveFileOutcome::Folder),
+        Ok(metadata) => ensure!(metadata.is_file(), "path must be a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut change = workspace.prepare_file_change(&relative)?;
+    if let Some(expected) = expected_version {
+        let Some(previous) = change.previous.as_deref() else {
+            return Ok(SaveFileOutcome::Changed);
+        };
+        if bubblepaw_core::fingerprint(previous) != expected {
+            return Ok(SaveFileOutcome::Changed);
+        }
+    }
+    let version = bubblepaw_core::fingerprint(content.as_bytes());
+    change.content = Some(content.as_bytes().to_vec());
+    workspace.commit_changes(vec![change], &CancellationToken::new(), || Ok(()))?;
+    Ok(SaveFileOutcome::Saved(version))
+}
 
 fn read_mutation_file(path: &Path) -> Result<Vec<u8>> {
     let file = fs::File::open(path)?;

@@ -216,10 +216,12 @@ applied in this order in one transaction:
 | `finish: [id]` | marks tasks done, also ones that were never started |
 | `drop: [id]` | removes tasks |
 
-A single value also counts without its array, and a bare string in `add` is a task's
-text. An unknown number fails the whole call and saves nothing. The list holds at most
-50 tasks, with 400 UTF-8 bytes per text and per note. The answer has a line for each
-changed task, one with the counts and, unless it is already listed, one with the next
+A single value also counts without its array, a bare string in `add` is a task's text,
+and an entry of `add` may carry a `status` (`pending`, `in_progress`, `done` or
+`completed`), which the tool's description does not mention. An unknown number fails the
+whole call and saves nothing. The list holds at most 50 tasks, with 400 UTF-8 bytes per
+text and per note. The answer has a line for each changed task, one with the counts and,
+unless it is already listed, one with the next
 pending task; `{}` returns the whole list and writes nothing.
 
 A stored task is `{id, text, status, note?, from?, to?}`, with status `pending`,

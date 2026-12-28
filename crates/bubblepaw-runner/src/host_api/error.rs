@@ -31,6 +31,16 @@ impl HostError {
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(503, message)
     }
+    /// A refusal with a host-API-specific JSON-RPC code and HTTP status.
+    pub fn coded(code: i32, status: u16, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status,
+            code,
+            data: None,
+            source: None,
+        }
+    }
     pub fn denied(method: &str) -> Self {
         Self {
             message: format!("Host does not permit {method}"),

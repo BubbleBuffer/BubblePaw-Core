@@ -19,6 +19,9 @@ use tokio::sync::Notify;
 pub(super) const RETAIN_BYTES: usize = 32 * 1024;
 pub(super) const MAX_YIELD_MS: u64 = 30_000;
 pub(super) const REPLY_BYTES: usize = 16 * 1024;
+/// Stdout of an exec the model calls itself. With stderr at `REPLY_BYTES` the
+/// text stays under the 64 KiB cap on a whole tool result.
+pub(super) const TEXT_STDOUT_BYTES: usize = 32 * 1024;
 pub(super) const DEFAULT_WAIT_MS: u64 = 600_000;
 
 #[path = "../process_scratch.rs"]
