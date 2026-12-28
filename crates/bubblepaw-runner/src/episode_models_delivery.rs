@@ -58,12 +58,4 @@ impl ForkDelivery {
         response.tool_calls.clear();
         true
     }
-
-    pub fn refusal(self) -> String {
-        if self.native {
-            self.instruction()
-        } else {
-            super::TOOL_REFUSAL.into()
-        }
-    }
 }

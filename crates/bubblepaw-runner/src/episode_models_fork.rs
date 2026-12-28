@@ -188,7 +188,8 @@ pub(super) async fn summarize_fork_attempt(
 }
 
 /// The tool result a fork's model gets when it calls a tool anyway.
-pub(super) const TOOL_REFUSAL: &str = "No tools in this task; answer in text.";
+pub(super) const TOOL_REFUSAL: &str =
+    "No tools in this task, and nothing was saved. Answer with the complete text.";
 
 pub(super) struct ForkCall<'a> {
     pub delivery: ForkDelivery,
@@ -208,10 +209,10 @@ pub(super) struct ForkCall<'a> {
 }
 
 /// Send a fork of the parent prefix. The fork keeps the parent's tools so the
-/// prefix stays byte-identical; a tool call is answered with an error result and
-/// retried once, and a second tool call fails as `tool_call_returned`. A missing
-/// text answer has its own single recovery retry. Usage covers every attempt;
-/// each attempt is measured against the prompt cache.
+/// prefix stays byte-identical; a tool call is answered with an error result that
+/// asks for plain text and retried once, and a second tool call fails as
+/// `tool_call_returned`. A missing text answer has its own single recovery retry.
+/// Usage covers every attempt; each attempt is measured against the prompt cache.
 pub(super) async fn dispatch_fork(
     models: &HttpEpisodeModels,
     fork: &EpisodeFork,
@@ -334,7 +335,7 @@ pub(super) async fn dispatch_fork(
             ));
         } else {
             tool_retry_used = true;
-            refuse_tool_calls(&mut request, session, response, &delivery.refusal());
+            refuse_tool_calls(&mut request, session, response);
         }
         admission::admit_fork(models, fork, session, &request)
             .map_err(|error| with_episode_usage(error, usage.clone()))?;
@@ -343,12 +344,7 @@ pub(super) async fn dispatch_fork(
 
 /// Answer every tool call with an error result, keeping the side transcript
 /// valid for the retry.
-fn refuse_tool_calls(
-    request: &mut ModelRequest,
-    session: &str,
-    response: ModelResponse,
-    refusal: &str,
-) {
+fn refuse_tool_calls(request: &mut ModelRequest, session: &str, response: ModelResponse) {
     let message = |role, content: String| Message {
         id: String::new(),
         session_id: session.to_owned(),
@@ -373,7 +369,7 @@ fn refuse_tool_calls(
             tool_call_id: Some(call.id),
             is_error: true,
             details: None,
-            ..message(Role::Tool, refusal.into())
+            ..message(Role::Tool, TOOL_REFUSAL.into())
         });
     }
 }

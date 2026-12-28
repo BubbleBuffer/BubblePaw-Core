@@ -344,9 +344,9 @@ remains valid, including for JS parents. Forks refuse `submit_result` without
 executing it, whether called directly, through `call_tool`, or inside JS.
 
 Every other declared tool call, malformed return or set of multiple calls gets an error
-result without execution and is retried once. Native refusals repeat the
-synthetic return instruction; JS refusals say "No tools in this task; answer in
-text." A second wrong call fails as `tool_call_returned` (`dispatch_fork` in
+result without execution and is retried once; a call whose arguments are not valid
+JSON counts as malformed. The refusal asks for the complete text as a plain answer,
+because a long summary is easy to escape wrongly inside call arguments. A second wrong call fails as `tool_call_returned` (`dispatch_fork` in
 `src/episode_models_fork.rs`). Usage covers both attempts, and the branch
 transcript is never merged into the main history.
 Undeclared tool names are rejected by the provider adapter before fork dispatch.

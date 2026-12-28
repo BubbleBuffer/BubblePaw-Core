@@ -80,8 +80,8 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   the span end; any other provider falls back to bounded span-only input.
 - If a fork over a large span exceeds the window/byte budget, `LcmContext` shrinks
   the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
-  under `auto`, impossible or oversized forks fall back to span-only input (`SummaryInput`),
-  whereas explicit `fork` returns a categorical error.
+  under `auto`, any fork that still fails falls back once to span-only input
+  (`SummaryInput`), whereas explicit `fork` returns the error.
 - Native Chat parents declaring `call_tool` retain their declarations unchanged and
   ask for `call_tool({name:"submit_summary",arguments:{summary:"text"}})`. Plain text
   remains accepted. Forks refuse `submit_result` without executing any tools.

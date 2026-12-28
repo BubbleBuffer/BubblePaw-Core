@@ -57,6 +57,7 @@ pub(super) fn project_messages_inputs(blocks: &mut [Value]) {
 }
 
 /// Summary forks have their own delivery contract and do not enter the model tool loop.
+/// A call with unreadable arguments goes back to the caller, which refuses it and asks again.
 pub(super) async fn generate_summary_fork(
     provider: &dyn Provider,
     request: ModelRequest,
@@ -67,17 +68,12 @@ pub(super) async fn generate_summary_fork(
         .generate(request, std::sync::Arc::new(|_| {}), cancellation)
         .await?;
     for call in &response.tool_calls {
-        let message = if !accepts_call(&call.name, declared.contains(&call.name)) {
-            "Summary model returned an unavailable tool"
-        } else if !call.arguments.is_object() {
-            "Summary model tool arguments must be a JSON object"
-        } else {
-            continue;
-        };
-        return Err(super::metered_model_error(
-            anyhow::anyhow!(message),
-            response.usage,
-        ));
+        if !accepts_call(&call.name, declared.contains(&call.name)) {
+            return Err(super::metered_model_error(
+                anyhow::anyhow!("Summary model returned an unavailable tool"),
+                response.usage,
+            ));
+        }
     }
     Ok(response)
 }

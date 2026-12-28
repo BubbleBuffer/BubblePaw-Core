@@ -171,12 +171,10 @@ impl LcmContext {
             }
             Err(error) => error,
         };
-        if req.cancellation.is_cancelled()
-            || ProviderError::of(&error).is_none_or(|err| !err.fork_impossible)
-        {
-            return Err(error);
-        }
-        // Step 1: step `cut` backward once to fit the forked prefix if >= 25% of span remains.
+        let impossible =
+            |error: &anyhow::Error| ProviderError::of(error).is_some_and(|err| err.fork_impossible);
+        // Step 1: when the fork is too large, step `cut` backward once to fit the forked
+        // prefix if >= 25% of span remains.
         let fork_window = match (
             req.config.context_window,
             fork.provider
@@ -198,19 +196,23 @@ impl LcmContext {
             })
             .filter(|cap| *cap < span_tokens)
             .unwrap_or(span_tokens / 2);
-        if let Some(shrunk_cut) = lcm::shrink_cut_for_fork(
-            &req.snapshot.metadata,
-            req.counts,
-            req.prev_end,
-            req.initial_cut,
-            max_span_tokens,
-        ) && let Some((shrunk_fork, shrunk_cold)) = self.build_fork(
-            req.session,
-            req.snapshot,
-            first_id,
-            &req.snapshot.metadata[shrunk_cut - 1].id,
-            req.config,
-        )? {
+        if impossible(&error)
+            && !req.cancellation.is_cancelled()
+            && let Some(shrunk_cut) = lcm::shrink_cut_for_fork(
+                &req.snapshot.metadata,
+                req.counts,
+                req.prev_end,
+                req.initial_cut,
+                max_span_tokens,
+            )
+            && let Some((shrunk_fork, shrunk_cold)) = self.build_fork(
+                req.session,
+                req.snapshot,
+                first_id,
+                &req.snapshot.metadata[shrunk_cut - 1].id,
+                req.config,
+            )?
+        {
             let shrunk_tokens: usize = req.counts[req.prev_end..shrunk_cut].iter().sum();
             let shrunk_target =
                 lcm::summary_target_tokens(shrunk_tokens, req.config.lcm.summary_target_tokens);
@@ -239,12 +241,15 @@ impl LcmContext {
                 Err(next_error) => error = next_error,
             }
         }
-        // Step 2: under `auto`, fall back to a fresh span-only summary.
-        if summary_input == EpisodeSummaryInput::Auto
-            && ProviderError::of(&error).is_some_and(|err| err.fork_impossible)
-        {
-            self.models
-                .record_fork_fallback(req.session, "fork_impossible_at_cut");
+        // Step 2: under `auto`, any failed fork falls back to a fresh span-only summary. It
+        // costs one uncached request; without a summary a full chat cannot go on.
+        if summary_input == EpisodeSummaryInput::Auto && !req.cancellation.is_cancelled() {
+            let reason = if impossible(&error) {
+                "fork_impossible_at_cut"
+            } else {
+                "fork_failed"
+            };
+            self.models.record_fork_fallback(req.session, reason);
             let summary = self
                 .summarize_span_only(req, req.initial_cut, target_tokens)
                 .await?;

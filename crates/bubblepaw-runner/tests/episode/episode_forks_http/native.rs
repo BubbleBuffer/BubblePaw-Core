@@ -110,7 +110,12 @@ async fn native_wrong_or_malformed_delivery_is_refused_once_before_correct_retur
         .as_array_mut()
         .unwrap()
         .push(duplicate);
+    // A long summary often arrives with a quote that was not escaped.
+    let mut unreadable = submit("submit_summary", "memory");
+    unreadable["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+        r#"{"name":"submit_summary","arguments":{"summary":"said "no" twice"}}"#.into();
     let wrong = [
+        unreadable,
         delivery("submit_result", json!({"done":true})),
         delivery(
             "call_tool",
@@ -137,7 +142,7 @@ async fn native_wrong_or_malformed_delivery_is_refused_once_before_correct_retur
     ];
     for returned in wrong {
         let text = "# Retry memory\nCorrect extracted summary.\nOpen: none";
-        let f = fixture(vec![returned, submit("submit_summary", text)]).await?;
+        let f = fixture(vec![returned, reply(text)]).await?;
         let result = models(f.registry.clone(), None)?
             .summarize_fork(input(), fork(f.registry.clone(), native_request(true)))
             .await?;
@@ -155,7 +160,7 @@ async fn native_wrong_or_malformed_delivery_is_refused_once_before_correct_retur
             retry.last().unwrap()["content"]
                 .as_str()
                 .unwrap()
-                .contains("submit_summary")
+                .contains("Answer with the complete text")
         );
     }
     Ok(())
@@ -202,7 +207,7 @@ async fn js_fork_refuses_main_result_and_synthetic_memory_attempts_inside_js() -
         assert_eq!(&retried[..initial.len()], initial);
         assert_eq!(
             retried.last().unwrap()["content"],
-            "Error: No tools in this task; answer in text."
+            "Error: No tools in this task, and nothing was saved. Answer with the complete text."
         );
     }
     Ok(())
