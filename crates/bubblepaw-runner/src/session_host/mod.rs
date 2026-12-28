@@ -1,7 +1,5 @@
 use crate::cli_host::*;
-use bubblepaw_runner::host_api::{
-    HostCtx, Profile, ReadScope, approvals::deny_unattended, dispatch,
-};
+use bubblepaw_runner::host_api::{HostCtx, ReadScope, approvals::deny_unattended, dispatch};
 mod cli_run;
 #[cfg(feature = "delegate")]
 mod delegate;

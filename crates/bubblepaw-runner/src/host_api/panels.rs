@@ -3,7 +3,7 @@ use crate::panel;
 use std::collections::BTreeMap;
 
 methods! {
-    "panel.act" => (Edit, Some("panel"), future act),
+    "panel.act" => (Some("panel"), future act),
 }
 
 const MAX_FIELD_BYTES: usize = 4096;

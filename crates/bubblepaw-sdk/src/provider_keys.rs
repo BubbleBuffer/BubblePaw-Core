@@ -38,7 +38,7 @@ impl Client {
             .map_err(|_| ClientError::Protocol("Invalid provider key status".into()))
     }
 
-    /// Store a key on the host. Requires the Full profile on remote connections.
+    /// Store a key on the host.
     pub async fn set_provider_key(
         &self,
         name: &str,

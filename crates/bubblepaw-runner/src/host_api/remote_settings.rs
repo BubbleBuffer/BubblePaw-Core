@@ -4,10 +4,10 @@ use crate::remote::{self, CloudflaredInfo, RemotePaths, ShareState};
 use std::path::PathBuf;
 
 methods! {
-    "remote.cloudflare.sign_out" => (Full, None, blocking sign_out_wire),
-    "remote.cloudflared.info" => (Read, None, future info_wire),
-    "remote.cloudflared.set" => (Full, None, raw set_wire),
-    "remote.share.state" => (Read, None, future share_state_wire),
+    "remote.cloudflare.sign_out" => (None, blocking sign_out_wire),
+    "remote.cloudflared.info" => (None, future info_wire),
+    "remote.cloudflared.set" => (None, raw set_wire),
+    "remote.share.state" => (None, future share_state_wire),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -154,7 +154,7 @@ fn sign_out_wire(ctx: &HostCtx, _input: EmptyParams) -> Result<SignOutResult, Ho
 async fn info_wire(ctx: &HostCtx, _: EmptyParams) -> Result<CloudflaredResult, HostError> {
     cloudflared_info(ctx).await
 }
-async fn set_wire(ctx: &HostCtx, _: Profile, params: Value) -> Result<Value, HostError> {
+async fn set_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     // Locality precedes even parameter decoding and filesystem access.
     if ctx.remote_caller {
         return Err(HostError::denied(

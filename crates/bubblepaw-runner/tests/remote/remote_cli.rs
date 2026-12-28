@@ -112,7 +112,7 @@ async fn devices_pair_and_revoke_while_serve_runs() {
 
     // Pair through the running server from a second process.
     let mut pairing = cli(root)
-        .args(["--json", "remote", "pair", "--profile", "full"])
+        .args(["--json", "remote", "pair"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -155,7 +155,6 @@ async fn devices_pair_and_revoke_while_serve_runs() {
     assert_eq!(host.id, payload.host);
     let paired: Value =
         serde_json::from_str(&next_matching(&pair_out, "\"paired\"", &mut pair_seen)).unwrap();
-    assert_eq!(paired["profile"], "full");
     let device_id = paired["id"].as_str().unwrap().to_owned();
     let status = pairing.wait().unwrap();
     let errors: Vec<String> = pair_err.try_iter().collect();

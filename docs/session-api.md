@@ -10,9 +10,9 @@ started, steered, cancelled or approved what.
 ## Shared implementation
 
 All host commands are entries in the [host API table](host-api.md) in the runner
-library. stdio, HTTP `POST /rpc`, REST routes, CLI session commands and SDK callers
-invoke that table; all local adapters use `Profile::Full`. Protocol 0.1 names and
-shapes remain compatible. Capability advertising comes from the table. The CLI
+library. stdio, HTTP `POST /rpc`, REST routes, CLI session commands, SDK callers
+and paired remote devices invoke that table. Protocol 0.1
+names and shapes remain compatible. Capability advertising comes from the table. The CLI
 now uses the same delete/cancel cascades and includes usage in session listings.
 
 ## Stdio host controls (2026-10-29)

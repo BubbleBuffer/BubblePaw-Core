@@ -5,11 +5,11 @@ use super::*;
 use bubblepaw_mcp::{McpHost, McpServerStatus};
 
 methods! {
-    "mcp.servers.list" => (Read, None, raw servers_list),
-    "mcp.auth.start" => (Full, None, future auth_start),
-    "mcp.auth.complete" => (Full, None, future auth_complete),
-    "mcp.auth.sign_out" => (Full, None, future auth_sign_out),
-    "mcp.headers.set" => (Full, None, future headers_set),
+    "mcp.servers.list" => (None, raw servers_list),
+    "mcp.auth.start" => (None, future auth_start),
+    "mcp.auth.complete" => (None, future auth_complete),
+    "mcp.auth.sign_out" => (None, future auth_sign_out),
+    "mcp.headers.set" => (None, future headers_set),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -61,7 +61,7 @@ fn fail(error: anyhow::Error) -> HostError {
     HostError::invalid(error.to_string())
 }
 
-async fn servers_list(ctx: &HostCtx, _: Profile, _: Value) -> Result<Value, HostError> {
+async fn servers_list(ctx: &HostCtx, _: Value) -> Result<Value, HostError> {
     encode(ServersListResult {
         servers: host(ctx)?.servers(),
     })

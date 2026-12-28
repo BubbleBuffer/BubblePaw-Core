@@ -8,9 +8,9 @@ use crate::{
 };
 
 methods! {
-    "workspace_trust.list" => (Full, None, raw list),
-    "workspace_trust.trust" => (Full, None, raw trust),
-    "workspace_trust.revoke" => (Full, None, raw revoke),
+    "workspace_trust.list" => (None, raw list),
+    "workspace_trust.trust" => (None, raw trust),
+    "workspace_trust.revoke" => (None, raw revoke),
 }
 
 /// Host-state key (and event key) holding the skipped-config notice.
@@ -91,7 +91,7 @@ fn local(ctx: &HostCtx, name: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn list(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn list(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     local(ctx, "workspace_trust.list")?;
     let _: EmptyParams = decode(params)?;
     let workspaces = workspace_trust::list(&home(ctx)?)
@@ -104,7 +104,7 @@ async fn list(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, 
         workspace,
     })
 }
-async fn trust(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn trust(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     local(ctx, "workspace_trust.trust")?;
     let input: PathParams = decode(params)?;
     let trusted = workspace_trust::trust(&home(ctx)?, &root(&input.path)?)
@@ -114,7 +114,7 @@ async fn trust(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value,
         reload: reloaded(ctx).await,
     })
 }
-async fn revoke(ctx: &HostCtx, _profile: Profile, params: Value) -> Result<Value, HostError> {
+async fn revoke(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     local(ctx, "workspace_trust.revoke")?;
     let input: PathParams = decode(params)?;
     let removed = workspace_trust::untrust(&home(ctx)?, &root(&input.path)?)

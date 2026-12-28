@@ -36,9 +36,9 @@
 //!     .summarize(SummaryConfig::default())
 //!     .config(HarnessConfig { model: "scripted".into(), ..Default::default() })
 //!     .build()?;
-//! dispatch(host.api(), Profile::Full, "run.start",
+//! dispatch(host.api(), "run.start",
 //!     serde_json::json!({"session_id":session.id,"text":"Hello"})).await?;
-//! let run = dispatch(host.api(), Profile::Full, "run.wait",
+//! let run = dispatch(host.api(), "run.wait",
 //!     serde_json::json!({"session_id":session.id})).await?;
 //! ```
 
@@ -82,8 +82,6 @@ pub use bubblepaw_runner as runner;
 pub use bubblepaw_runner::host_api;
 #[cfg(feature = "host")]
 pub use bubblepaw_runner::host_api::{HostCtx, HostError, Method, ReadScope, dispatch};
-/// The host-API profile a device holds.
-pub use bubblepaw_runner::profile::Profile;
 
 #[cfg(feature = "host")]
 /// The CLI host's configuration, for [`Client::open_configured`].
@@ -105,7 +103,7 @@ pub mod prelude {
         CancellationToken, ExecutionMode, Harness, HarnessConfig, RunOptions,
     };
     pub use crate::host::{Host, HostBuilder};
-    pub use crate::host_api::{HostCtx, HostError, Method, Profile, ReadScope, dispatch};
+    pub use crate::host_api::{HostCtx, HostError, Method, ReadScope, dispatch};
     pub use crate::providers::{Provider, ProviderRegistry, ScriptedProvider, ScriptedStep};
     pub use crate::store::{Message, Role, Session, Store};
     pub use crate::tools::{Tool, ToolDefinition, ToolRegistry, ToolResult};

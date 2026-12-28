@@ -116,7 +116,8 @@ The endpoint carries newline-delimited JSON-RPC 2.0, reusing stdio's envelopes a
 Records have the same 1 MiB bound as stdio requests.
 Version 2 replaces version 1's full environment snapshot with explicit references.
 Version 3 adds host-API JSON-RPC sessions (`attach.session`).
-Version 4 adds the optional `profile` parameter of `attach.session`.
+Version 4 adds the optional `profile` parameter of `attach.session`; the current
+host accepts that field from older clients and ignores it.
 Version 5 returns message `content` as a list of blocks (see [session-api](session-api.md#message-content-blocks-host-protocol-5-and-6)).
 Version 6 adds the `image` content block (an image reference; see [session-api](session-api.md#message-content-blocks-host-protocol-5-and-6)).
 Version 7 adds the `file` content block (an uploaded file with its text snapshot; see [session-api](session-api.md#message-content-blocks-host-protocol-5-and-6)).
@@ -147,11 +148,11 @@ Mixed-version processes reject attachment; restart an older host before attachin
 
 ### JSON-RPC sessions
 
-A connection whose first request is `attach.session` (with an ID and optional
-`{profile: "read" | "edit" | "full"}`, default `full`; another value is -32602)
-becomes a host-API session instead of a run. The reply carries
-`{protocol_version}`; after it the connection is the stdio protocol: the same
-method table with that profile, newline framing, envelopes, `event` and
+A connection whose first request is `attach.session` (with an ID; an older
+client's `profile` field is accepted and ignored) becomes a host-API session
+instead of a run. The reply carries `{protocol_version}`; after it the
+connection is the stdio protocol: the same method table, newline framing,
+envelopes, `event` and
 `events.gap` notifications and record bound. The session and stdio share one
 session loop. Reads are host-wide (`ReadScope::Host`). `shutdown` ends only that
 session, never the host, and EOF does the same. Sessions run on the host's own
@@ -160,8 +161,8 @@ it exits: with `bubblepaw stdio` it is the stdio context, for other commands it
 is built on the first session. An SDK host embedded with `Client::embedded`
 serves the same endpoint, sessions and `attach.submit`; see [Rust SDK](sdk.md#client).
 A call whose session ends before its reply is never replayed.
-`bubblepaw remote serve` uses a session with the paired device's profile when
-another process owns the store (see [remote](remote.md#runner-remote-host)).
+`bubblepaw remote serve` uses such a session when another process owns the store
+(see [remote](remote.md#runner-remote-host)).
 
 The filtered configuration snapshot can include referenced client credentials.
 It travels only over the user-restricted endpoint and is not written to host.json

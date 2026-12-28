@@ -1,8 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn full_remote_callers_cannot_select_a_host_executable_in_process_or_attached() -> Result<()>
-{
+async fn remote_callers_cannot_select_a_host_executable_in_process_or_attached() -> Result<()> {
     for attached in [false, true] {
         let mut fixture = fixture().await?;
         if attached {
@@ -24,7 +23,7 @@ async fn full_remote_callers_cannot_select_a_host_executable_in_process_or_attac
             server.wait_online(Duration::from_secs(10)).await?;
             fixture.server = server;
         }
-        let (connect, _) = fixture.pair("phone", Profile::Full).await?;
+        let (connect, _) = fixture.pair("phone").await?;
         let client = Client::connect_remote(connect).await?;
         let config = fixture.root.path().join("config.toml");
         let before = std::fs::read(&config)?;

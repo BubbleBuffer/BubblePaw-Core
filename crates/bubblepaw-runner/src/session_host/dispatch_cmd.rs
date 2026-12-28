@@ -46,8 +46,7 @@ pub(super) async fn dispatch_command(input: CommandDispatch<'_>) -> Result<()> {
         Command::Remote { .. } => remote::cli::serve(ctx, settings, cancellation).await,
         Command::Run { session, name, .. } => {
             let prompt = task_prompt.expect("run prompt resolved before startup");
-            let direct =
-                dispatch(ctx, Profile::Full, "host.command", json!({"text": prompt})).await?;
+            let direct = dispatch(ctx, "host.command", json!({"text": prompt})).await?;
             if !direct.is_null() && direct["needs_session"] != true {
                 // /reload needs no session, so none is created for it.
                 output.json(&direct)
@@ -67,7 +66,7 @@ pub(super) async fn dispatch_command(input: CommandDispatch<'_>) -> Result<()> {
                     .await
                 } else {
                     let params = json!({"session_id": id, "text": prompt});
-                    let result = dispatch(ctx, Profile::Full, "host.command", params).await?;
+                    let result = dispatch(ctx, "host.command", params).await?;
                     output.json(&result)
                 }
             }
@@ -140,20 +139,9 @@ pub(super) async fn cancel_owned_sessions(
 ) -> Result<()> {
     for session in store.list_sessions()? {
         if scope.hold_owned_for_cleanup(store, &session.id)? {
-            let cancelled = dispatch(
-                ctx,
-                Profile::Full,
-                "run.cancel",
-                json!({"session_id": session.id}),
-            )
-            .await;
+            let cancelled = dispatch(ctx, "run.cancel", json!({"session_id": session.id})).await;
             if cancelled.is_ok_and(|reply| reply["requested"] == true) {
-                let waited = dispatch(
-                    ctx,
-                    Profile::Full,
-                    "run.wait",
-                    json!({"session_id": session.id}),
-                );
+                let waited = dispatch(ctx, "run.wait", json!({"session_id": session.id}));
                 let _ = tokio::time::timeout(Duration::from_secs(5), waited).await;
             }
         }

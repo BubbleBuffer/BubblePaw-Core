@@ -84,18 +84,12 @@ async fn main() -> Result<()> {
 
     bubblepaw_sdk::dispatch(
         host.api(),
-        bubblepaw_sdk::Profile::Full,
         "run.start",
         json!({"session_id":session.id,"text":"Use the echo tool."}),
     )
     .await?;
-    let run = bubblepaw_sdk::dispatch(
-        host.api(),
-        bubblepaw_sdk::Profile::Full,
-        "run.wait",
-        json!({"session_id":session.id}),
-    )
-    .await?;
+    let run =
+        bubblepaw_sdk::dispatch(host.api(), "run.wait", json!({"session_id":session.id})).await?;
     println!("{}", run["text"].as_str().unwrap_or_default());
     assert!(ran.load(Ordering::SeqCst), "the echo tool did not run");
     Ok(())

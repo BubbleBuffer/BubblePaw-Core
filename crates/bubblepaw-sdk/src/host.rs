@@ -1,6 +1,6 @@
 //! The ordinary embedder wiring, and the host it builds.
 
-use crate::host_api::{self, HostCtx, Profile, ReadScope, dispatch};
+use crate::host_api::{self, HostCtx, ReadScope, dispatch};
 use crate::questions::{ChildQuestionAnswerError, PendingChildQuestion, QuestionTools};
 use anyhow::{Context, Result, ensure};
 use bubblepaw_core::{
@@ -67,7 +67,6 @@ impl Host {
     ) -> std::result::Result<(), ChildQuestionAnswerError> {
         dispatch(
             &self.api,
-            Profile::Full,
             "question.answer_child",
             json!({"parent":parent,"child":child,"question_id":question_id,"text":text}),
         )

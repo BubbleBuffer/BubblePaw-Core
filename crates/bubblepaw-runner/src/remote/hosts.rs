@@ -3,7 +3,7 @@
 //! `PairStore<PairedHost>` that `remote::pair` and `connect_remote` already
 //! use (`RemotePaths::hosts` by default).
 use super::client::{device_key, other};
-use super::{Limits, RemoteAddress, RemoteError, api_profile};
+use super::{Limits, RemoteAddress, RemoteError};
 use anyhow::{Context, Result};
 use bubblepaw_remote::device::DeviceId;
 use bubblepaw_remote::store::{PairStore, PairedHost};
@@ -25,9 +25,6 @@ pub struct SavedHost {
     pub label: String,
     /// Where it is reached (pass it to `RemoteConnect`).
     pub address: RemoteAddress,
-    /// The profile the host granted this device; `None` for hosts saved before
-    /// the grant was kept.
-    pub profile: Option<crate::profile::Profile>,
     /// Whether the host lets this device send model traffic through it.
     pub egress: bool,
     /// Unix seconds when the host approved the pairing.
@@ -50,7 +47,6 @@ impl From<&PairedHost> for SavedHost {
             id: host.id.clone(),
             label: host.name.clone(),
             address: RemoteAddress::from_reach(&host.reach_address),
-            profile: host.profile.map(api_profile),
             egress: host.egress,
             paired_at: host.paired_at,
             last_connected: host.last_connected,

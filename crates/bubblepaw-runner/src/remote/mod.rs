@@ -2,8 +2,8 @@
 //! endpoint (published by a Cloudflare Tunnel), paired devices reach it through
 //! end-to-end encrypted tunnels, and each tunnel carries the same JSON-RPC
 //! frames as stdio, one frame per tunnel message. The tunnel is
-//! one more thin transport: the host-API dispatcher enforces the device's
-//! profile, reads are host-wide, and nothing here adds methods of its own.
+//! one more thin transport: a paired device can call every host-API method,
+//! reads are host-wide, and nothing here adds methods of its own.
 //!
 //! The first cleartext frame of every session selects what follows: a
 //! host-API tunnel (Noise XX with paired-key admission) or a pairing attempt
@@ -114,7 +114,7 @@ pub(crate) const PAIRING_WINDOW: Duration = Duration::from_secs(300);
 pub struct RemotePaths {
     /// The host device key (plain `bubblebuffer-device-key` v1, owner-only).
     pub key_file: PathBuf,
-    /// Paired devices with their profiles.
+    /// Paired devices.
     pub clients: PathBuf,
     /// Held by `remote serve` and `remote pair` while they serve the host.
     pub lock: PathBuf,
@@ -144,27 +144,6 @@ impl RemotePaths {
     /// Where `remote tunnel install` puts `cloudflared`.
     pub fn cloudflare_bin(&self) -> PathBuf {
         self.cloudflare.join("bin")
-    }
-}
-
-/// A host-API profile for a paired-device profile; the variants match.
-pub(crate) fn api_profile(profile: bubblepaw_remote::store::Profile) -> crate::profile::Profile {
-    use bubblepaw_remote::store::Profile as Paired;
-    match profile {
-        Paired::Read => crate::profile::Profile::Read,
-        Paired::Edit => crate::profile::Profile::Edit,
-        Paired::Full => crate::profile::Profile::Full,
-    }
-}
-
-#[cfg(feature = "host")]
-/// A paired-device profile for a host-API profile.
-pub(crate) fn paired_profile(profile: crate::profile::Profile) -> bubblepaw_remote::store::Profile {
-    use bubblepaw_remote::store::Profile as Paired;
-    match profile {
-        crate::profile::Profile::Read => Paired::Read,
-        crate::profile::Profile::Edit => Paired::Edit,
-        crate::profile::Profile::Full => Paired::Full,
     }
 }
 
@@ -291,7 +270,6 @@ impl PairingPayload {
 pub struct PairedDevice {
     pub id: String,
     pub label: String,
-    pub profile: crate::profile::Profile,
     /// Unix seconds; `None` for entries written before pairing dates were kept.
     pub paired_at: Option<u64>,
     /// What the device declared while pairing; `Other` for older entries.
@@ -315,7 +293,6 @@ pub fn list_devices(clients: &Path) -> Result<Vec<PairedDevice>> {
         .map(|(id, client)| PairedDevice {
             id: id.to_owned(),
             label: client.name.clone(),
-            profile: api_profile(client.profile),
             paired_at: client.paired_at,
             kind: client.kind,
             last_seen: client.last_seen,

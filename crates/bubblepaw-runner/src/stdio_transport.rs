@@ -2,7 +2,7 @@
 //! loop in `rpc_session`. The host context owns wake-ups and shutdown.
 use anyhow::Result;
 use bubblepaw_core::CancellationToken;
-use bubblepaw_runner::host_api::{HostCtx, Profile, ReadScope};
+use bubblepaw_runner::host_api::{HostCtx, ReadScope};
 use bubblepaw_runner::rpc_session;
 use serde_json::Value;
 use std::time::Duration;
@@ -34,15 +34,8 @@ pub(crate) async fn run(mut ctx: HostCtx, cancellation: CancellationToken) -> Re
             }
         }
     });
-    let loop_result = rpc_session::serve(
-        &ctx,
-        Profile::Full,
-        incoming,
-        output,
-        &cancellation,
-        tokio::signal::ctrl_c,
-    )
-    .await;
+    let loop_result =
+        rpc_session::serve(&ctx, incoming, output, &cancellation, tokio::signal::ctrl_c).await;
     let until = tokio::time::Instant::now() + Duration::from_secs(2);
     while !writer.is_finished() && tokio::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(10)).await;

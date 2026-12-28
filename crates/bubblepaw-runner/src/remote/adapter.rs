@@ -9,8 +9,6 @@ use crate::host_client::{CarrierEnds, HostClient};
 #[cfg(feature = "host")]
 use crate::host_transport::{self, HOST_PROTOCOL_VERSION};
 #[cfg(feature = "host")]
-use crate::profile::Profile;
-#[cfg(feature = "host")]
 use crate::rpc_session::{self, Incoming, RECORD_LIMIT};
 #[cfg(feature = "host")]
 use anyhow::{Context, Result, anyhow, bail};
@@ -73,10 +71,9 @@ pub(super) async fn next_message<R: FrameReader>(reader: &mut TunnelReader<R>) -
 
 #[cfg(feature = "host")]
 /// Serve one admitted tunnel in this process through the shared session loop,
-/// with `profile` and host-wide reads, until either side ends it or `stop` fires.
+/// with host-wide reads, until either side ends it or `stop` fires.
 pub(super) async fn serve_in_process<R, W>(
     ctx: &HostCtx,
-    profile: Profile,
     mut reader: TunnelReader<R>,
     writer: TunnelWriter<W>,
     stop: CancellationToken,
@@ -117,15 +114,8 @@ where
         }
     });
     let write_task = tokio::spawn(write_loop(writer, queued, stop.clone()));
-    let result = rpc_session::serve(
-        &ctx,
-        profile,
-        incoming,
-        output,
-        &stop,
-        std::future::pending::<()>,
-    )
-    .await;
+    let result =
+        rpc_session::serve(&ctx, incoming, output, &stop, std::future::pending::<()>).await;
     read_task.abort();
     let _ = read_task.await;
     // `serve` dropped its output: queued replies drain, then the writer ends.
@@ -141,11 +131,10 @@ where
 
 #[cfg(feature = "host")]
 /// Serve one admitted tunnel through the host that owns `data_dir`, on an
-/// `attach.session` with `profile`. Frames pass through unchanged, except that
+/// `attach.session`. Frames pass through unchanged, except that
 /// a newline inside a message (only JSON whitespace) becomes a space.
 pub(super) async fn serve_attached<R, W>(
     data_dir: &Path,
-    profile: Profile,
     mut reader: TunnelReader<R>,
     writer: TunnelWriter<W>,
     stop: CancellationToken,
@@ -159,7 +148,7 @@ where
         .context("the host for this data directory is not reachable")?;
     let (read, mut write) = tokio::io::split(connection);
     let mut lines = BufReader::new(read);
-    let open = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile,"remote":true}});
+    let open = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"remote":true}});
     let mut frame = serde_json::to_vec(&open)?;
     frame.push(b'\n');
     write.write_all(&frame).await?;

@@ -1,7 +1,7 @@
 use super::*;
 methods! {
-    "approval.list" => (Read, Some("approvals"), blocking list),
-    "approval.decide" => (Edit, None, blocking decide),
+    "approval.list" => (Some("approvals"), blocking list),
+    "approval.decide" => (None, blocking decide),
 }
 #[derive(Deserialize, Serialize)]
 pub struct DecideParams {

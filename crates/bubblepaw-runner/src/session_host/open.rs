@@ -45,7 +45,7 @@ pub(super) async fn open_session(
         None => Some(session_title(name, default)?),
     };
     let params = json!({"session_id": session, "title": title});
-    let opened = dispatch(ctx, Profile::Full, "session.open", params).await?;
+    let opened = dispatch(ctx, "session.open", params).await?;
     Ok(opened["id"]
         .as_str()
         .context("session.open returned no id")?

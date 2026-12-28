@@ -4,14 +4,14 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
 methods! {
-    "session.open" => (Edit, Some("sessions"), blocking open_wire),
-    "session.list" => (Read, Some("session.list.pagination"), blocking list_wire),
-    "session.archive" => (Edit, None, blocking archive),
-    "session.unarchive" => (Edit, None, blocking unarchive),
-    "session.search" => (Read, None, blocking search),
-    "session.state" => (Read, None, blocking state),
-    "session.history" => (Read, None, blocking history),
-    "todo.list" => (Read, Some("todo"), blocking todo_wire),
+    "session.open" => (Some("sessions"), blocking open_wire),
+    "session.list" => (Some("session.list.pagination"), blocking list_wire),
+    "session.archive" => (None, blocking archive),
+    "session.unarchive" => (None, blocking unarchive),
+    "session.search" => (None, blocking search),
+    "session.state" => (None, blocking state),
+    "session.history" => (None, blocking history),
+    "todo.list" => (Some("todo"), blocking todo_wire),
 }
 
 #[derive(Deserialize, Serialize)]

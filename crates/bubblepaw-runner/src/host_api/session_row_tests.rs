@@ -40,8 +40,8 @@ impl bubblepaw_core::Tool for Gate {
 
 /// The wire rows of `session.list`, unpaged and paged, which must agree.
 async fn rows(ctx: &HostCtx, id: &str) -> Result<Value> {
-    let all = dispatch(ctx, Profile::Read, "session.list", json!({})).await?;
-    let paged = dispatch(ctx, Profile::Read, "session.list", json!({"limit": 100})).await?;
+    let all = dispatch(ctx, "session.list", json!({})).await?;
+    let paged = dispatch(ctx, "session.list", json!({"limit": 100})).await?;
     let find = |rows: &Value| {
         rows.as_array()
             .and_then(|rows| rows.iter().find(|row| row["id"] == id).cloned())
@@ -91,7 +91,6 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
     let hold_ctx = HostCtx::new(hold_harness, store.clone(), root.path());
     dispatch(
         &hold_ctx,
-        Profile::Edit,
         "run.start",
         json!({"session_id":idle.id,"text":"hold"}),
     )
@@ -101,20 +100,8 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
         (&row["running"], &row["needs_you"], &row["waiting_for"]),
         (&json!(true), &json!(false), &Value::Null)
     );
-    dispatch(
-        &hold_ctx,
-        Profile::Edit,
-        "run.cancel",
-        json!({"session_id":idle.id}),
-    )
-    .await?;
-    dispatch(
-        &hold_ctx,
-        Profile::Read,
-        "run.wait",
-        json!({"session_id":idle.id}),
-    )
-    .await?;
+    dispatch(&hold_ctx, "run.cancel", json!({"session_id":idle.id})).await?;
+    dispatch(&hold_ctx, "run.wait", json!({"session_id":idle.id})).await?;
     assert_eq!(rows(&hold_ctx, &idle.id).await?["running"], false);
 
     let gated = store.create_session_with_workspace("approval", root.path())?;
@@ -140,7 +127,6 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
     let mut events = events::subscribe(&gate_ctx, None, Some(&gated.id))?.receiver;
     dispatch(
         &gate_ctx,
-        Profile::Edit,
         "run.start",
         json!({"session_id":gated.id,"text":"gate"}),
     )
@@ -168,18 +154,11 @@ async fn session_list_rows_report_workspace_running_and_waiting_flags() -> Resul
     })?;
     dispatch(
         &gate_ctx,
-        Profile::Edit,
         "approval.decide",
         json!({"approval_id":approval.id,"decision":"deny","reason":"fixture"}),
     )
     .await?;
-    dispatch(
-        &gate_ctx,
-        Profile::Read,
-        "run.wait",
-        json!({"session_id":gated.id}),
-    )
-    .await?;
+    dispatch(&gate_ctx, "run.wait", json!({"session_id":gated.id})).await?;
     let row = rows(&gate_ctx, &gated.id).await?;
     assert_eq!(
         (&row["needs_you"], &row["waiting_for"], &row["running"]),

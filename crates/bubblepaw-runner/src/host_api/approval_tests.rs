@@ -57,12 +57,11 @@ async fn setup_approval(host: ApprovalPolicy) -> Result<(tempfile::TempDir, Stri
 }
 
 #[tokio::test]
-async fn edit_profile_can_answer_an_approval_and_denial_prevents_the_write() -> Result<()> {
+async fn a_client_can_answer_an_approval_and_denial_prevents_the_write() -> Result<()> {
     let (root, id, ctx) = setup_approval(ApprovalPolicy::default()).await?;
     let mut events = events::subscribe(&ctx, None, Some(&id))?.receiver;
     dispatch(
         &ctx,
-        Profile::Edit,
         "run.start",
         json!({"session_id":id,"text":"request a write"}),
     )
@@ -75,38 +74,26 @@ async fn edit_profile_can_answer_an_approval_and_denial_prevents_the_write() -> 
         }
     })
     .await??;
-    let pending = dispatch(
-        &ctx,
-        Profile::Read,
-        "approval.list",
-        json!({"session_id":id}),
-    )
-    .await?;
+    let pending = dispatch(&ctx, "approval.list", json!({"session_id":id})).await?;
     assert_eq!(pending[0]["id"], approval.id);
     let decided = dispatch(
         &ctx,
-        Profile::Edit,
         "approval.decide",
         json!({"approval_id":approval.id,"decision":"deny","reason":"fixture","client":{"id":"fixture","name":"unit test"}}),
     )
     .await?;
     assert_eq!(decided["state"], "denied");
     assert_eq!(
-        dispatch(&ctx, Profile::Read, "run.wait", json!({"session_id":id})).await?["status"],
+        dispatch(&ctx, "run.wait", json!({"session_id":id})).await?["status"],
         "completed"
     );
     assert!(!root.path().join("unapproved.txt").exists());
     assert!(
-        dispatch(
-            &ctx,
-            Profile::Read,
-            "approval.list",
-            json!({"session_id":id})
-        )
-        .await?
-        .as_array()
-        .unwrap()
-        .is_empty()
+        dispatch(&ctx, "approval.list", json!({"session_id":id}))
+            .await?
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
     Ok(())
 }
@@ -119,7 +106,6 @@ async fn approval_write_under(
     let mut events = events::subscribe(&ctx, None, Some(&id))?.receiver;
     dispatch(
         &ctx,
-        Profile::Edit,
         "run.start",
         json!({"session_id":id,"text":"request a write","options":{"approval":run}}),
     )
@@ -133,7 +119,6 @@ async fn approval_write_under(
                     if approval.state == ApprovalState::Pending {
                         dispatch(
                             &ctx,
-                            Profile::Edit,
                             "approval.decide",
                             json!({"approval_id":approval.id,"decision":"deny","reason":"fixture","client":{"id":"fixture","name":"unit test"}}),
                         )

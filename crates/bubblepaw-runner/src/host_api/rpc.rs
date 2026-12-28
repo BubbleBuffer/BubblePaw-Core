@@ -11,13 +11,13 @@ fn host_failure(id: Value, error: &HostError) -> Value {
     }
     response
 }
-pub async fn handle_bytes(ctx: &HostCtx, profile: Profile, bytes: &[u8]) -> Option<Value> {
+pub async fn handle_bytes(ctx: &HostCtx, bytes: &[u8]) -> Option<Value> {
     match serde_json::from_slice(bytes) {
-        Ok(request) => handle(ctx, profile, request).await,
+        Ok(request) => handle(ctx, request).await,
         Err(_) => Some(failure(Value::Null, -32700, "invalid JSON")),
     }
 }
-pub async fn handle(ctx: &HostCtx, profile: Profile, request: Value) -> Option<Value> {
+pub async fn handle(ctx: &HostCtx, request: Value) -> Option<Value> {
     let id = request.get("id").cloned();
     if request["jsonrpc"] != "2.0"
         || !request["method"].is_string()
@@ -29,7 +29,7 @@ pub async fn handle(ctx: &HostCtx, profile: Profile, request: Value) -> Option<V
     }
     let method = request["method"].as_str().expect("validated method");
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    let result = dispatch(ctx, profile, method, params).await;
+    let result = dispatch(ctx, method, params).await;
     id.map(|id| match result {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         Err(error) => host_failure(id, &error),

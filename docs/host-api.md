@@ -1,6 +1,6 @@
 # Host API
 
-Status: built 2026-10-29. Shared host dispatch, profiles and caller read scopes are implemented.
+Status: built 2026-10-29; paired-device profiles removed 2026-12-28. Shared host dispatch and caller read scopes are implemented.
 
 Every front end calls the method table in
 [`bubblepaw_runner::host_api`](../crates/bubblepaw-runner/src/host_api/mod.rs).
@@ -9,16 +9,16 @@ effects. SQLite remains authoritative. Transport adapters own framing, response
 presentation and live delivery; the web serving view remains disposable.
 
 ```rust,ignore
-use bubblepaw_sdk::{dispatch, Profile};
-let opened = dispatch(host.api(), Profile::Full, "session.open",
+use bubblepaw_sdk::dispatch;
+let opened = dispatch(host.api(), "session.open",
     serde_json::json!({"title":"Working session"})).await?;
-let state = dispatch(host.api(), Profile::Full, "session.state",
+let state = dispatch(host.api(), "session.state",
     serde_json::json!({"session_id":opened["id"]})).await?;
 ```
 
 ## Caller read scope
 
-`HostCtx.read_scope` is independent of the method profile and mutation workspace.
+`HostCtx.read_scope` is independent of the mutation workspace.
 `ReadScope::Host` permits reads across the host's projects; `ReadScope::Workspace(path)`
 limits session reads, lists and events to that workspace. Hidden-session visibility
 still applies. Event visibility also respects the host's run ownership scope.
@@ -43,82 +43,76 @@ REST adapters reject malformed request bodies with HTTP 400 before dispatch.
 Handlers receive decoded typed parameters; request validation has no host effects.
 The shared JSON-RPC adapter retains the protocol 0.1 error envelope and codes.
 
-## Table and profiles
+## Table
 
-`Method` contains its wire name, minimum `Profile`, optional legacy feature flag
-and erased handler. Each capability module declares its methods once with
-`methods!`, producing its own `METHODS` table; `methods()` chains those tables,
-and `dispatch(&HostCtx, Profile, name, Value)` finds the entry, checks the caller
-profile, then invokes the handler, which decodes parameters and encodes the
-result. Typed parameters and results live beside their capability implementation
-and are re-exported through the SDK's `host_api` module.
+`Method` contains its wire name, optional legacy feature flag and erased handler.
+Each capability module declares its methods once with `methods!`, producing its
+own `METHODS` table; `methods()` chains those tables, and
+`dispatch(&HostCtx, name, Value)` finds the entry and invokes the handler, which
+decodes parameters and encodes the result. Typed parameters and results live
+beside their capability implementation and are re-exported through the SDK's
+`host_api` module. A paired device can call every host method the desktop can,
+except the explicit local-only caller restrictions noted below.
 
-Profiles are cumulative: `Read` permits reads, `Edit` also permits model runs,
-session changes and approval/question answers, and `Full` also permits provider
-and configuration changes and deletion. All local
-adapters pass `Full`. A profile refusal uses JSON-RPC code `-32003` and HTTP 403
-before a handler can perform effects. A later remote adapter can supply the paired
-device's profile without introducing another host implementation.
-
-| Method | Minimum profile |
-|---|---|
-| `initialize` | Read |
-| `config.get` | Read |
-| `config.set` | Full |
-| `config.reload` | Full |
-| `providers.list` | Read |
-| `providers.key.get` | Read |
-| `providers.key.set` | Full |
-| `providers.key.remove` | Full |
-| `roles.set_main` | Full |
-| `mcp.servers.list` | Read |
-| `mcp.auth.start` | Full |
-| `mcp.auth.complete` | Full |
-| `mcp.auth.sign_out` | Full |
-| `mcp.headers.set` | Full |
-| `remote.cloudflare.sign_out` | Full |
-| `remote.cloudflared.info` | Read |
-| `remote.cloudflared.set` | Full; local callers only |
-| `remote.share.state` | Read |
-| `workspace_trust.list` | Full; local callers only |
-| `workspace_trust.trust` | Full; local callers only |
-| `workspace_trust.revoke` | Full; local callers only |
-| `session.open` | Edit |
-| `session.list` | Read |
-| `session.rename` | Edit |
-| `session.rewind` | Edit |
-| `session.compact` | Edit |
-| `session.delete` | Full |
-| `session.archive` | Edit |
-| `session.unarchive` | Edit |
-| `session.search` | Read |
-| `session.state` | Read |
-| `session.history` | Read |
-| `todo.list` | Read |
-| `question.pending_child` | Read |
-| `host.command` | Edit |
-| `events.after` | Read |
-| `context.view` | Read |
-| `context.structure` | Read |
-| `context.summary` | Read |
-| `context.events` | Read |
-| `history.range` | Read |
-| `run.start` | Edit |
-| `run.resume` | Edit |
-| `run.steer` | Edit |
-| `run.follow_up` | Edit |
-| `run.cancel` | Edit |
-| `run.wait` | Read |
-| `panel.act` | Edit |
-| `child.cancel` | Edit |
-| `approval.list` | Read |
-| `approval.decide` | Edit |
-| `question.answer` | Edit |
-| `question.answer_child` | Edit |
-| `tools.list` | Read |
-| `skills.list` | Read |
-| `storage.stats` | Read |
-| `shutdown` | Full |
+| Method |
+|---|
+| `initialize` |
+| `config.get` |
+| `config.set` |
+| `config.reload` |
+| `providers.list` |
+| `providers.key.get` |
+| `providers.key.set` |
+| `providers.key.remove` |
+| `roles.set_main` |
+| `mcp.servers.list` |
+| `mcp.auth.start` |
+| `mcp.auth.complete` |
+| `mcp.auth.sign_out` |
+| `mcp.headers.set` |
+| `remote.cloudflare.sign_out` |
+| `remote.cloudflared.info` |
+| `remote.cloudflared.set` (local callers only) |
+| `remote.share.state` |
+| `workspace_trust.list` (local callers only) |
+| `workspace_trust.trust` (local callers only) |
+| `workspace_trust.revoke` (local callers only) |
+| `session.open` |
+| `session.list` |
+| `session.rename` |
+| `session.rewind` |
+| `session.compact` |
+| `session.delete` |
+| `session.archive` |
+| `session.unarchive` |
+| `session.search` |
+| `session.state` |
+| `session.history` |
+| `todo.list` |
+| `question.pending_child` |
+| `host.command` |
+| `events.after` |
+| `context.view` |
+| `context.structure` |
+| `context.summary` |
+| `context.events` |
+| `history.range` |
+| `run.start` |
+| `run.resume` |
+| `run.steer` |
+| `run.follow_up` |
+| `run.cancel` |
+| `run.wait` |
+| `panel.act` |
+| `child.cancel` |
+| `approval.list` |
+| `approval.decide` |
+| `question.answer` |
+| `question.answer_child` |
+| `tools.list` |
+| `skills.list` |
+| `storage.stats` |
+| `shutdown` |
 
 `initialize` keeps protocol version `0.1`, its existing legacy feature flags and
 input limits. Advertising is generated from the descriptors, including method
@@ -141,7 +135,7 @@ confirmation. For overlapping rules, the strictest mode applies as described in
 the folder in the user's trust store and `workspace_trust.revoke {path}` removes it (`{removed}`); both
 answer with `reload`, the report of the config reload they trigger, so a session opened afterwards applies
 (or stops applying) that workspace's `.bubblepaw/config.toml`. A running session is not reloaded. `path`
-must be an existing directory. All three need Full and refuse remote callers. When `session.open` creates
+must be an existing directory. All three refuse remote callers. When `session.open` creates
 a root session while the host's project config is skipped as untrusted, the session gets a durable
 `host_state_changed` event with key `workspace_trust` and value `{status: "untrusted", workspace,
 config_file, sections, how_to_trust}`; it is also readable as the session's host state and replays through
@@ -152,7 +146,7 @@ config_file, sections, how_to_trust}`; it is also readable as the session's host
 `config.get` returns host metadata and, from a host with an effective config, a
 `settings` list (`{key, value, live, pending_restart}` per leaf, redacted like
 `bubblepaw config`); the optional `key` selects one leaf or a section. `config.set`
-(`Full`) changes one leaf key in the config file and applies it through the reload
+changes one leaf key in the config file and applies it through the reload
 path: `{key, applied: "live" | "restart_required", reload}`, with `value: null`
 removing the key; on a map entry (`mcp.servers.<name>`, `providers.<name>`,
 `toolsets.<name>`, `skills.<name>`) `null` removes the whole entry and a JSON object
@@ -166,10 +160,9 @@ steps: [config](config.md#reading-and-changing-settings-over-the-host-api-2026-1
 
 ### Provider keys (v0.13.0)
 
-`providers.key.get {name}` (`Read`) returns `{is_set, source}`, where `source` is
+`providers.key.get {name}` returns `{is_set, source}`, where `source` is
 `stored`, `environment`, or `none`. `providers.key.set {name, value}` and
-`providers.key.remove {name}` require `Full`, including over a remote tunnel;
-`Read` and `Edit` are refused before decoding a key. Writes return the same
+`providers.key.remove {name}` write the key. Writes return the same
 status plus `applied` and `restart_needed`. A configured host rebuilds its live
 provider generation, so the next request uses the new key and in-flight requests
 retain their old generation. A setup without a live provider binding reports
@@ -237,21 +230,21 @@ automatic temporary-directory cleanup. Reproduce on Linux:
 
 ### Sharing settings (v0.13.0)
 
-- `remote.cloudflare.sign_out {}` (`Full`) returns `{changed}` and removes only
+- `remote.cloudflare.sign_out {}` returns `{changed}` and removes only
   the browser-login `cert.pem` resolved by the existing Cloudflare login rules.
   It leaves the API token, named tunnel credentials and tunnel state intact.
-- `remote.cloudflared.info {}` (`Read`) returns `{info, checked}`. Info retains
+- `remote.cloudflared.info {}` returns `{info, checked}`. Info retains
   `path`, `version`, `pinned`, `update_available` and `managed`, and adds `chosen`
   for an explicit executable selection. Remote callers never start a process:
   they receive the last matching cached validation result, or
   `{info: null, checked: false}` when the current executable has not been checked.
   Local reads validate the executable. Cached failures retain their clear error.
-- `remote.cloudflared.set {path}` (`Full`, local only) stores a chosen path in
+- `remote.cloudflared.set {path}` (local only) stores a chosen path in
   `remote.cloudflared`; null clears it and restores managed-copy/PATH discovery.
   The host runs `--version` with a short timeout before accepting a path, refuses
   missing, non-executable or wrong programs, and leaves the executable in place.
-  Restart sharing to run the newly selected executable. Remote devices, including
-  `Full`, are refused with `-32003`, through both direct and attached sessions;
+  Restart sharing to run the newly selected executable. Remote devices are
+  refused with `-32003`, through both direct and attached sessions;
   `config.set` cannot bypass the restriction.
   Workspace `.bubblepaw/config.toml` cannot choose `remote.cloudflared` or
   `storage.data_dir`; both values are ignored with warnings, also preventing
@@ -259,7 +252,7 @@ automatic temporary-directory cleanup. Reproduce on Linux:
   Before tunnel setup or launch, sharing uses
   the same validation, reusing results for matching executable contents and
   permissions. A rejection appears in sharing failure state with its reason.
-- `remote.share.state {}` (`Read`) returns `status`, `address`, `lastError` and
+- `remote.share.state {}` returns `status`, `address`, `lastError` and
   optional `failure: {transport, exit_code, retry_after_secs}`. An exit code is
   supplied when cloudflared exits with one. Retry seconds describe the actual
   next scheduled delay, including relay backoff, rather than a fixed 30-second
@@ -267,12 +260,12 @@ automatic temporary-directory cleanup. Reproduce on Linux:
 
 ### Tool and skill catalogs
 
-`tools.list` (`Read`) returns `{tools: [{name, category, description, source, server,
+`tools.list` returns `{tools: [{name, category, description, source, server,
 read_only}]}` for every published tool, whatever `agent.toolset` selects: `category` is
 `files`, `commands`, `agents`, `history`, `other` or `mcp:<server>`, `source` is
 `builtin` or `mcp`, `server` names the MCP server (else null) and `read_only` says
 whether the built-in `read-only` toolset includes it. Built-in categories come first.
-`skills.list` (`Read`) returns `{enabled, skills: [{name, description, source, path,
+`skills.list` returns `{enabled, skills: [{name, description, source, path,
 enabled}]}`: `enabled` is `skills.enabled`, `source` is `workspace` or `user`, `path` the
 `SKILL.md` file and the per-skill `enabled` the `[skills.<name>]` switch. Both need a
 host with live configuration and share the services error otherwise. Toolsets and skill
@@ -287,15 +280,15 @@ stored secrets). Leaf keys: (`enabled` turns a server on or off; `oauth`, `url`,
 `exclude_tools` and the rest are ordinary leaves). These methods cover only what
 config cannot (details: [mcp](mcp.md#oauth-sign-in)):
 
-- `mcp.servers.list {}` (Read) returns `{servers: [status]}`, one per configured
+- `mcp.servers.list {}` returns `{servers: [status]}`, one per configured
   server, disabled ones included.
-- `mcp.auth.start {server}` (Full) returns `{url}`, the authorization URL for
+- `mcp.auth.start {server}` returns `{url}`, the authorization URL for
   the client to open. Core opens no browser; it waits on a loopback redirect.
-- `mcp.auth.complete {server, redirect_url}` (Full) completes the waiting
+- `mcp.auth.complete {server, redirect_url}` completes the waiting
   sign-in with the callback URL the browser reached, and returns the status.
-- `mcp.auth.sign_out {server}` (Full) forgets the tokens, cancels a waiting
+- `mcp.auth.sign_out {server}` forgets the tokens, cancels a waiting
   sign-in, and returns the status.
-- `mcp.headers.set {server, header, value}` (Full) stores a literal header
+- `mcp.headers.set {server, header, value}` stores a literal header
   value for an HTTP server in its secret file (`<data dir>/auth/mcp-<server>.json`,
   never the config) and reconnects the server; it returns the status. `value`
   is required: a string stores it (replacing the same header name in any
@@ -363,10 +356,10 @@ shared status to its existing REST error envelope.
   listing includes usage, the session's `workspace` path (null when none) the `needs_you` (pending approval or question), `waiting_for` (`approval`, `question` or null) and `running` (turn running) flags, additively, in both the array and paged forms, under the caller's read scope. Catalog, quota, export, usage and serving maintenance
   retain their separate command entry points.
 - **Remote:** `bubblepaw remote serve` serves paired devices through a relay or a Cloudflare Tunnel over
-  an end-to-end encrypted tunnel. Each tunnel is a stdio-shaped session with the
-  device's stored profile (`read`, `edit` or `full`) and `ReadScope::Host`; a
-  method above it is refused with -32003. See [remote](remote.md#runner-remote-host).
-- **SDK:** re-exports `dispatch`, `Method`, `Profile`, `ReadScope`, `HostCtx`, `HostError` and
+  an end-to-end encrypted tunnel. Each tunnel is a stdio-shaped session with
+  `ReadScope::Host`; a paired device can do what the desktop can. See
+  [remote](remote.md#runner-remote-host).
+- **SDK:** re-exports `dispatch`, `Method`, `ReadScope`, `HostCtx`, `HostError` and
   the typed capability API. `Host::api()` supplies the built host's context.
   Existing todo/question helpers call the same implementations.
 
@@ -380,9 +373,7 @@ transient and external effects with unknown outcomes are never replayed.
 1. Add public serde parameter/result types and the implementation in the matching
    capability file. Keep new source files below 500 lines.
 2. Add one entry to that module's `methods!` block with a stable wire name,
-   minimum profile, optional legacy flag and handler. Keep authorization ahead
-   of effects; a slash command must also enforce the profile of the operation it
-   invokes.
+   optional legacy flag and handler. Keep authorization ahead of effects.
 3. Add a demo/scripted behavior test and a fixture in the table-driven transport
    parity test. An uncovered descriptor fails that test explicitly.
 4. Add REST/CLI presentation only if needed, calling the descriptor through

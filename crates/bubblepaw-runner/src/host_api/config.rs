@@ -1,10 +1,10 @@
 use super::*;
 methods! {
     // Protocol 0.1 ignored params entirely for this no-argument method.
-    "initialize" => (Read, None, raw initialize_wire),
-    "config.get" => (Read, None, blocking get),
-    "config.set" => (Full, None, future set),
-    "config.reload" => (Full, Some("config_reload"), future reload),
+    "initialize" => (None, raw initialize_wire),
+    "config.get" => (None, blocking get),
+    "config.set" => (None, future set),
+    "config.reload" => (Some("config_reload"), future reload),
 }
 #[derive(Serialize, Deserialize)]
 pub struct ReloadParams {
@@ -192,6 +192,6 @@ pub async fn reload(ctx: &HostCtx, input: ReloadParams) -> Result<ReloadResult, 
         .reload(input.server.as_deref())
         .await)
 }
-async fn initialize_wire(ctx: &HostCtx, _: Profile, _: Value) -> Result<Value, HostError> {
+async fn initialize_wire(ctx: &HostCtx, _: Value) -> Result<Value, HostError> {
     encode(initialize(ctx, EmptyParams {}))
 }

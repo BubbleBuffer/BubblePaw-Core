@@ -1,6 +1,5 @@
 //! The host side: reachable through a relay or its own endpoint, it admits
-//! paired devices into tunnels and serves each through the host API with the
-//! device's profile.
+//! paired devices into tunnels and serves each through the host API.
 pub use super::RemoteStatus;
 use super::egress::{EgressDial, SystemDial};
 use super::offer::{self, OfferSlot, PairingOffer};
@@ -8,11 +7,10 @@ use super::reach::{self, RemoteReach};
 use super::serve_lock::ServeLock;
 pub use super::server_options::{RemoteServeOptions, SessionBackend};
 use super::{
-    PairedDevice, RemoteAddress, SELECT_EGRESS, SELECT_PAIR, SELECT_SESSION, adapter, api_profile,
-    cloudflared, control, list_devices, load_or_create_key, revoke_device,
+    PairedDevice, RemoteAddress, SELECT_EGRESS, SELECT_PAIR, SELECT_SESSION, adapter, cloudflared,
+    control, list_devices, load_or_create_key, revoke_device,
 };
 use super::{ShareFailure, ShareState, ShareStateHandle};
-use crate::host_api::Profile;
 use anyhow::{Context, Result, anyhow};
 use bubblepaw_core::CancellationToken;
 use bubblepaw_remote::device::{DeviceId, DeviceKey};
@@ -51,11 +49,9 @@ pub(super) const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
 struct Live {
     device: String,
-    profile: Profile,
     /// A forwarding session that holds the egress grant: it ends when the
-    /// device loses the grant, whatever its profile does. Other sessions (a
-    /// host-API tunnel, or an egress request about to be refused) end when the
-    /// device is revoked or its profile changes.
+    /// device loses the grant. Other sessions (a host-API tunnel, or an egress
+    /// request about to be refused) end when the device is revoked.
     egress: bool,
     stop: CancellationToken,
 }
@@ -238,18 +234,17 @@ impl RemoteServer {
         Ok(())
     }
 
-    /// Open a pairing offer for a device that will get `profile`. Replaces an
-    /// earlier offer. The offer carries the current address, so the host must
-    /// have one (see [`Self::wait_online`]).
-    pub async fn pair(&self, profile: Profile) -> Result<PairingOffer> {
-        self.inner.pair(profile, false).await
+    /// Open a pairing offer for a device. Replaces an earlier offer. The offer
+    /// carries the current address, so the host must have one (see
+    /// [`Self::wait_online`]).
+    pub async fn pair(&self) -> Result<PairingOffer> {
+        self.inner.pair(false).await
     }
 
     /// Like [`Self::pair`], and `egress` also lets the device send its model
-    /// traffic through this host (see [`egress`]). The grant is separate from
-    /// the profile: a `read` device can hold it, a `full` device need not.
-    pub async fn pair_with_egress(&self, profile: Profile, egress: bool) -> Result<PairingOffer> {
-        self.inner.pair(profile, egress).await
+    /// traffic through this host (see [`egress`]).
+    pub async fn pair_with_egress(&self, egress: bool) -> Result<PairingOffer> {
+        self.inner.pair(egress).await
     }
 
     pub fn devices(&self) -> Result<Vec<PairedDevice>> {
@@ -299,14 +294,14 @@ impl Drop for RemoteServer {
 }
 
 impl Inner {
-    pub(super) async fn pair(&self, profile: Profile, egress: bool) -> Result<PairingOffer> {
+    pub(super) async fn pair(&self, egress: bool) -> Result<PairingOffer> {
         let address = self
             .address
             .borrow()
             .clone()
             .context("the host has no public address yet; wait until it is online")?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        PairingOffer::install(&self.offer, id, &address, &self.key.id(), profile, egress).await
+        PairingOffer::install(&self.offer, id, &address, &self.key.id(), egress).await
     }
 
     pub(super) async fn revoke(&self, id: &str) -> Result<bool> {
@@ -352,7 +347,7 @@ impl Inner {
 
     /// Reload the paired devices when the store changed (or always with
     /// `force`): new admissions use the new list, and live tunnels whose
-    /// device is gone or whose profile changed are closed.
+    /// device is gone are closed.
     fn refresh(&self, force: bool) -> Result<()> {
         let stamp = std::fs::metadata(&self.options.clients).ok().map(|meta| {
             (
@@ -369,10 +364,7 @@ impl Inner {
         }
         let store = PairStore::<PairedClient>::open(&self.options.clients)
             .map_err(|error| anyhow!("could not read the paired-device store: {error}"))?;
-        let devices: HashMap<String, Profile> = store
-            .devices()
-            .map(|(id, client)| (id.to_owned(), api_profile(client.profile)))
-            .collect();
+        let devices: HashSet<String> = store.devices().map(|(id, _)| id.to_owned()).collect();
         let egress_ids: HashSet<String> = store
             .devices()
             .filter(|(_, client)| client.egress)
@@ -384,7 +376,6 @@ impl Inner {
                 (
                     DeviceId::from_public_key(&client.public_key),
                     client.public_key,
-                    client.profile,
                 )
             }))
             .map_err(|error| anyhow!("invalid paired-device store: {error}"))?;
@@ -392,7 +383,7 @@ impl Inner {
             let current = if live.egress {
                 egress_ids.contains(&live.device)
             } else {
-                devices.get(&live.device) == Some(&live.profile)
+                devices.contains(&live.device)
             };
             if !current {
                 live.stop.cancel();

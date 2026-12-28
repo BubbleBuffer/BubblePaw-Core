@@ -1,17 +1,16 @@
 //! Transport-independent host commands. Adapters own framing and presentation;
 //! authorization, admission, validation and effects belong here.
 macro_rules! methods {
-    ($($name:literal => ($profile:ident, $feature:expr, $kind:ident $func:ident)),* $(,)?) => {
+    ($($name:literal => ($feature:expr, $kind:ident $func:ident)),* $(,)?) => {
         pub(super) const METHODS: &[$crate::host_api::Method] = &[
-            $(methods!(@method $name, $profile, $feature, $kind $func)),*
+            $(methods!(@method $name, $feature, $kind $func)),*
         ];
     };
-    (@method $name:literal, $profile:ident, $feature:expr, blocking $func:ident) => {
+    (@method $name:literal, $feature:expr, blocking $func:ident) => {
         $crate::host_api::Method {
             name: $name,
-            profile: $crate::host_api::Profile::$profile,
             feature: $feature,
-            handler: |ctx, _profile, params| {
+            handler: |ctx, params| {
                 let ctx = ctx.clone();
                 Box::pin(async move {
                     tokio::task::spawn_blocking(move || {
@@ -25,12 +24,11 @@ macro_rules! methods {
             },
         }
     };
-    (@method $name:literal, $profile:ident, $feature:expr, future $func:ident) => {
+    (@method $name:literal, $feature:expr, future $func:ident) => {
         $crate::host_api::Method {
             name: $name,
-            profile: $crate::host_api::Profile::$profile,
             feature: $feature,
-            handler: |ctx, _profile, params| {
+            handler: |ctx, params| {
                 Box::pin(async move {
                     let input = $crate::host_api::decode(params)?;
                     let value = $func(ctx, input).await?;
@@ -39,12 +37,11 @@ macro_rules! methods {
             },
         }
     };
-    (@method $name:literal, $profile:ident, $feature:expr, raw $func:ident) => {
+    (@method $name:literal, $feature:expr, raw $func:ident) => {
         $crate::host_api::Method {
             name: $name,
-            profile: $crate::host_api::Profile::$profile,
             feature: $feature,
-            handler: |ctx, profile, params| Box::pin($func(ctx, profile, params)),
+            handler: |ctx, params| Box::pin($func(ctx, params)),
         }
     };
 }
@@ -88,8 +85,6 @@ pub use params::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
-
-pub use crate::profile::Profile;
 
 #[derive(Clone)]
 pub struct HostCtx {
@@ -224,14 +219,12 @@ impl HostCtx {
 
 pub type Handler = for<'a> fn(
     &'a HostCtx,
-    Profile,
     Value,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Value, HostError>> + Send + 'a>,
 >;
 pub struct Method {
     pub name: &'static str,
-    pub profile: Profile,
     pub feature: Option<&'static str>,
     handler: Handler,
 }
@@ -258,21 +251,12 @@ pub fn methods() -> impl Iterator<Item = &'static Method> {
     .flatten()
 }
 
-/// Dispatch the same method table for every transport. Profile checks precede
-/// parameter decoding and service lookup, so unavailable services cannot bypass it.
-pub async fn dispatch(
-    ctx: &HostCtx,
-    profile: Profile,
-    name: &str,
-    params: Value,
-) -> Result<Value, HostError> {
+/// Dispatch the same method table for every transport.
+pub async fn dispatch(ctx: &HostCtx, name: &str, params: Value) -> Result<Value, HostError> {
     let method = methods()
         .find(|method| method.name == name)
         .ok_or_else(|| HostError::unknown(name))?;
-    if profile < method.profile {
-        return Err(HostError::denied(name));
-    }
-    (method.handler)(ctx, profile, params).await
+    (method.handler)(ctx, params).await
 }
 
 pub(crate) fn required<'a, T>(service: &'a Option<Arc<T>>, name: &str) -> Result<&'a T, HostError> {

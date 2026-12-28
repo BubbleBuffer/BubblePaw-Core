@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 use bubblepaw_core::{CancellationToken, EventKind};
 use bubblepaw_runner::{
     cli_output::Output,
-    host_api::{HostCtx, HostError, Profile, dispatch, events},
+    host_api::{HostCtx, HostError, dispatch, events},
 };
 use serde_json::json;
 use std::time::Duration;
@@ -53,9 +53,7 @@ pub(super) async fn run_session(
         ),
         OneShot::Resume => ("run.resume", json!({"session_id": session})),
     };
-    dispatch(ctx, Profile::Full, method, params)
-        .await
-        .map_err(cli_error)?;
+    dispatch(ctx, method, params).await.map_err(cli_error)?;
     let target = session.to_owned();
     let display_output = output.clone();
     let mut display = tokio::spawn(async move {
@@ -76,18 +74,13 @@ pub(super) async fn run_session(
         }
         Ok::<_, anyhow::Error>(())
     });
-    let run = dispatch(
-        ctx,
-        Profile::Full,
-        "run.wait",
-        json!({"session_id": session}),
-    );
+    let run = dispatch(ctx, "run.wait", json!({"session_id": session}));
     tokio::pin!(run);
     let result = tokio::select! {
         biased;
         result = &mut run => result,
         _ = cancellation.cancelled() => {
-            let _ = dispatch(ctx, Profile::Full, "run.cancel", json!({"session_id": session})).await;
+            let _ = dispatch(ctx, "run.cancel", json!({"session_id": session})).await;
             run.await
         }
     }?;

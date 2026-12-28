@@ -11,7 +11,7 @@ pub enum SessionBackend {
     /// In this process, on the host's shared context.
     Context(Box<HostCtx>),
     /// Through the host that owns this data directory, over its control
-    /// endpoint (`attach.session` with the device's profile).
+    /// endpoint (`attach.session`).
     Attach(PathBuf),
 }
 

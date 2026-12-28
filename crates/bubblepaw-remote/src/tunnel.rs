@@ -241,7 +241,7 @@ fn append_chunk(message: &mut Vec<u8>, plaintext: &[u8]) -> Result<bool> {
 }
 
 /// Admit the peer through caller-owned policy after its Ed25519 identity has
-/// been bound to the Noise static key. Key slices remain a `Full` allowlist.
+/// been bound to the Noise static key. Key slices remain an allowlist.
 pub async fn connect<T: FrameIo, A: PeerAuthorizer + ?Sized>(
     io: T,
     key: &DeviceKey,
@@ -283,8 +283,7 @@ async fn admitted<T: FrameIo, A: PeerAuthorizer + ?Sized>(
         tunnel.write_record(&key.public_key()).await?;
     }
     let id = DeviceId::from_public_key(&public_key);
-    let profile = authorizer.authorize(&id, &public_key);
-    let is_trusted = profile.is_some();
+    let is_trusted = authorizer.authorize(&id, &public_key);
     // The responder confirms first, then the initiator. Ordered confirmation
     // also works on byte streams with tiny write buffers. Neither side can
     // return an application-ready tunnel before learning the other's decision.
@@ -311,12 +310,8 @@ async fn admitted<T: FrameIo, A: PeerAuthorizer + ?Sized>(
         }
         tunnel.write_record(TRUSTED).await?;
     }
-    if let Some(profile) = profile {
-        tunnel.set_authorization(AuthorizedPeer {
-            id,
-            public_key,
-            profile,
-        });
+    if is_trusted {
+        tunnel.set_authorization(AuthorizedPeer { id, public_key });
     }
     Ok(tunnel)
 }

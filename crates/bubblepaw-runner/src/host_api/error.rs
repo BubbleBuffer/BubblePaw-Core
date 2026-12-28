@@ -33,7 +33,7 @@ impl HostError {
     }
     pub fn denied(method: &str) -> Self {
         Self {
-            message: format!("Host profile does not permit {method}"),
+            message: format!("Host does not permit {method}"),
             status: 403,
             code: -32003,
             data: None,

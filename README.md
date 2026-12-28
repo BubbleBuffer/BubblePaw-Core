@@ -191,7 +191,7 @@ in a build with that feature.
 | `stats` | Archive size and write counters. |
 | `trace-report` | Summarize a JSONL behavior trace without contacting a provider. |
 | `remote serve` | Serve this host to paired devices as `[remote]` configures (`mode` relay, quick or domain), in the foreground. `--autostart` for services: quick mode stays unshared. See [remote](docs/remote.md#runner-remote-host). |
-| `remote pair` | Pair a device: terminal QR code and one-time code (5 minutes), check number, y/N. `--profile read\|edit\|full`, default `read`. Goes through a running `remote serve`; `--json` for JSON lines. |
+| `remote pair` | Pair a device: terminal QR code and one-time code (5 minutes), check number, y/N. `--egress` also allows model traffic through this host. Goes through a running `remote serve`; `--json` for JSON lines. |
 | `remote devices` | List paired devices; `remote devices revoke ID` removes one and closes its tunnels. |
 | `remote tunnel` | `install` downloads the pinned `cloudflared` and checks its SHA-256; `login` runs `cloudflared tunnel login`; `token` stores a Cloudflare API token from stdin. |
 | `delegate` | Run one delegated assignment (Markdown with TOML front matter). |

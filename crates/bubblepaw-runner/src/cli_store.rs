@@ -5,7 +5,7 @@ use crate::print_json;
 use anyhow::Result;
 use bubblepaw_core::Store;
 use bubblepaw_runner::{
-    host_api::{HostCtx, Profile, ReadScope, dispatch},
+    host_api::{HostCtx, ReadScope, dispatch},
     tools::{ProcessTools, WorkspaceTools},
     usage::UsageSettings,
     wake::WakeCoordinator,
@@ -98,7 +98,7 @@ async fn run_with_ctx(command: &Command, ctx: HostCtx) -> Result<()> {
 }
 
 async fn call(ctx: &HostCtx, method: &str, params: Value) -> Result<Value> {
-    Ok(dispatch(ctx, Profile::Full, method, params).await?)
+    Ok(dispatch(ctx, method, params).await?)
 }
 
 /// The context for one target session: its stored workspace binding, which is

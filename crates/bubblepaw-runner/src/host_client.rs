@@ -5,8 +5,6 @@
 #[cfg(feature = "host")]
 use crate::host_api::{HostCtx, ReadScope};
 use crate::host_transport::{self, HOST_PROTOCOL_VERSION};
-#[cfg(feature = "host")]
-use crate::profile::Profile;
 use crate::rpc_session::{self, Incoming, RECORD_LIMIT};
 use bubblepaw_core::CancellationToken;
 use serde_json::{Value, json};
@@ -189,15 +187,9 @@ impl HostClient {
         let session = {
             let stop = stop.clone();
             tokio::spawn(async move {
-                let _ = rpc_session::serve(
-                    &ctx,
-                    Profile::Full,
-                    incoming,
-                    output,
-                    &stop,
-                    std::future::pending::<()>,
-                )
-                .await;
+                let _ =
+                    rpc_session::serve(&ctx, incoming, output, &stop, std::future::pending::<()>)
+                        .await;
             })
         };
         let router = {

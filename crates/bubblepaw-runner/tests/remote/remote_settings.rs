@@ -4,8 +4,7 @@ use super::fake;
 
 use bubblepaw_core::CancellationToken;
 use bubblepaw_runner::{
-    host_api::{self, Profile},
-    host_attach,
+    host_api, host_attach,
     host_config::{ConfigOptions, HostConfig},
     host_lifetime::HostLifetime,
     host_transport::HostEndpoint,
@@ -56,7 +55,6 @@ async fn a_validated_choice_is_persisted_without_copying_and_can_be_cleared() ->
     assert!(
         host_api::dispatch(
             host.ctx(),
-            Profile::Full,
             "remote.cloudflared.set",
             json!({"path":root.path().join("missing")})
         )
@@ -66,7 +64,6 @@ async fn a_validated_choice_is_persisted_without_copying_and_can_be_cleared() ->
     assert_eq!(std::fs::read(&config_path)?, before);
     let chosen = host_api::dispatch(
         host.ctx(),
-        Profile::Full,
         "remote.cloudflared.set",
         json!({"path":fake.program}),
     )
@@ -80,21 +77,9 @@ async fn a_validated_choice_is_persisted_without_copying_and_can_be_cleared() ->
             .canonicalize()?,
         fake.program.canonicalize()?
     );
-    let info = host_api::dispatch(
-        host.ctx(),
-        Profile::Read,
-        "remote.cloudflared.info",
-        json!({}),
-    )
-    .await?;
+    let info = host_api::dispatch(host.ctx(), "remote.cloudflared.info", json!({})).await?;
     assert_eq!(info["info"]["chosen"], true);
-    host_api::dispatch(
-        host.ctx(),
-        Profile::Full,
-        "remote.cloudflared.set",
-        json!({"path":null}),
-    )
-    .await?;
+    host_api::dispatch(host.ctx(), "remote.cloudflared.set", json!({"path":null})).await?;
     assert!(!std::fs::read_to_string(config_path)?.contains("cloudflared"));
     assert!(fake.program.exists());
     host.shutdown().await?;
@@ -102,8 +87,7 @@ async fn a_validated_choice_is_persisted_without_copying_and_can_be_cleared() ->
 }
 
 #[tokio::test]
-async fn remote_info_is_process_free_for_read_and_full_direct_and_attached_callers()
--> anyhow::Result<()> {
+async fn remote_info_is_process_free_for_direct_and_attached_callers() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let fake = fake::install(&root.path().join("bin"), &[], None);
     let log = root.path().join("versions.log");
@@ -126,7 +110,7 @@ async fn remote_info_is_process_free_for_read_and_full_direct_and_attached_calle
         host.ctx().clone(),
         stop.clone(),
     ));
-    for (attached, profile) in [(false, Profile::Read), (true, Profile::Full)] {
+    for attached in [false, true] {
         let backend = if attached {
             SessionBackend::Attach(data.clone())
         } else {
@@ -141,8 +125,8 @@ async fn remote_info_is_process_free_for_read_and_full_direct_and_attached_calle
             "Inspection host".into(),
         );
         let server = RemoteServer::start(options, Some(backend))?;
-        let device = root.path().join(format!("{attached}-{profile:?}"));
-        let mut offer = server.pair(profile).await?;
+        let device = root.path().join(attached.to_string());
+        let mut offer = server.pair().await?;
         let address = server.address().unwrap();
         let pairing = remote::pair(RemotePair {
             address: address.clone(),
@@ -169,42 +153,21 @@ async fn remote_info_is_process_free_for_read_and_full_direct_and_attached_calle
         let result = client.call("remote.cloudflared.info", json!({})).await?;
         assert_eq!(result["checked"], false);
         assert!(result["info"].is_null());
-        assert!(
-            !log.exists(),
-            "remote {profile:?}, attached={attached} launched a check"
-        );
+        assert!(!log.exists(), "remote attached={attached} launched a check");
         client.close().await;
         server.shutdown().await;
     }
-    let checked = host_api::dispatch(
-        host.ctx(),
-        Profile::Read,
-        "remote.cloudflared.info",
-        json!({}),
-    )
-    .await?;
+    let checked = host_api::dispatch(host.ctx(), "remote.cloudflared.info", json!({})).await?;
     assert_eq!(checked["checked"], true);
     let mut remote_ctx = host.ctx().clone();
     remote_ctx.remote_caller = true;
     assert_eq!(
-        host_api::dispatch(
-            &remote_ctx,
-            Profile::Read,
-            "remote.cloudflared.info",
-            json!({})
-        )
-        .await?["checked"],
+        host_api::dispatch(&remote_ctx, "remote.cloudflared.info", json!({})).await?["checked"],
         true
     );
     fake::invalidate(&fake.program);
     assert_eq!(
-        host_api::dispatch(
-            &remote_ctx,
-            Profile::Full,
-            "remote.cloudflared.info",
-            json!({})
-        )
-        .await?["checked"],
+        host_api::dispatch(&remote_ctx, "remote.cloudflared.info", json!({})).await?["checked"],
         false
     );
     assert_eq!(std::fs::read_to_string(log)?.lines().count(), 1);
@@ -214,13 +177,7 @@ async fn remote_info_is_process_free_for_read_and_full_direct_and_attached_calle
         let mut permissions = std::fs::metadata(&fake.program)?.permissions();
         permissions.set_mode(permissions.mode() & !0o111);
         std::fs::set_permissions(&fake.program, permissions)?;
-        let result = host_api::dispatch(
-            &remote_ctx,
-            Profile::Read,
-            "remote.cloudflared.info",
-            json!({}),
-        )
-        .await?;
+        let result = host_api::dispatch(&remote_ctx, "remote.cloudflared.info", json!({})).await?;
         assert_eq!(result["checked"], false);
         assert!(result["info"].is_null());
     }

@@ -3,7 +3,7 @@ use anyhow::Result;
 use bubblepaw_core::{CancellationToken, ModelRequest, Provider, Store};
 use bubblepaw_runner::{
     config::{EffectiveConfig, LoadOptions, Override},
-    host_api::{HostCtx, HostError, Profile, dispatch, rpc},
+    host_api::{HostCtx, HostError, dispatch, rpc},
     provider::LiveProviderConfig,
     provider_setup::ProviderSetup,
 };
@@ -70,7 +70,7 @@ fn fixture(base: &str, with_env: bool, with_key_env: bool) -> Result<Fixture> {
     Ok(Fixture { root, ctx, live })
 }
 async fn call(ctx: &HostCtx, method: &str, params: Value) -> Result<Value, HostError> {
-    dispatch(ctx, Profile::Full, method, params).await
+    dispatch(ctx, method, params).await
 }
 async fn request(model: String, provider: Arc<dyn Provider>) -> Result<()> {
     let response = provider
@@ -179,7 +179,6 @@ async fn provider_key_contract_request_uptake_and_no_secret_diagnostics() -> Res
     ] {
         let reply = rpc::handle(
             &f.ctx,
-            Profile::Full,
             json!({
                 "jsonrpc":"2.0","id":1,"method":"providers.key.set","params":params
             }),
@@ -193,7 +192,7 @@ async fn provider_key_contract_request_uptake_and_no_secret_diagnostics() -> Res
     let malformed = format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"providers.key.set\",\"params\":{{\"value\":\"{FIRST}\""
     );
-    let parse_error = rpc::handle_bytes(&f.ctx, Profile::Full, malformed.as_bytes())
+    let parse_error = rpc::handle_bytes(&f.ctx, malformed.as_bytes())
         .await
         .unwrap();
     assert_eq!(parse_error["error"]["code"], -32700);
@@ -206,16 +205,6 @@ async fn provider_key_contract_request_uptake_and_no_secret_diagnostics() -> Res
         }
     );
     assert!(!request_debug.contains(FIRST));
-    for profile in [Profile::Read, Profile::Edit] {
-        for (method, params) in [
-            ("providers.key.set", json!({"name":"fixture","value":FIRST})),
-            ("providers.key.remove", json!({"name":"fixture"})),
-        ] {
-            let error = dispatch(&f.ctx, profile, method, params).await.unwrap_err();
-            assert_eq!(error.rpc_code(), -32003);
-            assert!(!format!("{error:?}").contains(FIRST));
-        }
-    }
     for method in ["providers.list", "config.get", "initialize"] {
         let reply = call(&f.ctx, method, json!({})).await?;
         for marker in [FIRST, SECOND, ENV] {

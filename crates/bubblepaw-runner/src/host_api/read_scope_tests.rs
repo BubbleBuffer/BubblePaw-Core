@@ -2,7 +2,7 @@ use super::*;
 use anyhow::Result;
 
 async fn read(ctx: &HostCtx, method: &str, params: Value) -> Result<Value, HostError> {
-    dispatch(ctx, Profile::Read, method, params).await
+    dispatch(ctx, method, params).await
 }
 
 #[tokio::test]
@@ -79,7 +79,6 @@ async fn host_reads_foreign_sessions_while_workspace_reads_and_mutations_stay_se
     assert_eq!(
         dispatch(
             &host,
-            Profile::Edit,
             "session.rename",
             json!({"session_id":foreign.id,"title":"no"})
         )
@@ -165,12 +164,11 @@ async fn events_search_and_title_search_respect_scope_unicode_and_cold_archives(
     for (ctx, id) in [(&scoped, &first.id), (&other, &foreign.id)] {
         dispatch(
             ctx,
-            Profile::Edit,
             "run.start",
             json!({"session_id":id,"text":"synthetic needle"}),
         )
         .await?;
-        dispatch(ctx, Profile::Read, "run.wait", json!({"session_id":id})).await?;
+        dispatch(ctx, "run.wait", json!({"session_id":id})).await?;
     }
     let mut host = scoped.clone();
     host.read_scope = ReadScope::Host;

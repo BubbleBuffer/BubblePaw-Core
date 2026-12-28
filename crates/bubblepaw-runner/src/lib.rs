@@ -103,7 +103,6 @@ pub mod plain_path;
 pub mod pricing;
 #[cfg(feature = "host")]
 mod process_output;
-pub mod profile;
 #[cfg(feature = "host")]
 pub mod profiles;
 #[cfg(feature = "host")]

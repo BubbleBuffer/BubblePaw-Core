@@ -10,7 +10,7 @@ use bubblepaw_runner::{
     session_host::host_context::HostContext,
 };
 use bubblepaw_sdk::{
-    Client, Profile,
+    Client,
     remote::{self, DeviceKind, HostPresence, Limits, RemoteConnect, RemotePair, list_hosts},
 };
 use serde_json::json;
@@ -63,7 +63,7 @@ async fn a_client_without_the_host_pairs_and_lists_sessions() -> Result<()> {
     let device = root.path().join("phone");
     let key_file = device.join("device.bpkey");
     let hosts = device.join("hosts.json");
-    let mut offer = server.pair(Profile::Read).await?;
+    let mut offer = server.pair().await?;
     let pairing = remote::pair(RemotePair {
         address: address.clone(),
         host_id: server.host_id(),

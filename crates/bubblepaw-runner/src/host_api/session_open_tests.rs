@@ -3,13 +3,7 @@ use super::*;
 use anyhow::Result;
 
 async fn open_at(ctx: &HostCtx, path: &std::path::Path) -> Result<Value, HostError> {
-    dispatch(
-        ctx,
-        Profile::Edit,
-        "session.open",
-        json!({"title":"at","workspace":path}),
-    )
-    .await
+    dispatch(ctx, "session.open", json!({"title":"at","workspace":path})).await
 }
 
 fn bound(store: &Store, session: &Value) -> Result<PathBuf> {
@@ -85,7 +79,7 @@ async fn tunnel_workspace_authorization_and_local_open() -> Result<()> {
             .http_status(),
         400
     );
-    let plain = dispatch(&local, Profile::Edit, "session.open", json!({})).await?;
+    let plain = dispatch(&local, "session.open", json!({})).await?;
     assert_eq!(bound(&store, &plain)?, default.path().canonicalize()?);
     Ok(())
 }

@@ -154,8 +154,6 @@ pub struct PairedHostInfo {
     pub name: String,
     /// Where the host was reached while pairing; pass it to [`RemoteConnect`].
     pub address: RemoteAddress,
-    /// The profile the host granted this device.
-    pub profile: Option<crate::profile::Profile>,
     /// Whether the host lets this device send its model traffic through it.
     pub egress: bool,
 }
@@ -258,15 +256,11 @@ impl PendingPairing {
             .map_err(|error| other("could not read the paired-host store", error))?;
         self.pending.finish(&mut store).await?;
         let saved = store.get(&host_id(&host.id)?);
-        let profile = saved
-            .and_then(|saved| saved.profile)
-            .map(super::api_profile);
         let egress = saved.is_some_and(|saved| saved.egress);
         Ok(PairedHostInfo {
             id: host.id,
             name: host.name,
             address: self.address,
-            profile,
             egress,
         })
     }

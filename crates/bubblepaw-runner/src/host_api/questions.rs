@@ -2,9 +2,9 @@ use super::*;
 use anyhow::Context;
 
 methods! {
-    "question.pending_child" => (Read, Some("child_events"), blocking pending_child_wire),
-    "question.answer" => (Edit, Some("question"), blocking answer),
-    "question.answer_child" => (Edit, Some("question.answer_child"), future answer_child),
+    "question.pending_child" => (Some("child_events"), blocking pending_child_wire),
+    "question.answer" => (Some("question"), blocking answer),
+    "question.answer_child" => (Some("question.answer_child"), future answer_child),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +157,6 @@ mod tests {
         let messages = store.messages(&child.id)?;
         let error = dispatch(
             &ctx,
-            Profile::Edit,
             "question.answer",
             json!({"session_id":child.id,"question_id":"pending","text":"yes"}),
         )
@@ -178,7 +177,6 @@ mod tests {
         assert_eq!(
             dispatch(
                 &ctx,
-                Profile::Edit,
                 "question.answer",
                 json!({"session_id":parent.id,"question_id":"pending","text":"yes"})
             )
