@@ -302,7 +302,8 @@ async fn a_tool_call_is_refused_once_then_the_fork_is_retried() -> Result<()> {
             && ref_msg[1].is_error
     );
     assert!(
-        ref_msg[1].text() == "No tools in this task, and nothing was saved. Answer with the complete text."
+        ref_msg[1].text()
+            == "No tools in this task, and nothing was saved. Answer with the complete text."
             && sent[1].cache_tiers == Some(PARENT_TIERS)
     );
 
