@@ -224,8 +224,7 @@ async fn connection_request(
     };
     let id = incoming.get("id").cloned().unwrap_or(Value::Null);
     if incoming["jsonrpc"] == "2.0" && incoming["method"] == "attach.session" {
-        let remote = incoming["params"].get("remote").cloned();
-        return session_request(id, remote, reader, write, sessions, host_stop).await;
+        return session_request(id, reader, write, sessions, host_stop).await;
     }
     let parsed = (|| -> Result<PreparedRequest> {
         ensure!(

@@ -1,6 +1,6 @@
 //! Workspace trust for hosts: list, grant and revoke the user-level trust records, and the
 //! `workspace_trust` host-state event a new session carries while its workspace's project
-//! config is skipped. Local callers only: a paired remote device never decides trust.
+//! config is skipped.
 use super::*;
 use crate::{
     live_config::ReloadReport,
@@ -84,15 +84,7 @@ pub(super) fn note_untrusted(ctx: &HostCtx, session_id: &str) {
     }
 }
 
-fn local(ctx: &HostCtx, name: &str) -> Result<(), HostError> {
-    if ctx.remote_caller {
-        return Err(HostError::denied(&format!("{name} (local callers only)")));
-    }
-    Ok(())
-}
-
 async fn list(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
-    local(ctx, "workspace_trust.list")?;
     let _: EmptyParams = decode(params)?;
     let workspaces = workspace_trust::list(&home(ctx)?)
         .map_err(|error| HostError::internal(error.to_string()))?;
@@ -105,7 +97,6 @@ async fn list(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     })
 }
 async fn trust(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
-    local(ctx, "workspace_trust.trust")?;
     let input: PathParams = decode(params)?;
     let trusted = workspace_trust::trust(&home(ctx)?, &root(&input.path)?)
         .map_err(|error| HostError::internal(error.to_string()))?;
@@ -115,7 +106,6 @@ async fn trust(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
     })
 }
 async fn revoke(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
-    local(ctx, "workspace_trust.revoke")?;
     let input: PathParams = decode(params)?;
     let removed = workspace_trust::untrust(&home(ctx)?, &root(&input.path)?)
         .map_err(|error| HostError::internal(error.to_string()))?;

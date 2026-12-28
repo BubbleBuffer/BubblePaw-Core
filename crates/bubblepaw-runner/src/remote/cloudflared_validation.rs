@@ -1,5 +1,4 @@
-//! One bounded executable check shared by selection, local inspection and serving.
-//! Remote inspection can read this cache but never populate it by running a child.
+//! One bounded executable check shared by selection, inspection and serving.
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::{
@@ -86,8 +85,8 @@ fn lookup(path: &Path, fingerprint: &Fingerprint) -> Result<Option<String>> {
 }
 
 pub(super) fn cached_version(program: &Path) -> Result<Option<String>> {
-    // A remote read reports "not checked" for an inaccessible, missing or
-    // non-executable file. Only a matching cached check may report a failure.
+    // An inaccessible, missing or non-executable file reads as uncached.
+    // Only a matching cached check may report a failure.
     let Ok((path, fingerprint)) = fingerprint(program) else {
         return Ok(None);
     };

@@ -32,8 +32,7 @@ pub struct SignOutResult {
 #[derive(Clone, Debug, Serialize)]
 pub struct CloudflaredResult {
     pub info: Option<CloudflaredInfo>,
-    /// False means no check of the current executable is cached. Remote
-    /// callers only read this cache and never launch `--version`.
+    /// False means no current executable was found to check.
     pub checked: bool,
 }
 
@@ -59,7 +58,7 @@ pub async fn cloudflared_info(ctx: &HostCtx) -> Result<CloudflaredResult, HostEr
     let chosen = selected(ctx)?;
     let program = match remote::find_cloudflared(chosen.as_deref(), &paths) {
         Ok(program) => program,
-        Err(_) if chosen.is_none() || ctx.remote_caller => {
+        Err(_) if chosen.is_none() => {
             return Ok(CloudflaredResult {
                 info: None,
                 checked: false,
@@ -67,18 +66,9 @@ pub async fn cloudflared_info(ctx: &HostCtx) -> Result<CloudflaredResult, HostEr
         }
         Err(error) => return Err(HostError::invalid(error.to_string())),
     };
-    let info = if ctx.remote_caller {
-        remote::cached_cloudflared_info(&program, &paths)
-    } else {
-        remote::cloudflared_info(&program, &paths).await.map(Some)
-    }
-    .map_err(|error| HostError::invalid(error.to_string()))?;
-    let Some(mut info) = info else {
-        return Ok(CloudflaredResult {
-            info: None,
-            checked: false,
-        });
-    };
+    let mut info = remote::cloudflared_info(&program, &paths)
+        .await
+        .map_err(|error| HostError::invalid(error.to_string()))?;
     info.chosen = chosen.is_some();
     Ok(CloudflaredResult {
         info: Some(info),
@@ -90,11 +80,6 @@ pub async fn cloudflared_set(
     ctx: &HostCtx,
     input: CloudflaredSetParams,
 ) -> Result<CloudflaredResult, HostError> {
-    if ctx.remote_caller {
-        return Err(HostError::denied(
-            "remote.cloudflared.set (local callers only)",
-        ));
-    }
     let paths = paths(ctx)?;
     let mut validated = None;
     let value = match input.path {
@@ -155,12 +140,6 @@ async fn info_wire(ctx: &HostCtx, _: EmptyParams) -> Result<CloudflaredResult, H
     cloudflared_info(ctx).await
 }
 async fn set_wire(ctx: &HostCtx, params: Value) -> Result<Value, HostError> {
-    // Locality precedes even parameter decoding and filesystem access.
-    if ctx.remote_caller {
-        return Err(HostError::denied(
-            "remote.cloudflared.set (local callers only)",
-        ));
-    }
     encode(cloudflared_set(ctx, decode(params)?).await?)
 }
 async fn share_state_wire(ctx: &HostCtx, _input: EmptyParams) -> Result<ShareState, HostError> {

@@ -97,10 +97,6 @@ pub struct HostCtx {
     pub storage_policy: Option<RootStoragePolicy>,
     /// One-shot CLI requests keep the root leased through their cleanup.
     pub hold_admission: bool,
-    /// Tunnel callers: `session.open` accepts only a workspace the host knows.
-    pub known_workspaces_only: bool,
-    /// An admitted remote device, including one forwarded through local attach.
-    pub remote_caller: bool,
     /// Live sharing state registered by this host's remote server.
     pub remote_share: Arc<std::sync::Mutex<Option<crate::remote::ShareStateHandle>>>,
     pub input_limits: crate::input_files::InputLimits,
@@ -141,8 +137,6 @@ impl HostCtx {
             context_strategy: ContextStrategy::default(),
             storage_policy: None,
             hold_admission: false,
-            known_workspaces_only: false,
-            remote_caller: false,
             remote_share: Arc::new(std::sync::Mutex::new(None)),
             input_limits: Default::default(),
             usage: Default::default(),

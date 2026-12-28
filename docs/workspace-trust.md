@@ -50,8 +50,8 @@ known after the config has loaded). The SDK exposes `bubblepaw_sdk::workspace_tr
   durable `host_state_changed` event (key `workspace_trust`, value as in `config.get`: `status`, `workspace`,
   `config_file`, `sections`, `how_to_trust`). It replays through `events.after`, so a host can show a Trust
   prompt when it opens the session. Forks copy it.
-- **Host API:** `workspace_trust.list`, `.trust` and `.revoke` list, grant and revoke trust for local Full
-  callers ([host API](host-api.md#settings-methods)). A grant records the folder in the store and reloads the
+- **Host API:** `workspace_trust.list`, `.trust` and `.revoke` list, grant and revoke trust for any
+  caller ([host API](host-api.md#settings-methods)). A grant records the folder in the store and reloads the
   config, so sessions started afterwards apply the project config; a running session is not reloaded by the call.
 - **Live reload:** the project layer stays skipped on every reload while untrusted. The trust store
   is watched with the config files, so trusting (for example `bubblepaw trust` in another terminal)

@@ -51,8 +51,8 @@ own `METHODS` table; `methods()` chains those tables, and
 `dispatch(&HostCtx, name, Value)` finds the entry and invokes the handler, which
 decodes parameters and encodes the result. Typed parameters and results live
 beside their capability implementation and are re-exported through the SDK's
-`host_api` module. A paired device can call every host method the desktop can,
-except the explicit local-only caller restrictions noted below.
+`host_api` module. A paired device can call every host method the desktop can;
+every host method is in the table.
 
 | Method |
 |---|
@@ -72,11 +72,11 @@ except the explicit local-only caller restrictions noted below.
 | `mcp.headers.set` |
 | `remote.cloudflare.sign_out` |
 | `remote.cloudflared.info` |
-| `remote.cloudflared.set` (local callers only) |
+| `remote.cloudflared.set` |
 | `remote.share.state` |
-| `workspace_trust.list` (local callers only) |
-| `workspace_trust.trust` (local callers only) |
-| `workspace_trust.revoke` (local callers only) |
+| `workspace_trust.list` |
+| `workspace_trust.trust` |
+| `workspace_trust.revoke` |
 | `session.open` |
 | `session.list` |
 | `session.rename` |
@@ -135,7 +135,7 @@ confirmation. For overlapping rules, the strictest mode applies as described in
 the folder in the user's trust store and `workspace_trust.revoke {path}` removes it (`{removed}`); both
 answer with `reload`, the report of the config reload they trigger, so a session opened afterwards applies
 (or stops applying) that workspace's `.bubblepaw/config.toml`. A running session is not reloaded. `path`
-must be an existing directory. All three refuse remote callers. When `session.open` creates
+must be an existing directory. When `session.open` creates
 a root session while the host's project config is skipped as untrusted, the session gets a durable
 `host_state_changed` event with key `workspace_trust` and value `{status: "untrusted", workspace,
 config_file, sections, how_to_trust}`; it is also readable as the session's host state and replays through
@@ -235,17 +235,14 @@ automatic temporary-directory cleanup. Reproduce on Linux:
   It leaves the API token, named tunnel credentials and tunnel state intact.
 - `remote.cloudflared.info {}` returns `{info, checked}`. Info retains
   `path`, `version`, `pinned`, `update_available` and `managed`, and adds `chosen`
-  for an explicit executable selection. Remote callers never start a process:
-  they receive the last matching cached validation result, or
-  `{info: null, checked: false}` when the current executable has not been checked.
-  Local reads validate the executable. Cached failures retain their clear error.
-- `remote.cloudflared.set {path}` (local only) stores a chosen path in
+  for an explicit executable selection. The host validates the current executable
+  and reuses a matching cached result; it returns `{info: null, checked: false}`
+  when no current executable can be found. Cached failures retain their clear error.
+- `remote.cloudflared.set {path}` stores a chosen path in
   `remote.cloudflared`; null clears it and restores managed-copy/PATH discovery.
   The host runs `--version` with a short timeout before accepting a path, refuses
   missing, non-executable or wrong programs, and leaves the executable in place.
-  Restart sharing to run the newly selected executable. Remote devices are
-  refused with `-32003`, through both direct and attached sessions;
-  `config.set` cannot bypass the restriction.
+  Restart sharing to run the newly selected executable.
   Workspace `.bubblepaw/config.toml` cannot choose `remote.cloudflared` or
   `storage.data_dir`; both values are ignored with warnings, also preventing
   indirect redirection of managed binaries and stored provider keys.
@@ -350,7 +347,7 @@ shared status to its existing REST error envelope.
   to `/rpc`. `/api/events` remains SSE.
 - **CLI:** session listing, history, search, import, archive/unarchive, delete,
   run/resume, cancellation and slash commands use the table. Presentation and
-  host startup remain CLI responsibilities. `session.open` takes an optional `workspace`; a remote caller may name only a workspace the host knows (default or an existing session's), else `-32003` with `data.workspace`. Delete suppresses completion wakes
+  host startup remain CLI responsibilities. `session.open` takes an optional `workspace` naming any existing directory. Delete suppresses completion wakes
   and cancels owned processes. Cancellation resolves pending questions and
   cancels child work through the same control as the other front ends. Session
   listing includes usage, the session's `workspace` path (null when none) the `needs_you` (pending approval or question), `waiting_for` (`approval`, `question` or null) and `running` (turn running) flags, additively, in both the array and paged forms, under the caller's read scope. Catalog, quota, export, usage and serving maintenance

@@ -35,9 +35,9 @@ clients. They are also available with `default-features = false`:
 | `Client::remove_provider_key(name)` | `providers.key.remove`; `provider_keys::ProviderKeyUpdate` |
 | `Client::cloudflare_sign_out()` | `remote.cloudflare.sign_out`; `tunnel_settings::SignOutResult` |
 | `Client::cloudflared_info()` | `remote.cloudflared.info`; `tunnel_settings::CloudflaredResult` |
-| `Client::set_cloudflared(Some(path))` / `Client::set_cloudflared(None)` | `remote.cloudflared.set`; choose / clear (local only) |
+| `Client::set_cloudflared(Some(path))` / `Client::set_cloudflared(None)` | `remote.cloudflared.set`; choose / clear |
 | `Client::share_state()` | `remote.share.state`; `tunnel_settings::ShareState` |
-| `Client::trusted_workspaces()`, `trust_workspace(path)`, `revoke_workspace_trust(path)` | `workspace_trust.list`, `.trust`, `.revoke`; `trust_settings::{TrustList, TrustGrant, TrustRevoke}`. Local callers only. |
+| `Client::trusted_workspaces()`, `trust_workspace(path)`, `revoke_workspace_trust(path)` | `workspace_trust.list`, `.trust`, `.revoke`; `trust_settings::{TrustList, TrustGrant, TrustRevoke}` |
 | `Client::search_session_titles(query, limit, cursor)` | `session.list`; `sessions::SessionPage` |
 
 Provider-key reads expose only `is_set` and `ProviderKeySource::{Stored,
@@ -52,11 +52,10 @@ the new key on their next request, while in-flight requests keep their generatio
 
 Cloudflare sign-out forgets only the browser certificate. Executable selection
 is validated with bounded `--version` execution and never copied; it takes effect
-when sharing restarts, and remote callers are refused.
-`Client::cloudflared_info()` returns an additive `checked` flag: remote reads
-never start a process and return `{info: null, checked: false}` until this host
-has validated the current executable. Local info reads validate it. Successful
-and failed checks are cached for unchanged executable contents and permissions;
+when sharing restarts. `Client::cloudflared_info()` returns an additive `checked`
+flag: info reads validate the current executable and return `{info: null,
+checked: false}` when none can be found. Successful and failed checks are cached
+for unchanged executable contents and permissions;
 sharing validates before any tunnel setup or launch and reports failures through
 `ShareState`. Workspace configuration cannot select `remote.cloudflared` or
 `storage.data_dir`, protecting managed executable discovery and stored keys.
@@ -110,7 +109,7 @@ as stdio, HTTP RPC and CLI. `Host::api()` retains the builder's workspace, harne
 and optional question/code-mode services. Existing todo and question helpers use
 the shared capability implementation. See [host API](host-api.md) for method
 names and adapter responsibilities. The builder defaults to workspace-scoped
-reads. `session.list` rows (`host_api::sessions::SessionWithUsage`) carry `workspace`, `needs_you`, `waiting_for` (`WaitingFor::Approval`, `WaitingFor::Question` or `None`) and `running` next to `usage`. `session.open` takes an optional `workspace` (`OpenParams.workspace`): a client over a tunnel gets `ClientError::Rpc` with code -32003 for a workspace the host does not know; see the [session API](session-api.md). For host-wide browsing, clone `host.api()` and set its `read_scope` to
+reads. `session.list` rows (`host_api::sessions::SessionWithUsage`) carry `workspace`, `needs_you`, `waiting_for` (`WaitingFor::Approval`, `WaitingFor::Question` or `None`) and `running` next to `usage`. `session.open` takes an optional `workspace` (`OpenParams.workspace`) naming any existing directory; see the [session API](session-api.md). For host-wide browsing, clone `host.api()` and set its `read_scope` to
 `ReadScope::Host`; the mutation workspace stays unchanged.
 
 ## Modules

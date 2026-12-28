@@ -58,7 +58,7 @@ async fn fixture_with(reach: RemoteReach, relay: Option<Relay>) -> Result<Fixtur
         workspace: Some(root.path().to_owned()),
         data_dir: Some(root.path().join("data")),
         config_file: Some(root.path().join("config.toml")),
-        home: None,
+        home: Some(root.path().join("home")),
         env: Some(Vec::new()),
         overrides: Vec::new(),
     })?;

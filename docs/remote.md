@@ -13,7 +13,7 @@ saved hosts, presence, serve status and Cloudflare status SDK calls: 2026-11-02.
 It supplies identities, key files, bounded encrypted streams, pairing stores and
 an authenticated WebSocket rendezvous relay. It does not interpret host requests;
 the runner's [remote host](#runner-remote-host) serves each tunnel through the
-host-API method table, where a paired device can do what the desktop can.
+host-API method table, where a paired device can do what a local client can.
 
 ## Device identities and `.bpkey`
 
@@ -83,7 +83,7 @@ account's devices, and supply the meeting point. The hub is trusted to say who
 belongs to the account. The same crate supplies device identity and end-to-end
 crypto; Scratch does not need another crypto implementation. The relay network
 still sees only ciphertext and metadata. Host dispatchers handle individual
-operations and enforce the explicit local-only caller restrictions.
+operations.
 
 ## Carriers
 
@@ -582,7 +582,7 @@ Live model acceptance has not run for this change.
 
 Desktop can call `remote.cloudflare.sign_out`, `remote.cloudflared.info`,
 `remote.cloudflared.set` and `remote.share.state` through the same host API
-locally and remotely; the executable setter is explicitly local-only.
+locally and remotely.
 The [SDK settings methods](sdk.md#desktop-settings-apis-v0130) also work on a
 host-less remote client.
 
@@ -592,12 +592,7 @@ The existing `remote::forget_cloudflare_token` remains independent.
 `Client::set_cloudflared(Some(path))` validates `--version` under a short timeout,
 stores the selection in `remote.cloudflared` and does not move or copy the file;
 `None` clears it. Info reports `chosen` and `managed`. Restart sharing for a
-changed selection to run. Every remote caller is refused, including when the
-remote server forwards calls through a locally attached host, and generic
-`config.set` cannot bypass this boundary.
-The forwarding server requires an explicit `remote: true` acknowledgment from
-the local host before it forwards requests; an older host must be restarted
-with the new binary so it cannot silently ignore the restriction.
+changed selection to run.
 
 Workspace `.bubblepaw/config.toml` cannot select `remote.cloudflared` or
 `storage.data_dir`: the loader ignores both with value-redacted warnings. This
@@ -606,13 +601,12 @@ provider keys through the data directory. User configuration and explicitly
 selected configuration files remain trusted. Before tunnel setup or launch, the host uses
 the same bounded version validation as the setter; rejected programs produce a
 sharing failure naming the reason. Validation results are reused only for matching
-executable contents and permissions. Remote info reads never execute a program:
-they return cached information with `checked: true`, or `info: null` and
-`checked: false` if this host has not checked the current file. Local info reads
-retain validation behavior.
+executable contents and permissions. Info reads validate the current executable
+and return `checked: true`, or `info: null` and `checked: false` when no current
+executable can be found.
 
-These RPC restrictions are not an agent-tool sandbox. Local and remote callers
-may start runs using the host's enabled tools. File tools enforce their workspace
+The host API is not an agent-tool sandbox. Paired devices and local callers may
+start runs using the host's enabled tools. File tools enforce their workspace
 and scratch roots, but can edit user/custom configuration inside those roots;
 enabled `exec` can reach files outside them under the host account's OS rights.
 Host read-only settings and deny rules still apply. This preexisting tool-policy
@@ -642,8 +636,7 @@ two physical devices before approving. This requires an honest display and user
 confirmation. The code is a secret and must not be logged. Pairing and key-file
 passphrases have separate roles. A stolen unlocked key or compromised endpoint
 can impersonate that device; revoke it and replace its identity. The runner
-admits only stored paired devices and enforces the explicit local-only caller
-restrictions on every host-API call over the tunnel.
+admits only stored paired devices for host-API calls over the tunnel.
 
 Focused scripted and loopback transport tests cover key-format vectors, key
 conversion, encrypted byte/WebSocket streams, trust rejection, pairing outcomes,

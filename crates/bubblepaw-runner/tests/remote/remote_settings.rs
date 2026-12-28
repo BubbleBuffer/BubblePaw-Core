@@ -1,4 +1,4 @@
-//! Local-only executable selection and process-free remote inspection.
+//! Executable selection and inspection through the host API and tunnels.
 #[allow(unused_imports)]
 use super::fake;
 
@@ -87,7 +87,8 @@ async fn a_validated_choice_is_persisted_without_copying_and_can_be_cleared() ->
 }
 
 #[tokio::test]
-async fn remote_info_is_process_free_for_direct_and_attached_callers() -> anyhow::Result<()> {
+async fn remote_callers_choose_and_inspect_cloudflared_in_direct_and_attached_sessions()
+-> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let fake = fake::install(&root.path().join("bin"), &[], None);
     let log = root.path().join("versions.log");
@@ -95,11 +96,8 @@ async fn remote_info_is_process_free_for_direct_and_attached_callers() -> anyhow
     let mut script: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar)?)?;
     script["version_log"] = json!(log);
     std::fs::write(sidecar, script.to_string())?;
-    let extra = format!(
-        "[remote]\ncloudflared={}\n",
-        serde_json::to_string(&fake.program)?
-    );
-    let host = start_host(root.path(), &root.path().join("config.toml"), &extra).await?;
+    let config_path = root.path().join("config.toml");
+    let host = start_host(root.path(), &config_path, "").await?;
     let data = root.path().join("data");
     let endpoint = HostEndpoint::bind(&data).await?;
     let stop = CancellationToken::new();
@@ -150,37 +148,44 @@ async fn remote_info_is_process_free_for_direct_and_attached_callers() -> anyhow
             limits: Limits::default(),
         })
         .await?;
-        let result = client.call("remote.cloudflared.info", json!({})).await?;
-        assert_eq!(result["checked"], false);
-        assert!(result["info"].is_null());
-        assert!(!log.exists(), "remote attached={attached} launched a check");
+        let path = fake.program.to_string_lossy().into_owned();
+        client
+            .call(
+                "config.set",
+                json!({"key":"remote.cloudflared", "value":path}),
+            )
+            .await?;
+        let info = client.call("remote.cloudflared.info", json!({})).await?;
+        assert_eq!(info["checked"], true, "attached={attached}: {info}");
+        assert_eq!(info["info"]["chosen"], true, "attached={attached}: {info}");
+        assert_eq!(
+            Path::new(info["info"]["path"].as_str().unwrap()),
+            fake.program.canonicalize()?,
+            "attached={attached}"
+        );
+        let chosen = client
+            .call("remote.cloudflared.set", json!({"path":fake.program}))
+            .await?;
+        assert_eq!(
+            chosen["info"]["chosen"], true,
+            "attached={attached}: {chosen}"
+        );
+        let before = std::fs::read_to_string(&log)?.lines().count();
+        fake::invalidate(&fake.program);
+        let info = client.call("remote.cloudflared.info", json!({})).await?;
+        assert_eq!(info["checked"], true, "attached={attached}: {info}");
+        assert_eq!(
+            std::fs::read_to_string(&log)?.lines().count(),
+            before + 1,
+            "attached={attached}: info should validate the changed executable"
+        );
+        client
+            .call("remote.cloudflared.set", json!({"path":null}))
+            .await?;
         client.close().await;
         server.shutdown().await;
     }
-    let checked = host_api::dispatch(host.ctx(), "remote.cloudflared.info", json!({})).await?;
-    assert_eq!(checked["checked"], true);
-    let mut remote_ctx = host.ctx().clone();
-    remote_ctx.remote_caller = true;
-    assert_eq!(
-        host_api::dispatch(&remote_ctx, "remote.cloudflared.info", json!({})).await?["checked"],
-        true
-    );
-    fake::invalidate(&fake.program);
-    assert_eq!(
-        host_api::dispatch(&remote_ctx, "remote.cloudflared.info", json!({})).await?["checked"],
-        false
-    );
-    assert_eq!(std::fs::read_to_string(log)?.lines().count(), 1);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(&fake.program)?.permissions();
-        permissions.set_mode(permissions.mode() & !0o111);
-        std::fs::set_permissions(&fake.program, permissions)?;
-        let result = host_api::dispatch(&remote_ctx, "remote.cloudflared.info", json!({})).await?;
-        assert_eq!(result["checked"], false);
-        assert!(result["info"].is_null());
-    }
+    assert!(!std::fs::read_to_string(config_path)?.contains("cloudflared"));
     stop.cancel();
     serving.await??;
     host.shutdown().await?;

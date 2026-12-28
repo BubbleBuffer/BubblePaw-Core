@@ -230,7 +230,7 @@ fn warn_skipped(workspace: &Path, file: &Path, value: &Value) {
 fn ignore_workspace_host_paths(value: &mut Value) {
     if remove_setting(value, "remote", "cloudflared") {
         tracing::warn!(
-            "Ignoring remote.cloudflared in workspace .bubblepaw/config.toml; executable selection requires user configuration, BUBBLEPAW_CONFIG/--config, or the local remote.cloudflared.set method"
+            "Ignoring remote.cloudflared in workspace .bubblepaw/config.toml; executable selection requires user configuration, BUBBLEPAW_CONFIG/--config, or the remote.cloudflared.set method"
         );
     }
     if remove_setting(value, "storage", "data_dir") {

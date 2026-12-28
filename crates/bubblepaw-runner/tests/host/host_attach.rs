@@ -87,7 +87,7 @@ impl Lab {
 }
 
 #[tokio::test]
-async fn attach_enforces_private_endpoint_protocol_9_accepts_old_profile_field_and_clean_exit() {
+async fn attach_enforces_private_endpoint_protocol_9_accepts_old_fields_and_clean_exit() {
     let lab = Lab::new();
     let (data, a) = (lab.0.path().join("data"), lab.dir("a"));
     let mut cmd = lab.cmd(&data, &a, "fake/code-model", &["stdio"]);
@@ -132,7 +132,7 @@ async fn attach_enforces_private_endpoint_protocol_9_accepts_old_profile_field_a
         async move {
             let (r, mut w) = tokio::io::split(connect(data, WAIT).await.unwrap());
             let mut lines = tokio::io::BufReader::new(r);
-            let msg = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile}});
+            let msg = json!({"jsonrpc":"2.0","id":0,"method":"attach.session","params":{"profile":profile,"remote":true}});
             w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
             let reply: Value =
                 serde_json::from_slice(&read_record_async(&mut lines).await.unwrap().unwrap())

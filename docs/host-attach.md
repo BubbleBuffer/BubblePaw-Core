@@ -148,8 +148,8 @@ Mixed-version processes reject attachment; restart an older host before attachin
 
 ### JSON-RPC sessions
 
-A connection whose first request is `attach.session` (with an ID; an older
-client's `profile` field is accepted and ignored) becomes a host-API session
+A connection whose first request is `attach.session` (with an ID; older
+clients' `profile` and `remote` fields are accepted and ignored) becomes a host-API session
 instead of a run. The reply carries `{protocol_version}`; after it the
 connection is the stdio protocol: the same method table, newline framing,
 envelopes, `event` and

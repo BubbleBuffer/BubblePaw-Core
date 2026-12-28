@@ -157,11 +157,6 @@ fn settings_list(ctx: &HostCtx, key: Option<&str>) -> Result<Option<Value>, Host
 }
 pub async fn set(ctx: &HostCtx, input: ConfigSetParams) -> Result<Value, HostError> {
     if input.key == "remote" || input.key == "remote.cloudflared" {
-        if ctx.remote_caller {
-            return Err(HostError::denied(
-                "config.set remote.cloudflared (local callers only)",
-            ));
-        }
         if input.key == "remote.cloudflared" && !input.value.is_null() {
             let path =
                 PathBuf::from(input.value.as_str().ok_or_else(|| {
