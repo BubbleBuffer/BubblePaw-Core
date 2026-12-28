@@ -21,6 +21,7 @@ const DESCRIPTION: &str = "Maintain this chat's task list, which returns when ol
 pub enum TodoStatus {
     Pending,
     InProgress,
+    #[serde(alias = "completed")]
     Done,
 }
 
@@ -178,6 +179,9 @@ struct NewTask {
     start: bool,
     #[serde(default)]
     note: Option<String>,
+    /// Not advertised: models used to other task lists write it.
+    #[serde(default)]
+    status: Option<TodoStatus>,
 }
 
 #[derive(Deserialize)]
@@ -264,7 +268,9 @@ impl Change {
             let id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
             let mut item = TodoItem::new(id, task.text, TodoStatus::Pending);
             item.note = task.note.filter(|note| !note.trim().is_empty());
-            if task.start {
+            if task.status == Some(TodoStatus::Done) {
+                item.finish(message);
+            } else if task.start || task.status == Some(TodoStatus::InProgress) {
                 item.start(message);
             }
             items.push(item);

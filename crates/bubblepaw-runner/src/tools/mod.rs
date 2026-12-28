@@ -1,6 +1,7 @@
 //! Small native tool pack. File paths are confined to the workspace; process
 //! execution is a host capability, not a filesystem security sandbox.
 mod history;
+mod history_record;
 pub(crate) mod process;
 mod workspace;
 pub use history::register_history_tools;

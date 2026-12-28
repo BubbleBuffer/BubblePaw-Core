@@ -400,10 +400,78 @@ async fn search_order_legacy_cutoff_pagination_and_validation() {
         !msgs.is_empty()
             && msgs.len() < 50
             && page["next"] == msgs.len()
-            && msgs.iter().all(|e| e["truncated"] == true)
+            && msgs
+                .iter()
+                .all(|e| e["truncated"] == true && e["next_offset"] == 4000)
     );
     let m20 = s
         .call(&s.session, "history_search", json!({"query":"NEEDLE"}))
         .await;
     assert!(m20["matches"].as_array().unwrap().len() == 20 && m20["more"] == true);
+}
+
+#[tokio::test]
+async fn id_lookup_follows_next_offset_through_a_long_unicode_message() {
+    let f = Fixture::new();
+    let body = "a😀é ".repeat(15_000);
+    assert_eq!(body.chars().count(), 60_000);
+    let message = f.msg(&body);
+
+    let first = f
+        .c("history_read", json!({"message_id":message.id.as_str()}))
+        .await;
+    let record = &first["messages"][0];
+    assert!(
+        record["truncated"] == true
+            && record["text"].as_str().unwrap().chars().count() > 4000
+            && record["next_offset"].is_u64()
+    );
+
+    let mut text = String::new();
+    let mut offset = 0;
+    let mut pages = 0;
+    loop {
+        let page = f
+            .c(
+                "history_read",
+                json!({"message_id":message.id.as_str(),"offset":offset}),
+            )
+            .await;
+        let record = &page["messages"][0];
+        text.push_str(record["text"].as_str().unwrap());
+        pages += 1;
+        if record["truncated"] == false {
+            assert!(record.get("next_offset").is_none());
+            break;
+        }
+        let next = record["next_offset"].as_u64().unwrap() as usize;
+        assert!(record["truncated"] == true && next > offset);
+        offset = next;
+        assert!(pages < 50);
+    }
+    assert!(pages > 1);
+    assert_eq!(text, body);
+}
+
+#[tokio::test]
+async fn offset_refuses_range_calls_and_positions_past_the_message() {
+    let f = Fixture::new();
+    let message = f.msg("abc😀");
+    for (input, expected) in [
+        (
+            json!({"offset":0}),
+            "offset requires message_id or tool_call_id",
+        ),
+        (
+            json!({"offset":0,"from":0}),
+            "offset requires message_id or tool_call_id",
+        ),
+        (
+            json!({"message_id":message.id.as_str(),"offset":5}),
+            "offset 5 is beyond message length 4",
+        ),
+    ] {
+        let error = f.err(&f.session, "history_read", input).await;
+        assert!(error.contains(expected), "{error}");
+    }
 }
