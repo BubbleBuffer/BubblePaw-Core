@@ -187,7 +187,7 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
     let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
 
     let body = "evidence ".repeat(260);
-    let history = vec![
+    let mut history = vec![
         msg(
             &session.id,
             "m0",
@@ -205,7 +205,10 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
             "tail request",
         ),
     ];
+    // The store keeps interface-only `details`; requests never carry them.
+    history[1].details = Some(json!({"exitCode": 0}));
     store.append_batch(&history)?;
+    history[1].details = None;
     let req = ModelRequest {
         model: "mock/test-model".into(),
         session_id: session.id.clone(),

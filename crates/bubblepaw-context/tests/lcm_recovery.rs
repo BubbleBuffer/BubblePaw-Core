@@ -271,6 +271,41 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
 }
 
 #[tokio::test]
+async fn a_failed_fork_falls_back_once_under_auto_and_never_under_fork() -> Result<()> {
+    for (input, span_calls) in [
+        (EpisodeSummaryInput::Auto, 1),
+        (EpisodeSummaryInput::Fork, 0),
+    ] {
+        let store = Store::in_memory()?;
+        let provider = MockProvider::new(Some(100_000), true);
+        let session = store.create_session("failed fork")?.id;
+        let models = RecordingModels::with_outcomes([
+            ScriptOutcome::FatalError("summary_fork: tool_call_returned"),
+            ScriptOutcome::Ok("Span Fallback"),
+        ]);
+        let ctx = LcmContext::new(
+            store.clone(),
+            provider.clone(),
+            models.clone(),
+            config_with(6_500, Some(100_000), input),
+            None,
+        )?;
+        let chunk = "word ".repeat(440);
+        let mut messages = vec![user_msg(&session, "m0", "task")];
+        messages.extend((1..=20).map(|i| assistant_msg(&session, &format!("m{i}"), &chunk)));
+        messages.push(user_msg(&session, "m21", "recent tail"));
+        store.append_batch(&messages)?;
+        let request = main_request(&session, messages);
+        ctx.observe_request(&session, &request, provider.clone());
+        ctx.observe_response(&session, &ModelResponse::default());
+        prepare_main(&ctx, provider, &session, request).await?;
+        assert_eq!((models.fork_calls(), models.span_calls()), (1, span_calls));
+        assert_eq!(store.context_episodes(&session)?.len(), span_calls);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn manual_compact_works_via_harness_compact_session() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("manual compact")?;
