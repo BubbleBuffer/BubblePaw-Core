@@ -35,8 +35,7 @@ async fn remote_callers_trust_and_revoke_workspaces_in_process_and_attached() ->
             listed
                 .workspaces
                 .iter()
-                .any(|record| record.path == grant.trusted.path),
-            "{listed:?}"
+                .any(|record| record.path == grant.trusted.path)
         );
         assert!(client.revoke_workspace_trust(&workspace).await?.removed);
         let listed = client.trusted_workspaces().await?;
@@ -44,8 +43,7 @@ async fn remote_callers_trust_and_revoke_workspaces_in_process_and_attached() ->
             listed
                 .workspaces
                 .iter()
-                .all(|record| record.path != grant.trusted.path),
-            "{listed:?}"
+                .all(|record| record.path != grant.trusted.path)
         );
         client.close().await?;
         fixture.server.shutdown().await;
