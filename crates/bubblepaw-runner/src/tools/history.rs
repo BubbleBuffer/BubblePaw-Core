@@ -3,7 +3,7 @@ use super::workspace::{string, unsigned, validate_fields};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use bubblepaw_core::{
-    ContextChapter, ContextEpisode, ContextSubjectChapter, Message, Store, Tool, ToolContext,
+    ContextChapter, ContextEpisode, ContextSubjectChapter, Store, Tool, ToolContext,
     ToolDefinition, ToolRegistry, ToolResult,
 };
 use serde_json::{Value, json};
