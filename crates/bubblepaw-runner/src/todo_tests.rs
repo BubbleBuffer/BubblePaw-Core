@@ -105,7 +105,7 @@ fn a_call_changes_single_tasks_in_a_fixed_order_or_nothing() -> Result<()> {
                 {"text":"sd","status":"done","start":true}
             ]})
         )?,
-        "#5 [in_progress] sp\n#6 [done] sd\n3 done, 2 in progress, 1 pending"
+        "#5 [in_progress] sp\n#6 [done] sd\n3 done, 2 in progress, 1 pending\nNext: #1 [pending] p"
     );
     let before = list(&store, &sid)?;
     let error = format!(

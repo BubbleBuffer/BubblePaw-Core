@@ -413,7 +413,7 @@ async fn search_order_legacy_cutoff_pagination_and_validation() {
 #[tokio::test]
 async fn id_lookup_follows_next_offset_through_a_long_unicode_message() {
     let f = Fixture::new();
-    let body = "a😀é ".repeat(12_000);
+    let body = "a😀é ".repeat(15_000);
     assert_eq!(body.chars().count(), 60_000);
     let message = f.msg(&body);
 
