@@ -41,7 +41,8 @@ from, files after it are skipped, and a closing `[total size cap reached. Cut: .
 Not read: ...]` line names both. A file that cannot be read (missing, outside the
 grant) shows `[error: ...]` under its header without failing the others. Images
 are read one at a time with `path`; at most 50 paths per call. `paths` and `path` are
-exclusive.
+exclusive. `offset`, `limit` and `endLine` are accepted for `startLine`, `lineCount`
+and the last line wanted, but not advertised.
 
 When the model calls `read` with one `path`, the result is the file text for the range,
 exactly as in the file. If it does not cover the whole file, a final line such as

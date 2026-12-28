@@ -162,8 +162,8 @@ with `call_tool`. Omit the setting to declare every built-in tool.
 
 ```toml
 [agent]
-todo_remind_missing = 5   # tool calls without an open task before a reminder; 0 is off
-todo_remind_stale = 10    # tool calls without a todo call while tasks are open; 0 is off
+todo_remind_missing = 5   # tool calls without an open task before the first reminder; 0 is off
+todo_remind_stale = 10    # the same while tasks are open; each unanswered reminder doubles the wait
 ```
 
 They apply to root chats whose model is offered `todo` directly, and take effect when the

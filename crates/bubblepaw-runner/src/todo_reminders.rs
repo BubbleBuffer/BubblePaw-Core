@@ -17,7 +17,7 @@ pub(crate) type Offered = Arc<dyn Fn(&str) -> Result<bool> + Send + Sync>;
 pub(crate) struct TodoReminders {
     store: Store,
     offered: Offered,
-    /// Tool calls before a reminder without an open task, and with one. 0 is off.
+    /// Tool calls before the first reminder without an open task, and with one. 0 is off.
     missing: usize,
     stale: usize,
     watched: Mutex<HashMap<String, Watch>>,
@@ -31,6 +31,8 @@ struct Watch {
     /// The message the count starts at.
     since: i64,
     calls: usize,
+    /// Reminders since the last user request or `todo` call.
+    ignored: u32,
     /// `todo` calls without a result yet.
     open: HashSet<String>,
 }
@@ -51,10 +53,18 @@ impl Watch {
             Role::Tool => {
                 let id = message.tool_call_id.as_deref().unwrap_or_default();
                 if self.open.remove(id) && !message.is_error {
+                    self.ignored = 0;
                     self.restart(seq);
                 }
             }
-            Role::User if is_typed_user(message) || is_reminder(message) => self.restart(seq),
+            Role::User if is_typed_user(message) => {
+                self.ignored = 0;
+                self.restart(seq);
+            }
+            Role::User if is_reminder(message) => {
+                self.ignored += 1;
+                self.restart(seq);
+            }
             _ => {}
         }
     }
@@ -101,7 +111,7 @@ impl TodoReminders {
         if off || self.store.session(session)?.parent_session_id.is_some() {
             return Ok(None);
         }
-        let (since, calls) = self.count(session)?;
+        let (since, calls, ignored) = self.count(session)?;
         let items = list(&self.store, session)?;
         let open: Vec<_> = items
             .iter()
@@ -112,6 +122,8 @@ impl TodoReminders {
         } else {
             self.stale
         };
+        // Each reminder that changes nothing doubles the wait for the next one.
+        let limit = limit.saturating_mul(1 << ignored.min(16));
         if limit == 0 || calls < limit || !(self.offered)(session)? {
             return Ok(None);
         }
@@ -122,7 +134,7 @@ impl TodoReminders {
         )))
     }
 
-    fn count(&self, session: &str) -> Result<(i64, usize)> {
+    fn count(&self, session: &str) -> Result<(i64, usize, u32)> {
         let mut watched = self.watched.lock().unwrap();
         let watch = match watched.entry(session.into()) {
             Entry::Occupied(watch) => watch.into_mut(),
@@ -142,7 +154,7 @@ impl TodoReminders {
         for (seq, message) in self.store.messages_after(session, watch.seq)? {
             watch.read(seq, &message);
         }
-        Ok((watch.since, watch.calls))
+        Ok((watch.since, watch.calls, watch.ignored))
     }
 }
 
