@@ -272,7 +272,7 @@ async fn a_finished_command_reads_as_plain_text_for_the_model() {
         assert!(facts["handle"].is_string() && facts.get("stdout").is_none());
     }
 
-    // Above the 32 KiB preview and below the 64 KiB at which scripts get a file.
+    // Above the 32 KiB of stdout shown and below the 64 KiB at which scripts get a file.
     let big: String = (0..4000).map(|line| format!("line {line:04}\n")).collect();
     std::fs::write(f._ws.path().join("big.txt"), &big).unwrap();
     let print = if cfg!(windows) {
@@ -284,7 +284,7 @@ async fn a_finished_command_reads_as_plain_text_for_the_model() {
     let body = cut.body();
     let (_, path) = body.split_once("; full output: ").expect(&body);
     let (path, _) = path.split_once(" (use read").unwrap();
-    assert!(!body.contains("line 2000") && !cut.is_error);
+    assert!(body.contains("line 1500") && !body.contains("line 2000") && !cut.is_error);
     assert!(std::fs::read_to_string(path).unwrap().contains(&big));
     f.processes.shutdown().await;
 }

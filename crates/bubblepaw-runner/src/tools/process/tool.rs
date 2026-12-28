@@ -1,7 +1,7 @@
 use super::super::workspace::string;
 use super::foreground::await_session;
 use super::spool::remove_spool;
-use super::{ProcessTools, REPLY_BYTES, failed_exit, finished_text};
+use super::{ProcessTools, REPLY_BYTES, TEXT_STDOUT_BYTES, failed_exit, finished_text};
 use anyhow::{Result, anyhow, ensure};
 use async_trait::async_trait;
 use bubblepaw_core::{Tool, ToolContext, ToolDefinition, ToolDispatcher, ToolResult};
@@ -80,8 +80,10 @@ impl Tool for ProcessTool {
 
     fn definition(&self) -> ToolDefinition {
         let exec_description = format!(
-            "Run a command in the shell and return its output and exit code. command is a plain string, run with stdin closed by {}: write it for that shell; pipes, redirects, && chains and shell builtins work. A finished command returns its output as plain text: stdout, then stderr after a [stderr] line, then a bracketed line for a non-zero exit code, a timeout or cut output; without such a line the exit code is 0. A js script gets an object with stdout, stderr and exitCode instead. A non-zero exit, a timeout or a launch failure is an error result; read stderr and fix the command instead of repeating it. cwd/workdir defaults to workspace and accepts the chat and project scratchpads named in the prompt. Sync by default, up to exec.sync_timeout_secs (default 300); returns status:backgrounded with reason:sync_timeout without killing. User backgrounding returns reason:user; explicit host wait release retains reason:steer. Ordinary steering does not release foreground waits. background:true returns immediately with a running handle. Explicit yieldMs collects foreground output up to the sync timeout. timeoutMs is a hard deadline that kills. Each stream shows at most {} KiB, head and tail. When output is cut, the result names the absolute path of a text file with the full output, or says why there is none (js: fullOutput or fullOutputError, over 64 KiB); read that file with read line ranges. Use the file tools to read, search and edit files. The process may access files outside workspace.",
+            "Run a command in the shell and return its output and exit code. command is a plain string, run with stdin closed by {}: write it for that shell; pipes, redirects, && chains and shell builtins work. A finished command returns its output as plain text: stdout, then stderr after a [stderr] line, then a bracketed line for a non-zero exit code, a timeout or cut output; without such a line the exit code is 0. A js script gets an object with stdout, stderr and exitCode instead. A non-zero exit, a timeout or a launch failure is an error result; read stderr and fix the command instead of repeating it. cwd/workdir defaults to workspace and accepts the chat and project scratchpads named in the prompt. Sync by default, up to exec.sync_timeout_secs (default 300); returns status:backgrounded with reason:sync_timeout without killing. User backgrounding returns reason:user; explicit host wait release retains reason:steer. Ordinary steering does not release foreground waits. background:true returns immediately with a running handle. Explicit yieldMs collects foreground output up to the sync timeout. timeoutMs is a hard deadline that kills. Of a long output the head and tail are shown: at most {} KiB of stdout ({} KiB in js) and {} KiB of stderr. When output is cut, the result names the absolute path of a text file with the full output, or says why there is none (js: fullOutput or fullOutputError, over 64 KiB); read that file with read line ranges. Use the file tools to read, search and edit files. The process may access files outside workspace.",
             crate::exec_shell::invocation(&self.processes.config.get().shell),
+            TEXT_STDOUT_BYTES / 1024,
+            REPLY_BYTES / 1024,
             REPLY_BYTES / 1024
         );
         let poll_description = format!(
