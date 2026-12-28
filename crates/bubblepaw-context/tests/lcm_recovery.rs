@@ -365,13 +365,13 @@ async fn long_user_message_keeps_middle_at_large_window_regardless_of_output_res
     let session = store.create_session("long request")?;
     let provider = MockProvider::new(Some(200_000), false);
     let models = RecordingModels::with_outcomes([ScriptOutcome::Ok("Long Span")]);
-    let config = config_with(5_000, Some(200_000), EpisodeSummaryInput::Episode);
+    let config = config_with(60_000, Some(200_000), EpisodeSummaryInput::Episode);
     let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
     let filler = "alpha ".repeat(1_500);
     let request_text = format!("BEGIN {filler}MIDDLE_MARKER{filler}END");
     let msgs = vec![
         user_msg(&session.id, "u1", &request_text),
-        assistant_msg(&session.id, "a1", &"beta ".repeat(3_000)),
+        assistant_msg(&session.id, "a1", &"beta ".repeat(62_000)),
         assistant_msg(&session.id, "a2", &"gamma ".repeat(500)),
     ];
     store.append_batch(&msgs)?;

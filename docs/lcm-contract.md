@@ -16,8 +16,7 @@ system prompt -> one <harness kind="lcm_memory"> user message -> recent raw mess
   into immutable `ContextEpisode` spans stored via `Store::save_episode_with_events`.
 - Each span in `<harness kind="lcm_memory">` preserves its verbatim typed user and
   `ChildTask` instructions alongside its summary prose, clipping only messages over
-  `(window / 16).clamp(2000, 10000)` tokens per message and twice that per span
-  (an unknown window counts as 200,000).
+  `(min(window, cap) / 16).clamp(2000, 10000)` tokens per message and twice that per span.
 - Earlier span summaries stay byte-identical so the provider prompt cache stays warm
   across compactions. Only the newest uncovered span is summarized and appended.
 

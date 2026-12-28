@@ -12,13 +12,6 @@ pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
 pub const MIN_SUMMARY_TARGET_TOKENS: usize = 1_500;
 pub const MAX_SUMMARY_TARGET_TOKENS: usize = 5_000;
 
-/// Per-message and per-span token caps for verbatim user messages; small context
-/// windows need more of the room for the summary itself.
-pub fn user_message_limits(context_window: Option<usize>) -> (usize, usize) {
-    let per_message = (context_window.unwrap_or(200_000) / 16).clamp(2_000, 10_000);
-    (per_message, per_message * 2)
-}
-
 pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
 
 pub const HISTORY_RETRIEVAL_WITH_TOOLS: &str = "History lookup: history_read and history_search are available, so the next agent can retrieve original messages and tool results using their exact source message and tool-call IDs.";
@@ -94,6 +87,8 @@ pub struct SummaryConfig {
     pub lcm: LcmConfig,
     pub context_window: Option<usize>,
     pub threshold_cap: usize,
+    /// Tokens this one request needs besides the prepared context.
+    pub pressure_tokens: usize,
     pub timeout: Duration,
     pub max_request_bytes: usize,
 }
@@ -104,6 +99,7 @@ impl Default for SummaryConfig {
             lcm: LcmConfig::default(),
             context_window: None,
             threshold_cap: 200_000,
+            pressure_tokens: 0,
             timeout: Duration::from_secs(180),
             max_request_bytes: 2 * 1024 * 1024,
         }
@@ -112,10 +108,23 @@ impl Default for SummaryConfig {
 
 impl SummaryConfig {
     pub fn threshold(&self) -> usize {
+        self.usable_window()
+            .saturating_sub(self.lcm.output_reserve_tokens)
+            .saturating_sub(self.pressure_tokens)
+    }
+
+    fn usable_window(&self) -> usize {
         self.context_window
             .unwrap_or(self.threshold_cap)
             .min(self.threshold_cap)
-            .saturating_sub(self.lcm.output_reserve_tokens)
+    }
+
+    /// Token caps for verbatim user messages, per message and per span. A small
+    /// window needs the room for other things. They leave out what differs between
+    /// requests of a chat, so its rendered summaries stay byte-identical.
+    pub fn user_message_limits(&self) -> (usize, usize) {
+        let per_message = (self.usable_window() / 16).clamp(2_000, 10_000);
+        (per_message, per_message * 2)
     }
 }
 
