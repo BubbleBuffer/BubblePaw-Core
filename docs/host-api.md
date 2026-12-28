@@ -103,9 +103,9 @@ device's profile without introducing another host implementation.
 | `context.summary` | Read |
 | `context.events` | Read |
 | `history.range` | Read |
-| `files.list` | Read |
-| `files.read` | Read |
-| `files.save` | Read |
+| `workspace.list` | Edit |
+| `workspace.read` | Edit |
+| `workspace.save` | Edit |
 | `run.start` | Edit |
 | `run.resume` | Edit |
 | `run.steer` | Edit |
@@ -137,39 +137,36 @@ The effective policy retains inherited per-tool denies, confirmation rules, the
 confirmation. For overlapping rules, the strictest mode applies as described in
 [Tool-call approvals](approvals.md#tool-metadata-and-policy).
 
-### Files
+### Workspace files
 
-All three methods are available to any client at profile `Read`. They reach any
-folder or file the host process can access; no folder is confined. `session_id`
-is optional. `path` is absolute, or relative to the chat's project folder when
-`session_id` is given. Without `path`, the project folder is used when
-`session_id` is given, otherwise the user's home folder. Every path in a result
-is absolute.
+All three methods need profile `Edit`; a `Read` caller gets the ordinary
+`-32003` refusal before parameters are decoded. A chat with no workspace is an
+error. Paths are relative to the chat's workspace root and confined to it
+without the file tools' spill, skill-root or scratchpad exceptions: absolute
+paths, `..` and symlinks that resolve outside the workspace are refused.
 
-- `files.list {session_id?, path?}` lists one folder, not recursively, and
-  returns `{path, parent?, entries: [{name, kind: "file" | "dir", size?,
-  hidden?}], truncated}`. Folders come first, then entries sort by name. `size`
-  is present for files; `hidden` is `true` on hidden entries. A symlink has the
-  kind of its target, and a broken symlink is a file. An entry whose metadata
-  cannot be read is still listed. At most 5000 entries are returned; `truncated`
-  is true when more exist. `parent` is absent at a root. On Windows the special
-  path `/` lists the drives (`C:\`, `D:\`, ...), and a drive root has
-  `parent: "/"`.
-- `files.read {session_id?, path}` returns `{path, text, size, version}` for one
-  whole UTF-8 text file of at most 8 MiB. `version` is the lowercase hex SHA-256
-  of the bytes on disk.
-- `files.save {session_id?, path, text, version?}` writes a UTF-8 text file and
-  returns `{version}`. With `version`, the bytes on disk must hash to it or the
-  call fails with `changed` and writes nothing. Without `version`, the save
-  overwrites or creates the file regardless. Missing parent folders are created.
-  The save reuses the `write` tool's staged replacement, keeps the file's
-  permissions, and holds the workspace mutation lock across the version check
-  and write. A save is the person's own action: it asks for no approval prompt.
+- `workspace.list {session_id, path?}` (`Edit`) lists one folder, not
+  recursively (`path` defaults to `.`). It returns
+  `{path, entries: [{name, kind: "file" | "dir", size?}], truncated}`. Folders
+  come first, then entries sort by name. `size` is present for files. Symlinks
+  and `.git`, `node_modules` and `target` are left out. At most 2000 entries are
+  returned; `truncated` is true when more exist.
+- `workspace.read {session_id, path}` (`Edit`) returns
+  `{path, text, size, version}` for one whole UTF-8 text file of at most 2 MiB.
+  `version` is the lowercase hex SHA-256 of the bytes on disk.
+- `workspace.save {session_id, path, text, version}` (`Edit`) overwrites an
+  existing text file, never creating, moving or deleting one, and returns
+  `{version}`. `version` is required and must equal the file's current hash.
+  The text is at most 2 MiB. The save keeps the file's permissions, uses the
+  same atomic staged replacement as the `write` tool, and holds the workspace
+  mutation lock across the version check and write. A save is the person's own
+  action: it asks for no approval prompt and records no session event.
 
 File errors keep distinct JSON-RPC codes: `-32020` `missing` (HTTP 404),
-`-32021` `folder` (400), `-32022` `too_large` (413), `-32023` `not_text` (400),
-`-32024` `changed` (409) and `-32025` `no_permission` (403). A save with an
-outdated `version` returns `changed` and leaves the file untouched.
+`-32021` `folder` (400), `-32022` `too_large` (413), `-32023` `not_text` (400)
+and `-32024` `changed` (409). A refused path is an ordinary invalid-parameter
+error (`-32000`, HTTP 400). A save with an outdated `version` returns
+`changed` and leaves the file untouched.
 
 ### Settings methods
 
