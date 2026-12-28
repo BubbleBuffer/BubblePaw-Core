@@ -198,6 +198,7 @@ impl HistoryTool {
                     "task",
                     "message_id",
                     "tool_call_id",
+                    "offset",
                 ],
             },
         )?;
@@ -332,9 +333,14 @@ impl HistoryTool {
             "history_read" => {
                 let message_id = optional_id(&input, "message_id")?;
                 let tool_call_id = optional_id(&input, "tool_call_id")?;
+                let offset = integer(&input, "offset")?;
                 ensure!(
                     message_id.is_none() || tool_call_id.is_none(),
                     "message_id and tool_call_id are mutually exclusive"
+                );
+                ensure!(
+                    offset.is_none() || message_id.is_some() || tool_call_id.is_some(),
+                    "offset requires message_id or tool_call_id"
                 );
                 if message_id.is_some() || tool_call_id.is_some() {
                     ensure!(
@@ -367,7 +373,7 @@ impl HistoryTool {
                         .context("message disappeared during history lookup")?
                         .1;
                     return Ok(
-                        json!({"messages":[bounded_record(&message, index, None)?],"next":null}),
+                        json!({"messages":[bounded_record(&message, index, None, offset.unwrap_or(0), None)?],"next":null}),
                     );
                 }
                 let count = count(&input, "count")?;
@@ -399,7 +405,7 @@ impl HistoryTool {
                     let index = indexes[message.id.as_str()];
                     ensure!(!context.cancellation.is_cancelled(), "cancelled");
                     let next = (index + 1 < end).then_some(index + 1);
-                    let record = match bounded_record(&message, index, next) {
+                    let record = match bounded_record(&message, index, next, 0, Some(4000)) {
                         Ok(record) => record,
                         Err(_) if !result["messages"].as_array().unwrap().is_empty() => {
                             result["next"] = json!(index);
@@ -422,31 +428,57 @@ impl HistoryTool {
     }
 }
 
-fn bounded_record(message: &Message, index: usize, next: Option<usize>) -> Result<Value> {
-    let text = clip_chars(&message.text(), 4000);
-    let mut record = json!({"index":index,"message_id":message.id,"role":message.role,"text":text,"truncated":message.text().chars().count() > 4000,"tool_calls":message.tool_calls,"tool_call_id":message.tool_call_id});
+fn bounded_record(
+    message: &Message,
+    index: usize,
+    next: Option<usize>,
+    offset: usize,
+    preview: Option<usize>,
+) -> Result<Value> {
+    let full = message.text();
+    let total = full.chars().count();
+    ensure!(
+        offset <= total,
+        "offset {offset} is beyond message length {total}"
+    );
+    let start = full
+        .char_indices()
+        .nth(offset)
+        .map_or(full.len(), |(byte, _)| byte);
+    let tail = &full[start..];
+    let remaining = total - offset;
+    let preview = preview.unwrap_or(usize::MAX).min(remaining).min(MAX_BYTES);
+    let text = clip_chars(tail, preview);
+    let cut = remaining > preview;
+    let mut record = json!({"index":index,"message_id":message.id,"role":message.role,"text":text,"truncated":cut,"tool_calls":message.tool_calls,"tool_call_id":message.tool_call_id});
+    if cut {
+        record["next_offset"] = json!(offset + preview);
+    }
     if fits(&json!({"messages":[record],"next":next}))? {
         return Ok(record);
     }
     // Text is a documented preview; tool calls and their result links remain exact.
     record["text"] = json!("");
     record["truncated"] = json!(true);
+    // Counts towards the limit; the real value below is never longer.
+    record["next_offset"] = json!(total);
     ensure!(
         fits(&json!({"messages":[record],"next":next}))?,
         "message {index} tool calls or result link exceed the history output limit (60 KiB / 9,000 tokens)"
     );
     let mut low = 0;
-    let mut high = text.chars().count();
+    let mut high = preview;
     while low < high {
         let mid = low + (high - low).div_ceil(2);
-        record["text"] = json!(clip_chars(&text, mid));
+        record["text"] = json!(clip_chars(tail, mid));
         if fits(&json!({"messages":[record],"next":next}))? {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    record["text"] = json!(clip_chars(&text, low));
+    record["text"] = json!(clip_chars(tail, low));
+    record["next_offset"] = json!(offset + low);
     Ok(record)
 }
 
@@ -469,8 +501,8 @@ impl Tool for HistoryTool {
                 vec!["query"],
             ),
             _ => (
-                "Read original session messages, tool calls and result links, with truncated and next. message_id fetches one original message (including masked output); tool_call_id fetches its original calling message with exact arguments. ID lookup cannot combine with pagination or range filters. Text previews <=4,000 characters; oversized tool calls fail clearly. count defaults to 20, maximum 50. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. These mutually exclusive filters confine the range and default from to its start. All outputs capped at 60 KiB / 9,000 tokens.",
-                json!({"from":{"type":"integer","minimum":0},"chapter":chapter,"episode":identifier,"task":count,"message_id":identifier,"tool_call_id":identifier,"count":count}),
+                "Read original session messages, tool calls and result links, with truncated and next. message_id fetches one original message (including masked output); tool_call_id fetches its original calling message with exact arguments. ID lookup cannot combine with pagination or range filters. Range reads preview <=4,000 characters of a text; to read on, look up its message_id with offset set to next_offset. Oversized tool calls fail clearly. count defaults to 20, maximum 50. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. These mutually exclusive filters confine the range and default from to its start. All outputs capped at 60 KiB / 9,000 tokens.",
+                json!({"from":{"type":"integer","minimum":0},"chapter":chapter,"episode":identifier,"task":count,"message_id":identifier,"tool_call_id":identifier,"offset":{"type":"integer","minimum":0},"count":count}),
                 vec![],
             ),
         };

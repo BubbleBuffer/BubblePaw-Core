@@ -82,6 +82,46 @@ fn a_call_changes_single_tasks_in_a_fixed_order_or_nothing() -> Result<()> {
     assert!(!text(false)?.unwrap().contains("history_read"));
     invoke(&store, &sid, json!({"reset":true}))?;
     assert!(list(&store, &sid)?.is_empty() && text(true)?.is_none());
+
+    assert_eq!(
+        invoke(
+            &store,
+            &sid,
+            json!({"add":[
+                {"text":"p","status":"pending"},
+                {"text":"i","status":"in_progress"},
+                {"text":"d","status":"done"},
+                {"text":"c","status":"completed"}
+            ]})
+        )?,
+        "#1 [pending] p\n#2 [in_progress] i\n#3 [done] d\n#4 [done] c\n2 done, 1 in progress, 1 pending"
+    );
+    assert_eq!(
+        invoke(
+            &store,
+            &sid,
+            json!({"add":[
+                {"text":"sp","status":"pending","start":true},
+                {"text":"sd","status":"done","start":true}
+            ]})
+        )?,
+        "#5 [in_progress] sp\n#6 [done] sd\n3 done, 2 in progress, 1 pending"
+    );
+    let before = list(&store, &sid)?;
+    let error = format!(
+        "{:#}",
+        invoke(
+            &store,
+            &sid,
+            json!({"add":[{"text":"x","status":"blocked"}]})
+        )
+        .unwrap_err()
+    );
+    assert!(
+        error.contains("pending") && error.contains("in_progress") && error.contains("done"),
+        "{error}"
+    );
+    assert_eq!(list(&store, &sid)?, before);
     Ok(())
 }
 

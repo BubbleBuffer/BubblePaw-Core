@@ -178,6 +178,9 @@ struct NewTask {
     start: bool,
     #[serde(default)]
     note: Option<String>,
+    /// Not advertised: models used to other task lists write it.
+    #[serde(default)]
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -235,6 +238,14 @@ impl Change {
                 "task text must be at most {MAX_TEXT_BYTES} bytes"
             );
         }
+        for task in &change.add {
+            if let Some(status) = task.status.as_deref() {
+                ensure!(
+                    matches!(status, "pending" | "in_progress" | "done" | "completed"),
+                    "status must be pending, in_progress, done or completed"
+                );
+            }
+        }
         let notes = change.add.iter().filter_map(|task| task.note.as_ref());
         for note in notes.chain(change.edit.iter().filter_map(|edit| edit.note.as_ref())) {
             ensure!(
@@ -262,9 +273,13 @@ impl Change {
         let mut changed = BTreeSet::new();
         for task in self.add {
             let id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+            let done = matches!(task.status.as_deref(), Some("done" | "completed"));
+            let started = task.start || task.status.as_deref() == Some("in_progress");
             let mut item = TodoItem::new(id, task.text, TodoStatus::Pending);
             item.note = task.note.filter(|note| !note.trim().is_empty());
-            if task.start {
+            if done {
+                item.finish(message);
+            } else if started {
                 item.start(message);
             }
             items.push(item);
