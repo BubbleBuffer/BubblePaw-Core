@@ -351,7 +351,7 @@ fn sections_fade_from_notes_to_results_to_dropped_under_their_limits() -> Result
     }];
     let heading = |i: usize| {
         format!(
-            "## Turn {i} (messages {}): Task {i}",
+            "## Turn {i} (messages {}-{}): Task {i}",
             (i - 1) * 2,
             (i - 1) * 2 + 1
         )
