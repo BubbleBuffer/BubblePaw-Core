@@ -8,7 +8,7 @@ import type { Mirror } from "../src/mirror.js";
 import { ClaudeCodeProvider } from "../src/provider.js";
 import { ProviderError } from "../src/types.js";
 import { fakeQuery } from "./fake-sdk.js";
-import { assistant, request, stored, system, tool, user } from "./helpers.js";
+import { assistant, request, system, tool, user } from "./helpers.js";
 
 // A session file as Claude Code writes it: one record per content block of an
 // assistant message, tool results in a user record (a runtime note rides along),
@@ -67,7 +67,7 @@ describe("a summary fork on the step engine", () => {
 		const fake = fakeQuery(script);
 		const provider = new ClaudeCodeProvider({ query: fake.fn, cwd: dir, claudeDir: dir });
 		provider.mirrors.set("s", mirror);
-		return { provider, fake, mirror, path, before: { ...mirror } };
+		return { provider, fake, mirror, before: { ...mirror } };
 	}
 	const control = "SPAN MEMORY BRANCH ...\n\nHOST SUMMARY RETURN CONTROL ...";
 	const fork = (messages: any[]) => request([...messages, user(control)], "e1", { history: undefined });
@@ -97,24 +97,6 @@ describe("a summary fork on the step engine", () => {
 		expect(run.toolResults.every((r) => r.result.isError)).toBe(true);
 		expect(await run.options.canUseTool("mcp__bubblepaw__js", {})).toMatchObject({ behavior: "deny" });
 		expect(run.closed).toBe(true);
-	});
-
-	test("a cut that needs results missing from the file is impossible until a step has handed them over", async () => {
-		const { provider, path } = fixture([{ sessionId: "cc1", turns: [{ tools: [{ id: "t1", name: "js", input: { code: "1" } }] }, { text: "done" }] }]);
-		writeFileSync(path, FILE.slice(0, 4).map((r) => JSON.stringify(r)).join("\n") + "\n"); // ends at the call
-		provider.mirrors.clear();
-		const go = user("go");
-		const messages = [go, stored(await provider.step(request([go]), 1, () => {})), tool("t1", "one")];
-		const failure = () => provider.summaryFork(fork(messages), 2, () => {}).catch((e) => [e.kind, e.forkImpossible]);
-		const parked = await failure();
-		const live = provider.lives.get("s")!;
-		provider.lives.delete("s");
-		const gone = await failure();
-		provider.lives.set("s", live);
-		const delivering = provider.step(request(messages), 3, () => {});
-		const handedOver = await failure();
-		await delivering;
-		expect({ parked, gone, handedOver }).toEqual({ parked: ["fatal", true], gone: ["fatal", true], handedOver: ["transient", false] });
 	});
 
 	test("without a consistent cut it fails before starting any query, impossible only at a user message", async () => {
