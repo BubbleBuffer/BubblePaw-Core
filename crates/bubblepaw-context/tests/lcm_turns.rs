@@ -20,7 +20,7 @@ fn turn_table(messages: &[Message]) -> Vec<(usize, usize, usize)> {
 #[test]
 fn turns_start_after_assistant_follow_steers_and_keep_consecutive_users_together() {
     let s = "s-turns";
-    let cases: Vec<(Vec<Message>, Vec<(usize, usize, usize)>)> = vec![
+    let cases = [
         (vec![user_msg(s, "u0", "first")], vec![(1, 0, 1)]),
         (
             vec![
@@ -191,7 +191,7 @@ Notes:
 notes 8
 Open: none
 "#;
-    let episodes = vec![episode(
+    let episodes = [episode(
         1,
         &messages[0],
         &messages[15],

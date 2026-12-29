@@ -77,17 +77,22 @@ fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
 }
 
 #[tokio::test]
-async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_user_message()
--> Result<()> {
+async fn second_compaction_keeps_the_rules_and_emits_one_lcm_user_message() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("two compactions")?;
     let provider = MockProvider::new(Some(100_000), false);
     let models = RecordingModels::with_outcomes([
-        ScriptOutcome::Ok("First Span"),
+        ScriptOutcome::Ok("First Span\nRules:\n- [turn 1] never push\n\n## Turn 1: First Span"),
         ScriptOutcome::Ok("Second Span"),
     ]);
     let config = config_with(600, Some(100_000), EpisodeSummaryInput::Episode);
-    let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
+    let ctx = LcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models.clone(),
+        config,
+        None,
+    )?;
 
     let big = "alpha ".repeat(220);
     let m0 = user_msg(&session.id, "u1", "build phase one");
@@ -136,6 +141,11 @@ async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_u
     let text2 = lcm_messages[0].text().into_owned();
     assert!(text2.contains("First Span"));
     assert!(text2.contains("Second Span"));
+    assert!(text2.contains("- [turn 1] never push"));
+    assert_eq!(
+        models.span_inputs.lock().unwrap()[1].rules,
+        "- [turn 1] never push"
+    );
 
     let events = store.context_events(&session.id)?;
     assert_eq!(
