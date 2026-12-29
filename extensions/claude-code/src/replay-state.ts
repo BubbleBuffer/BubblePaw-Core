@@ -36,10 +36,11 @@ export function replayState(content: readonly any[], text: string, calls: readon
 		_bubblepaw_origin: { provider_kind: KIND, model, source: "native" } };
 }
 
-/** A stored call's arguments as Claude Code history input. The text of unreadable
- *  arguments is for the host and its rejection; the history keeps null for it. */
+/** A stored call's arguments as Claude Code history input. The API refuses a whole
+ *  history over one input that is not an object, so unreadable or missing arguments
+ *  become an empty one; the call's error result says what was wrong with them. */
 export function replayInput(args: unknown): any {
-	return args === undefined ? {} : typeof args === "string" ? null : structuredClone(args);
+	return typeof args === "object" && args !== null && !Array.isArray(args) ? structuredClone(args) : {};
 }
 
 export function replayCompatible(state: any, model?: string): boolean {
