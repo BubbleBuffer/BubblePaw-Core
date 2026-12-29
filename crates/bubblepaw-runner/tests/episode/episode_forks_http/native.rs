@@ -120,8 +120,11 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
         assert!(control.contains(
             "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text."
         ));
+        let numbers = branch["messages"][prefix.len()]["content"]
+            .as_str()
+            .unwrap();
         assert!(
-            control.contains(
+            numbers.contains(
                 "Numbers of these messages:\n0 delegated task\n1 assistant: js\n2 result"
             )
         );
