@@ -295,7 +295,8 @@ async fn episode_index_search_id_lookup_forks_and_js_readonly() {
 
     let mut reg = f.registry.read_only();
     let repl = crate::test_support::codemode(f.root.path(), &mut reg, &f.store);
-    let code = "const ch=await tools.history_chapters({}); const fd=await tools.history_search({query:'orig asst'}); const pg=await tools.history_read({from:fd.matches[0].index,count:1}); text(JSON.stringify({t:pg.messages[0].text,c:ch.chapters.length}));";
+    // The prompt holds the search words too and is newer, so the original is the last match.
+    let code = "const ch=await tools.history_chapters({}); const fd=await tools.history_search({query:'orig asst'}); const pg=await tools.history_read({from:fd.matches.at(-1).index,count:1}); text(JSON.stringify({t:pg.messages[0].text,c:ch.chapters.length}));";
     let h = crate::test_support::js_harness(
         f.store.clone(),
         crate::test_support::JsCells::new(false),
