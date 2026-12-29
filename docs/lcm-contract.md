@@ -14,24 +14,25 @@ system prompt -> one <harness kind="lcm_memory"> user message -> recent raw mess
 - Canonical messages and delivered tool results remain append-only and retrievable.
 - Older complete exchanges are summarized on demand under pressure or manual `/compact`
   into immutable `ContextEpisode` spans stored via `Store::save_episode_with_events`.
-- A turn is a user request with everything done for it, numbered from 1 across the
-  session. A typed user or `ChildTask` message starts one, unless the model was still
-  working (a steer after a tool result) or another user message came directly before it.
-- One summary is written per compaction: a title, a `Rules:` list of the user's standing
-  instructions with their turn numbers, and per turn the span touches a `## Turn N`
-  section with `Result:` and `Notes:`. The rules known so far are part of every summary
-  request, so the newest list is complete. A summary without a list keeps the earlier one.
-- The memory message is rendered by code from the stored summaries: the rules, the
-  turn sections, and the user's messages of a turn that is still running, word for word.
-  Those user messages stay whole unless together they take more than an eighth of
-  `min(window, cap)`; then the longest are shortened first.
-- Turn sections fade from newest to oldest: the newest always shows its notes; following
-  sections show their notes while the rendered notes fit an eighth of `min(window, cap)`,
-  at most 16,000 tokens, then their title and result while those fit an eighth, at most
-  8,000 tokens, and older sections are left out, with one note naming the first and last
-  turn not shown. The rules, the newest section and the running request always stay.
-  Everything left out remains in the stored summaries and the original messages.
-- Summaries from before turns existed count as one section.
+- One summary is written per compaction, numbered as an episode. It holds a title, the
+  episode with message numbers at its key facts, and the list `STILL APPLIES`: the user's
+  standing rules, work left for later and stated facts, in the user's words with message
+  numbers. The list so far is part of every request; `unchanged` keeps it.
+- When the recent episodes no longer fit, the oldest leave together and the same request
+  folds them into the `ARCHIVE`, one index of all earlier episodes grouped by subject,
+  each line naming its episode and messages. Otherwise the index is not rewritten.
+- The memory message is rendered by code from the stored summaries: the newest index, the
+  recent episodes in full, the newest list, and the user's messages of a request that is
+  still running, word for word. Only above an eighth of the usable window, `min(window,
+  cap)`, are the longest of them shortened.
+- Sizes follow from the usable window: `total = window / 16`, between 4,000 and 24,000
+  tokens. Recent episodes take up to 50% of it and shrink to 24% when episodes leave; an
+  episode aims at 10%, the index at 35% and the list at 15%. The last three are targets
+  given to the model; its text is not cut to them.
+- Episodes folded into the index stay in the stored summaries, and their messages in the
+  history; both can be searched and read by episode or message number.
+- Summaries from before this form count as one episode each; their `Rules:` list is used
+  until a newer list exists.
 
 ## Chat prefix and tool catalog
 
@@ -95,8 +96,8 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
   under `auto`, any fork that still fails falls back once to span-only input
   (`SummaryInput`), whereas explicit `fork` returns the error.
-- Every summary request lists the turns the span touches (number, message range, whether
-  it started earlier or still runs, the start of its request) and the rules known so far.
+- Every summary request shows what the user typed in the span, the list so far, whether
+  the last request still runs, and, when episodes leave, the index so far.
 - Summary forks ask for the memory as plain text without tool calls and include a
   short `Numbers of these messages:` list, so the model cites messages by number,
   never by a position or an id. Native Chat parents keep their declarations
