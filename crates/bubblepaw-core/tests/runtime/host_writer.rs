@@ -262,3 +262,82 @@ async fn budget_recovery_without_frontier_progress_stops_without_delivering_remi
     assert_eq!(f.harness.store().messages(&f.session)?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn pressure_preparation_is_spent_before_recovering_after_a_reminder_refresh() -> Result<()> {
+    #[derive(Default)]
+    struct PressureOnce {
+        modes: Mutex<Vec<PrepareMode<'static>>>,
+        frontier: Mutex<i64>,
+        rejected: Mutex<bool>,
+    }
+    #[async_trait]
+    impl ContextPreparation for PressureOnce {
+        async fn prepare(&self, call: PrepareCall<'_>) -> Result<PreparedContext> {
+            let mode = match call.mode {
+                PrepareMode::Request => PrepareMode::Request,
+                PrepareMode::Pressure {
+                    additional_tokens,
+                    additional_bytes,
+                } => PrepareMode::Pressure {
+                    additional_tokens,
+                    additional_bytes,
+                },
+                PrepareMode::Compact { .. } => unreachable!(),
+            };
+            self.modes.lock().unwrap().push(mode);
+            if matches!(call.mode, PrepareMode::Pressure { .. }) {
+                *self.frontier.lock().unwrap() += 1;
+                call.writer.remind("compaction", "context compacted");
+            }
+            Ok(PreparedContext {
+                request: call.request,
+                notice: None,
+                usage: None,
+            })
+        }
+        fn history_frontier(&self, _: &str) -> Result<Option<i64>> {
+            Ok(Some(*self.frontier.lock().unwrap()))
+        }
+        fn validate_prepared_request(
+            &self,
+            _: &str,
+            _: &ModelRequest,
+            _: Arc<dyn Provider>,
+        ) -> Result<()> {
+            let mut rejected = self.rejected.lock().unwrap();
+            if !*rejected {
+                *rejected = true;
+                return Err(bubblepaw_core::ContextBudgetExceeded {
+                    additional_tokens: 7,
+                    additional_bytes: 23,
+                    message: "Prepared request exceeds the context budget".into(),
+                }
+                .into());
+            }
+            Ok(())
+        }
+    }
+    let host = Arc::new(PressureOnce::default());
+    let f = fixture_with(host.clone(), None, 1)?;
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.harness
+            .prompt(&f.session, "compact once", RunOptions::default()),
+    )
+    .await??;
+    assert_eq!(run.status, "completed", "{:?}", run.error);
+    assert_eq!(
+        *host.modes.lock().unwrap(),
+        vec![
+            PrepareMode::Request,
+            PrepareMode::Pressure {
+                additional_tokens: 7,
+                additional_bytes: 23
+            },
+            PrepareMode::Request,
+        ]
+    );
+    assert_eq!(f.provider.requests().len(), 1);
+    Ok(())
+}
