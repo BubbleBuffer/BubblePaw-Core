@@ -24,8 +24,9 @@ test("malformed streamed JSON keeps call id, usage and its text as guaranteed-in
 	expect(first.usage).toEqual({ input_tokens: 10, output_tokens: 7, cache_read_tokens: 3, cache_creation_tokens: 5 });
 	expect(logs).toContain("unparseable tool input for malformed");
 	const saved = JSON.parse(JSON.stringify(stored(first)));
-	expect(replayContent(saved, "haiku")?.[0].input).toBeNull();
-	expect((convertMessages([saved], "haiku").messages[0].content as any[])[0].input).toBeNull();
+	// The API refuses a history with an input that is not an object.
+	expect(replayContent(saved, "haiku")?.[0].input).toEqual({});
+	expect((convertMessages([saved], "haiku").messages[0].content as any[])[0].input).toEqual({});
 	const second = await provider.step(request([firstUser, saved, tool("malformed", "Invalid arguments", true)], "e1", { tools: [objectTool] }), 2, () => {});
 	expect(second.text).toBe("corrected");
 	expect(fake.runs[0].toolResults).toEqual([{ id: "malformed", result: { content: [{ type: "text", text: "Invalid arguments" }], isError: true } }]);
@@ -46,7 +47,7 @@ for (const nonStreaming of [false, true]) test(`${nonStreaming ? "fallback" : "s
 	expect(fake.runs[0].toolResults[0].result.content[0].text).toBe("code must be a string");
 });
 
-test("explicit native null arguments remain null in fallback and ordinary rebuild", async () => {
+test("explicit native null arguments reach the host as null and a rebuilt history as an empty object", async () => {
 	const fake = fakeQuery([{ sessionId: "cc", turns: [{ nonStreaming: true, blocks: [{ type: "tool_use", id: "null", name: "mcp__bubblepaw__js", input: null }], tools: [{ id: "null", name: "js", input: {} }] }, { text: "done" }] }]);
 	const provider = new ClaudeCodeProvider({ query: fake.fn, writeSession: () => ({ sessionId: null, records: 0, warnings: [] }) });
 	const firstUser = user("go");
@@ -54,7 +55,7 @@ test("explicit native null arguments remain null in fallback and ordinary rebuil
 	expect(first.tool_calls[0].arguments).toBeNull();
 	const saved = stored(first);
 	const ordinary = { ...saved, provider_state: undefined };
-	expect((convertMessages([ordinary]).messages[0].content as any[])[0].input).toBeNull();
+	expect((convertMessages([ordinary]).messages[0].content as any[])[0].input).toEqual({});
 	await provider.step(request([firstUser, saved, tool("null", "Invalid arguments", true)]), 2, () => {});
 });
 
