@@ -85,7 +85,9 @@ describe("step engine with a fake Claude Code", () => {
 		expect(run.options.strictMcpConfig).toBe(true);
 		expect(run.options.env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("0");
 		expect(run.options.env.DISABLE_AUTO_COMPACT).toBe("1");
-		expect(run.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "You are BubblePaw." });
+		expect(run.options.systemPrompt.append).toStartWith("You are BubblePaw.\n\n");
+		// A given title keeps Claude Code from spending a request on naming the session.
+		expect(run.options.title).toBe("BubblePaw");
 		expect(run.options.resume).toBeUndefined();
 
 		const a1 = stored(first);
