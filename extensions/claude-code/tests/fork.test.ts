@@ -36,9 +36,20 @@ describe("the fork cut", () => {
 		expect(forkCut(FILE, history.slice(0, 2))).toBe("a1");
 	});
 
+	test("at a user message is the last record that ends with its text", () => {
+		// A rebuilt session: the prompt joins two messages, and Claude Code put its
+		// own placeholder reply between the old end of the file and that prompt.
+		const placeholder = rec("assistant", "p", [{ type: "text", text: "No response requested." }], "m9", { message: { id: "m9", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "No response requested." }] } });
+		const rebuilt = [...FILE.slice(0, 5), placeholder, rec("user", "u2", "catalog\n\nfacts"), rec("user", "u3", "steered"), ...FILE.slice(5, 7)];
+		const prefix = [...history.slice(0, 3), user("catalog"), user("facts")];
+		expect(forkCut(FILE, history.slice(0, 1))).toBe("u1");
+		expect(forkCut(rebuilt, prefix)).toBe("u2");
+		expect(forkCut(rebuilt, [...prefix, user("steered"), assistant("done")])).toBe("a2t");
+	});
+
 	test("is refused unless the file holds exactly that conversation up to it", () => {
 		const cases: Array<[string, any[], any[]]> = [
-			["at a user message", FILE, history.slice(0, 1)],
+			["at a user message the file shows otherwise", FILE, [user("stop")]],
 			["a tool id the file lacks", FILE, [user("go"), assistant("", [{ id: "other", name: "js", arguments: {} }])]],
 			["a reply not fully written", FILE.filter((r) => r.uuid !== "a2t"), history.slice(0, 4)],
 			["a message the file lacks", FILE.slice(0, 5), history.slice(0, 4)],
@@ -99,9 +110,9 @@ describe("a summary fork on the step engine", () => {
 		expect(run.closed).toBe(true);
 	});
 
-	test("without a consistent cut it fails before starting any query, impossible only at a user message", async () => {
+	test("without a consistent cut it fails before starting any query, impossible only at a user message it does not show", async () => {
 		const { provider, fake } = fixture([]);
-		const error = await provider.summaryFork(fork([user("go")]), 1, () => {}).catch((e) => e);
+		const error = await provider.summaryFork(fork([user("stop")]), 1, () => {}).catch((e) => e);
 		expect([error.kind, error.forkImpossible]).toEqual(["fatal", true]);
 		expect(fake.runs).toHaveLength(0);
 		const none = await new ClaudeCodeProvider({ query: fake.fn }).summaryFork(fork(history.slice(0, 4)), 2, () => {}).catch((e) => e);

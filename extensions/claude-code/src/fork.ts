@@ -75,16 +75,18 @@ function unavailable(reason: string): ProviderError {
 /** The session file's conversation in message terms: an assistant message
  *  (its records share one API message id; `text` says one carried text), one
  *  tool result, or one block of user text (`note`: a runtime note, which rides
- *  along with a turn and is no BubblePaw message). `rec` is its record. */
+ *  along with a turn and is no BubblePaw message). `rec` is its record. The
+ *  placeholder reply Claude Code writes itself when it resumes a session that
+ *  ends without one (model `<synthetic>`) is left out. */
 type Item =
 	| { k: "a"; uuid: string; mid: string; ids: string[]; text: boolean; rec: number }
 	| { k: "t"; uuid: string; id: string; rec: number }
-	| { k: "u"; uuid: string; rec: number; note: boolean };
+	| { k: "u"; uuid: string; rec: number; note: boolean; text: string };
 
 function items(records: readonly any[]): Item[] {
 	const out: Item[] = [];
 	records.forEach((r, rec) => {
-		if ((r?.type !== "user" && r?.type !== "assistant") || r.isSidechain || r.isMeta || !r.uuid) return;
+		if ((r?.type !== "user" && r?.type !== "assistant") || r.isSidechain || r.isMeta || !r.uuid || r.message?.model === "<synthetic>") return;
 		const content = r.message?.content;
 		const blocks: any[] = Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
 		if (r.type === "assistant") {
@@ -101,7 +103,10 @@ function items(records: readonly any[]): Item[] {
 		}
 		for (const b of blocks) {
 			if (b.type === "tool_result") out.push({ k: "t", uuid: r.uuid, id: b.tool_use_id, rec });
-			else out.push({ k: "u", uuid: r.uuid, rec, note: typeof b.text === "string" && b.text.startsWith("<system-note>") });
+			else {
+				const text = typeof b.text === "string" ? b.text : "";
+				out.push({ k: "u", uuid: r.uuid, rec, note: text.startsWith("<system-note>"), text });
+			}
 		}
 	});
 	return out;
@@ -111,8 +116,9 @@ function items(records: readonly any[]): Item[] {
  *  the file does not hold exactly that conversation up to it. Tool-use ids and
  *  the order of assistant messages, tool results and user turns are compared; a
  *  run of user and system messages is one turn however it was written. A cut
- *  inside a record (results and a steering text in one record) or at a user
- *  message (where a run's end cannot be told) is refused. */
+ *  at a user message needs a record of the run that ends with its text; without
+ *  one, or inside a record (results and a steering text in one record), it is
+ *  refused. */
 export function forkCut(records: readonly any[], prefix: readonly Message[]): string {
 	const list = items(records);
 	const cache = new Map<string, string>();
@@ -125,9 +131,16 @@ export function forkCut(records: readonly any[], prefix: readonly Message[]): st
 		const m = prefix[p];
 		if (m.role === "user" || m.role === "system") {
 			if (list[j]?.k !== "u") throw unavailable("a user turn is missing from the session file");
+			const start = j;
 			while (list[j]?.k === "u") last = list[j++];
 			while (prefix[p + 1]?.role === "user" || prefix[p + 1]?.role === "system") p++;
-			if (p === prefix.length - 1) throw impossible("the cut is at a user message");
+			if (p === prefix.length - 1) {
+				const text = prefix[p].content.trim();
+				const at = list.slice(start, j).findLastIndex((i) => i.k === "u" && !!text && i.text.trimEnd().endsWith(text));
+				if (at < 0) throw impossible("the cut is at a user message the session file does not show");
+				j = start + at;
+				last = list[j++];
+			}
 		} else if (m.role === "assistant") {
 			if (!m.content && !(m.tool_calls ?? []).length) continue;
 			skipNotes();
@@ -149,6 +162,6 @@ export function forkCut(records: readonly any[], prefix: readonly Message[]): st
 	}
 	if (!last) throw unavailable("the session file holds no conversation");
 	const next = list[j];
-	if (last.k === "t" && next?.rec === last.rec && !(next.k === "u" && next.note)) throw impossible("the cut falls inside a record");
+	if (next?.rec === last.rec && !(next.k === "u" && next.note)) throw impossible("the cut falls inside a record");
 	return last.uuid;
 }
