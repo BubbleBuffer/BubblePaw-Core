@@ -1,3 +1,4 @@
+use super::history_match::{excerpt, query_terms};
 use super::history_record::{bounded_record, fits};
 use super::workspace::{string, unsigned, validate_fields};
 use anyhow::{Context, Result, bail, ensure};
@@ -7,7 +8,10 @@ use bubblepaw_core::{
     ToolDefinition, ToolRegistry, ToolResult,
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+};
 
 /// Session archive reads, including in read-only mode.
 pub fn register_history_tools(registry: &mut ToolRegistry, store: Store) -> Result<()> {
@@ -140,33 +144,6 @@ fn push_values(out: &mut String, value: &Value) {
     }
 }
 
-fn snippet(text: &str, terms: &[String]) -> Option<String> {
-    let lowercase = text.to_lowercase();
-    let offsets = terms
-        .iter()
-        .map(|term| lowercase.find(term))
-        .collect::<Option<Vec<_>>>()?;
-    let first = *offsets.iter().min()?;
-    // Unicode lowercasing can expand characters, so map the folded byte offset
-    // back to an original character rather than slicing by folded bytes.
-    let mut folded_bytes = 0;
-    let mut original_index: usize = 0;
-    for character in text.chars() {
-        let width = character.to_lowercase().map(char::len_utf8).sum::<usize>();
-        if folded_bytes + width > first {
-            break;
-        }
-        folded_bytes += width;
-        original_index += 1;
-    }
-    Some(
-        text.chars()
-            .skip(original_index.saturating_sub(100))
-            .take(300)
-            .collect(),
-    )
-}
-
 impl HistoryTool {
     fn execute(&self, context: &ToolContext, input: Value) -> Result<Value> {
         validate_fields(
@@ -262,32 +239,50 @@ impl HistoryTool {
             }
             "history_search" => {
                 let query = string(&input, "query")?;
-                let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-                ensure!(
-                    !terms.is_empty(),
-                    "query must contain at least one non-whitespace term"
-                );
+                let terms = query_terms(query)?;
                 let limit = count(&input, "limit")?;
                 let selected = selected_range(&input, task, &legacy, &chapters, &episodes)?;
-                let mut result = json!({"matches":[],"more":false});
+                let mut summaries = Vec::new();
+                let mut more = false;
+                for range in episodes.iter().rev().filter(|range| {
+                    selected.is_none_or(|(start, end)| range.from <= end && range.to >= start)
+                }) {
+                    ensure!(!context.cancellation.is_cancelled(), "cancelled");
+                    let text = format!("{}\n{}", range.episode.title, range.episode.summary);
+                    let Some(snippet) = excerpt(&text, &terms) else {
+                        continue;
+                    };
+                    if summaries.len() == limit {
+                        more = true;
+                        break;
+                    }
+                    summaries.push(json!({"id":range.episode.id,"title":range.episode.title,"from":range.from,"to":range.to,"snippet":snippet}));
+                }
+                let mut matches = VecDeque::new();
+                // Searches contain the words they look for, so they would find themselves.
+                let mut searches = HashSet::new();
                 let (start, end) = selected.unwrap_or((0, message_index.len().saturating_sub(1)));
                 let bounds = message_index.get(start).zip(message_index.get(end));
                 if let Some(((first, _), (last, _))) = bounds {
                     self.store.for_each_message_range_while(&context.session_id, *first, *last, |_, message| {
                     let index = indexes[message.id.as_str()];
                     ensure!(!context.cancellation.is_cancelled(), "cancelled");
+                    if context.model_message_id() == Some(message.id.as_str())
+                        || message.tool_call_id.as_ref().is_some_and(|id| searches.contains(id))
+                    {
+                        return Ok(true);
+                    }
                     let mut searchable = message.text().into_owned();
                     for call in &message.tool_calls {
-                        push_values(&mut searchable, &call.arguments);
+                        if call.name == self.name {
+                            searches.insert(call.id.clone());
+                        } else {
+                            push_values(&mut searchable, &call.arguments);
+                        }
                     }
-                    let Some(snippet) = snippet(&searchable, &terms) else {
+                    let Some(snippet) = excerpt(&searchable, &terms) else {
                         return Ok(true);
                     };
-                    let matches = result["matches"].as_array_mut().unwrap();
-                    if matches.len() >= limit {
-                        result["more"] = json!(true);
-                        return Ok(false);
-                    }
                     let legacy_chapter = legacy
                         .iter()
                         .find(|range| index >= range.from && index <= range.to)
@@ -301,17 +296,37 @@ impl HistoryTool {
                             .iter()
                             .find(|chapter| chapter.id == episode.chapter_id)
                     });
-                    matches.push(json!({"index":index,"message_id":message.id,"role":message.role,"chapter":legacy_chapter.map(|chapter| chapter.ordinal),"chapter_id":subject.map(|chapter| &chapter.id).or_else(|| legacy_chapter.map(|chapter| &chapter.id)),"chapter_description":subject.map(|chapter| chapter.description.as_deref().unwrap_or("open")).or_else(|| legacy_chapter.map(|chapter| chapter.title.as_str())),"episode_id":episode.map(|episode| &episode.id),"episode_title":episode.map(|episode| &episode.title),"snippet":snippet}));
-                    // Reserve the worst-case continuation flag while budgeting.
-                    result["more"] = json!(true);
-                    if !fits(&result)? {
-                        result["matches"].as_array_mut().unwrap().pop();
-                        return Ok(false);
+                    matches.push_back(json!({"index":index,"message_id":message.id,"role":message.role,"chapter":legacy_chapter.map(|chapter| chapter.ordinal),"chapter_id":subject.map(|chapter| &chapter.id).or_else(|| legacy_chapter.map(|chapter| &chapter.id)),"chapter_description":subject.map(|chapter| chapter.description.as_deref().unwrap_or("open")).or_else(|| legacy_chapter.map(|chapter| chapter.title.as_str())),"episode_id":episode.map(|episode| &episode.id),"episode_title":episode.map(|episode| &episode.title),"snippet":snippet}));
+                    if matches.len() > limit {
+                        matches.pop_front();
+                        more = true;
                     }
-                    result["more"] = json!(false);
                     Ok(true)
                 })?;
                 }
+                let mut result = json!({"matches":[],"summaries":[],"more":false});
+                // Taking turns keeps either list from using up the whole result.
+                let mut summaries = summaries.into_iter();
+                let mut matches = matches.into_iter().rev();
+                'fill: loop {
+                    let next = [("summaries", summaries.next()), ("matches", matches.next())];
+                    if next.iter().all(|(_, record)| record.is_none()) {
+                        break;
+                    }
+                    for (key, record) in next {
+                        let Some(record) = record else { continue };
+                        result[key].as_array_mut().unwrap().push(record);
+                        if !fits(&result)? {
+                            result[key].as_array_mut().unwrap().pop();
+                            more = true;
+                            break 'fill;
+                        }
+                    }
+                }
+                if result["summaries"].as_array().unwrap().is_empty() {
+                    result.as_object_mut().unwrap().remove("summaries");
+                }
+                result["more"] = json!(more);
                 Ok(result)
             }
             "history_read" => {
@@ -426,7 +441,7 @@ impl Tool for HistoryTool {
                 vec![],
             ),
             "history_search" => (
-                "Search session text and original tool arguments for all case-insensitive whitespace terms. Matches name covered episode and chapter, with snippets <=300 characters and more. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. Filters are mutually exclusive. limit defaults to 20, maximum 50.",
+                "Search session text and original tool arguments for all case-insensitive whitespace terms. Matches name covered episode and chapter, with snippets <=300 characters, newest first; more says that something was left out. The summaries of earlier parts are searched too and listed in summaries, with the message range they cover. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. Filters are mutually exclusive. limit defaults to 20, maximum 50.",
                 json!({"query":{"type":"string"},"chapter":chapter,"episode":identifier,"task":count,"limit":count}),
                 vec!["query"],
             ),
