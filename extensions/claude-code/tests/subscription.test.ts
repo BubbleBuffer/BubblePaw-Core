@@ -16,6 +16,7 @@ describe("child env", () => {
 		expect(env.PATH).toBe("/bin");
 		expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("0");
 		expect(env.DISABLE_AUTO_COMPACT).toBe("1");
+		expect(Number(env.CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE)).toBeGreaterThan(1_000_000);
 	});
 
 	test("without the host's key list the API key is still dropped", () => {

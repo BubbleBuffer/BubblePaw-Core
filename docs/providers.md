@@ -672,7 +672,7 @@ An extension that sets `summary_fork: true` in its `initialize` capabilities ans
 
 A Bun process on the Agent SDK and cc-session-io, following pi-claude-bridge:
 
-- Claude Code runs with no built-in tools, no setting sources, CLAUDE.md excluded, claude.ai MCP servers off, strict MCP config, auto-compaction off.
+- Claude Code runs with no built-in tools, no setting sources, CLAUDE.md excluded, claude.ai MCP servers off, strict MCP config, auto-compaction off. Its own size limit, which would refuse a request 23,000 tokens below the model's window, is raised out of the way: BubblePaw decides when to summarize, and the API refuses what is really too long.
 - The extension serves the request's tools to Claude Code from an in-process MCP server. A `tools/call` is parked; the step returns that tool call; the next `step` carries the result (as a tool message) and releases the parked call. Pairing uses Claude Code's `claudecode/toolUseId` metadata.
 - Session file sync from the cursor: append (reuse) or rebuild. Native assistant content (thinking, signatures, redacted thinking, text and tool-use order) is kept in `provider_state` and written back verbatim on rebuild (2026-10-13). Planned improvements, each behind a probe test: tail-only rebuilds, adopting records Claude Code wrote that the store lacks. Measure cache reads per step.
 - Summaries for compaction can run through the same extension as a one-turn, tool-less step.
