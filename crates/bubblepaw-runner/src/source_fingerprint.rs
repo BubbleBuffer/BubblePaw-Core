@@ -64,7 +64,7 @@ pub(crate) fn source_fingerprint() -> String {
         include_str!("../../bubblepaw-context/src/lcm_memory.rs"),
         include_str!("../../bubblepaw-context/src/lcm_render.rs"),
         include_str!("../../bubblepaw-context/src/lcm_tokens.rs"),
-        include_str!("../../bubblepaw-context/src/lcm_turns.rs"),
+        include_str!("../../bubblepaw-context/src/lcm_archive.rs"),
         include_str!("../../bubblepaw-context/src/summary_prompt.txt"),
         include_str!("episode_models.rs"),
         include_str!("episode_models_fork.rs"),

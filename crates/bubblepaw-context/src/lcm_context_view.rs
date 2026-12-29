@@ -68,13 +68,13 @@ impl LcmContext {
                 last_message_id: Some(ep.last_message_id.clone()),
             });
         }
+        let sizes = config.memory_sizes();
         let (lcm_text, span_ends) = render_memory(
             &snapshot.metadata,
             &memory_episodes,
             &mut |index| snapshot.message(index),
+            &sizes,
             config.user_message_budget(),
-            config.turn_notes_budget(),
-            config.turn_list_budget(),
             self.models.has_history_tools(session),
         )?;
         let created_at = episodes

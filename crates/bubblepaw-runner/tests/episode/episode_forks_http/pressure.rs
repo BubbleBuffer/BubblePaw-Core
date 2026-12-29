@@ -326,7 +326,7 @@ async fn configured_output_reservation_bounds_fork_when_no_request_limit_exists(
         ..Default::default()
     })?;
     let mut summary_input = input();
-    summary_input.target_tokens = 400;
+    summary_input.episode_tokens = 400;
     models(f.registry.clone(), Some(trace.clone()))?
         .summarize_fork(summary_input, captured)
         .await

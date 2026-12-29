@@ -304,8 +304,7 @@ impl EpisodeModels for HttpEpisodeModels {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
                 "session_id":input.session_id}));
         }
-        let system =
-            fork_requests::summary_instructions(&input, self.history_tools_for(&input.session_id));
+        let system = fork_requests::summary_instructions(&input);
         let user = format!("SPAN TO SUMMARIZE:\n{}\n\n{SUMMARY_CLOSE}", input.span_text);
         let response = self
             .chat(

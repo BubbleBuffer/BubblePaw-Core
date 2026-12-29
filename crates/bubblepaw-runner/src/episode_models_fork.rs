@@ -79,7 +79,7 @@ pub(super) async fn summarize_fork_attempt(
         fork.last_message_id,
         delivery.instruction(),
         mapping,
-        summary_instructions(prompt, models.history_tools_for(session_id))
+        summary_instructions(prompt)
     );
     let return_control = format!(
         "HOST SUMMARY RETURN CONTROL (not a user request). Return the span summary for {}..{} now. {}",
@@ -373,16 +373,6 @@ fn refuse_tool_calls(request: &mut ModelRequest, session: &str, response: ModelR
         });
     }
 }
-/// The span memory prompt with its size limits, retrieval availability, prior-summary rule, and optional focus.
-pub(super) fn summary_instructions(input: &SummaryInput, has_history_tools: bool) -> String {
-    let limit = crate::lcm::summary_limit_tokens(input.target_tokens);
-    crate::lcm::render_summary_prompt(
-        input.target_tokens,
-        limit,
-        has_history_tools,
-        input.has_prior_summaries,
-        &input.turns,
-        &input.rules,
-        input.focus.as_deref(),
-    )
+pub(super) fn summary_instructions(input: &SummaryInput) -> String {
+    crate::lcm::render_summary_prompt(input)
 }

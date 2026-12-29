@@ -1,24 +1,22 @@
 //! Single-stage LCM configuration, cut planning, verbatim user extraction, and the summary prompt.
 
-use crate::lcm_tokens::{text_tokens, token_excerpt};
+use crate::{
+    episode_models::SummaryInput,
+    lcm_archive::MemorySizes,
+    lcm_tokens::{text_tokens, token_excerpt},
+};
 use anyhow::{Result, ensure};
 use bubblepaw_ai::{Message, MessageOrigin, Role, is_typed_user};
 use bubblepaw_core::{config_schema::RESTART, config_section};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, sync::OnceLock, time::Duration};
 
 pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
-pub const MIN_SUMMARY_TARGET_TOKENS: usize = 1_500;
-pub const MAX_SUMMARY_TARGET_TOKENS: usize = 5_000;
 
 pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
 
-pub const HISTORY_RETRIEVAL_WITH_TOOLS: &str = "History lookup: history_read and history_search are available, so the next agent can retrieve original messages and tool results using their exact source message and tool-call IDs.";
-
-pub const HISTORY_RETRIEVAL_WITHOUT_TOOLS: &str = "History lookup: history retrieval tools are not available to the next agent, so it cannot inspect earlier messages by ID. Treat source/call IDs as compact provenance labels only, and include the actual values, rules, definitions, snippets and working details needed to continue inside this summary.";
-
-pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. Original messages remain available through the history_search and history_read tools. Retrieve only when a needed detail is missing, ambiguous or conflicting, or original wording is required; a fact being summarized does not itself require a lookup.";
+pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. It is shortened and covers only what came before the messages below, which are newer. It keeps the gist and pointers like [E3, messages 40-52], not every exact error, command, number or earlier version. When you need something about earlier work that is not stated here exactly, or two notes differ, open the episode or messages with history_read, or find them with history_search, before you answer or act on it. A file in the workspace does not tell you what the user said.";
 
 /// Follows the runtime inventory after an applied compaction, so the last thing
 /// the model reads is to go on and not a status line that invites a recap.
@@ -44,7 +42,7 @@ config_section! {
     #[serde(default)]
     pub struct LcmConfig {
         pub summary_input: EpisodeSummaryInput => RESTART,
-        /// Target tokens per span summary; 0 scales as `clamp(span_tokens / 40, 1500, 5000)`.
+        /// Target tokens per episode; 0 uses the window's memory size.
         pub summary_target_tokens: usize => RESTART,
         /// 0 retains complete tool results/arguments in span-only input; positive values budget lossy excerpts.
         pub tool_evidence_tokens: usize => RESTART,
@@ -126,17 +124,12 @@ impl SummaryConfig {
         (self.usable_window() / 8).max(2_000)
     }
 
-    /// Room for turns shown with their notes: an eighth of the window, at most
-    /// 16,000. Like the others it leaves out `pressure_tokens`, so a rebuild
-    /// renders the same bytes.
-    pub fn turn_notes_budget(&self) -> usize {
-        (self.usable_window() / 8).min(16_000)
-    }
-
-    /// Room for finished turns: an eighth of the window, at most 8,000. Like
-    /// the others it leaves out `pressure_tokens`, so a rebuild renders the same bytes.
-    pub fn turn_list_budget(&self) -> usize {
-        (self.usable_window() / 8).min(8_000)
+    pub fn memory_sizes(&self) -> MemorySizes {
+        let mut sizes = MemorySizes::for_window(self.usable_window());
+        if self.lcm.summary_target_tokens > 0 {
+            sizes.episode = self.lcm.summary_target_tokens;
+        }
+        sizes
     }
 }
 
@@ -166,21 +159,6 @@ pub fn now() -> String {
 pub struct VerbatimUsers {
     pub entries: Vec<(String, String)>,
     pub omitted: usize,
-}
-
-/// Target summary tokens for a span: honors positive explicit targets, else
-/// scales as `span_tokens / 40` clamped to `[1_500, 5_000]`.
-pub fn summary_target_tokens(span_tokens: usize, configured_target: usize) -> usize {
-    if configured_target > 0 {
-        configured_target
-    } else {
-        (span_tokens / 40).clamp(MIN_SUMMARY_TARGET_TOKENS, MAX_SUMMARY_TARGET_TOKENS)
-    }
-}
-
-/// Upper semantic token bound `target + target / 3`.
-pub fn summary_limit_tokens(target: usize) -> usize {
-    target.saturating_add(target / 3)
 }
 
 /// Effective raw tail kept during automatic compaction: `min(raw_tail_tokens, threshold / 4)`.
@@ -240,7 +218,7 @@ pub fn plan_cut(
         if let Some(last_user) = history.iter().rposition(is_typed_user) {
             limit = limit.max(last_user);
         }
-        let cut = complete_prefix_end(history, limit);
+        let cut = before_fresh_request(history, complete_prefix_end(history, limit), prev_end);
         return (cut > prev_end).then_some(cut);
     }
     let mut cut = complete_prefix_end(history, limit);
@@ -248,7 +226,16 @@ pub fn plan_cut(
     if cut <= prev_end || kept_tokens >= threshold {
         cut = complete_prefix_end(history, history.len());
     }
+    cut = before_fresh_request(history, cut, prev_end);
     (cut > prev_end).then_some(cut)
+}
+
+/// A request the model has not acted on yet stays in the live chat.
+fn before_fresh_request(history: &[Message], mut cut: usize, prev_end: usize) -> usize {
+    while cut > 0 && cut < history.len() && is_typed_user(&history[cut - 1]) && cut - 1 > prev_end {
+        cut -= 1;
+    }
+    cut
 }
 
 /// Smallest complete prefix end `>= limit`: a tool group that straddles `limit`
@@ -335,7 +322,7 @@ pub fn shrink_cut_for_fork(
     if limit <= prev_end || limit >= cut {
         return None;
     }
-    let shrunk = complete_prefix_end(history, limit);
+    let shrunk = before_fresh_request(history, complete_prefix_end(history, limit), prev_end);
     if shrunk <= prev_end || shrunk >= cut {
         return None;
     }
@@ -392,34 +379,116 @@ fn longest_within(lengths: impl Iterator<Item = usize>, budget: usize) -> usize 
     usize::MAX
 }
 
-/// Render the single-stage LCM summary system prompt.
-pub fn render_summary_prompt(
-    target: usize,
-    limit: usize,
-    has_history_tools: bool,
-    has_prior_summaries: bool,
-    turns: &str,
-    rules: &str,
-    focus: Option<&str>,
-) -> String {
-    let retrieval = if has_history_tools {
-        HISTORY_RETRIEVAL_WITH_TOOLS
+fn prompt_template() -> &'static [String; 4] {
+    static TEMPLATE: OnceLock<[String; 4]> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        // A Windows checkout can hold CRLF line ends.
+        let prompt = SUMMARY_PROMPT.replace("\r\n", "\n");
+        let (base, rest) = prompt.split_once("@@ running\n").unwrap();
+        let (running, rest) = rest.split_once("@@ archive_task\n").unwrap();
+        let (task, form) = rest.split_once("@@ archive_form\n").unwrap();
+        [
+            base,
+            running.trim_end_matches('\n'),
+            task.trim_end_matches('\n'),
+            form,
+        ]
+        .map(str::to_owned)
+    })
+}
+
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let key = &rest[start + 1..start + end];
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+            out.push_str(value);
+        } else {
+            out.push_str(&rest[start..start + end + 1]);
+        }
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+pub fn render_summary_prompt(input: &SummaryInput) -> String {
+    let [base, running_tpl, task_tpl, form_tpl] = prompt_template();
+    let first = input.first.to_string();
+    let last = input.last.to_string();
+    let episode = input.episode.to_string();
+    let episode_tokens = input.episode_tokens.to_string();
+    let list_tokens = input.list_tokens.to_string();
+    let running = if input.running {
+        fill(running_tpl, &[("{last}", &last)])
     } else {
-        HISTORY_RETRIEVAL_WITHOUT_TOOLS
+        String::new()
     };
-    let prior_note = if has_prior_summaries {
-        "The notes of earlier summaries of the same running turn stay visible, so do not repeat unchanged facts from them; say so when an update replaces an earlier fact."
+    let has_archive = !input.leaving.trim().is_empty();
+    let archive_task = if has_archive {
+        let archive = if input.archive.trim().is_empty() {
+            "(empty)"
+        } else {
+            input.archive.trim()
+        };
+        let archive_tokens = input.archive_tokens.to_string();
+        let leaving_text = if input.leaving_text.is_empty() {
+            "The leaving episodes stand in the memory above under their numbers.".to_owned()
+        } else {
+            format!(
+                "Leaving episodes that are not in the memory above:\n{}",
+                input.leaving_text
+            )
+        };
+        fill(
+            task_tpl,
+            &[
+                ("{leaving}", input.leaving.trim()),
+                ("{archive_tokens}", &archive_tokens),
+                ("{archive}", archive),
+                ("{leaving_text}", &leaving_text),
+            ],
+        )
     } else {
-        "Record all durable standing facts established in this span."
+        String::new()
     };
-    let mut prompt = SUMMARY_PROMPT
-        .replace("{target}", &target.to_string())
-        .replace("{limit}", &limit.to_string())
-        .replace("{retrieval}", retrieval)
-        .replace("{prior_note}", prior_note)
-        .replace("{turns}", turns)
-        .replace("{rules}", if rules.is_empty() { "none" } else { rules });
-    if let Some(focus) = focus.map(str::trim).filter(|text| !text.is_empty()) {
+    let archive_form = if has_archive { form_tpl } else { "" };
+    let users = if input.users.trim().is_empty() {
+        "(none)"
+    } else {
+        input.users.trim()
+    };
+    let list = if input.list.trim().is_empty() {
+        "(empty)"
+    } else {
+        input.list.trim()
+    };
+    let mut prompt = fill(
+        base,
+        &[
+            ("{first}", &first),
+            ("{last}", &last),
+            ("{users}", users),
+            ("{episode}", &episode),
+            ("{episode_tokens}", &episode_tokens),
+            ("{list_tokens}", &list_tokens),
+            ("{list}", list),
+            ("{running}", &running),
+            ("{archive_task}", &archive_task),
+            ("{archive_form}", &archive_form),
+        ],
+    );
+    if let Some(focus) = input
+        .focus
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
         prompt.push_str(&format!(
             "\n\nFor this manual compaction, preserve the details needed for this user focus while retaining the summary requirements above:\n{focus}"
         ));

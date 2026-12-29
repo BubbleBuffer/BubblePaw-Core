@@ -16,12 +16,19 @@ pub struct SummaryInput {
     /// Extra instruction for this explicit compaction only.
     pub focus: Option<String>,
     pub span_text: String,
-    pub target_tokens: usize,
-    pub has_prior_summaries: bool,
-    /// The turns this span touches, one line per turn.
-    pub turns: String,
-    /// The rules carried over from the previous summaries, or empty.
-    pub rules: String,
+    pub first: usize,
+    pub last: usize,
+    pub users: String,
+    pub episode: usize,
+    pub episode_tokens: usize,
+    pub list_tokens: usize,
+    pub list: String,
+    pub running: bool,
+    pub leaving: String,
+    /// Leaving episodes the model does not see in its own context.
+    pub leaving_text: String,
+    pub archive_tokens: usize,
+    pub archive: String,
 }
 
 #[derive(Clone)]

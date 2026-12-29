@@ -30,84 +30,86 @@ fn episode_error_usage_preserves_classification_publication_and_all_billing_fiel
 }
 
 #[test]
-fn summary_prompt_substitutes_targets_and_includes_standing_facts() {
-    let input = SummaryInput {
-        focus: None,
-        session_id: "s".into(),
-        span_text: String::new(),
-        target_tokens: 1500,
-        has_prior_summaries: false,
-        turns: String::new(),
-        rules: String::new(),
-    };
-    let rendered = fork_requests::summary_instructions(&input, false);
-    let head = crate::lcm::SUMMARY_PROMPT
-        .replace("\r\n", "\n")
-        .split("{turns}")
-        .next()
-        .unwrap()
-        .to_owned();
-    assert!(rendered.replace("\r\n", "\n").starts_with(&head));
-    assert!(
-        rendered.contains("about 1500 tokens")
-            && rendered.contains("at most 2000 tokens")
-            && !rendered.contains("{limit}")
-            && !rendered.contains("{retrieval}")
-            && !rendered.contains("{prior_note}")
-            && !rendered.contains("{turns}")
-            && !rendered.contains("{rules}")
-    );
-}
-
-#[test]
-fn summary_prompt_preserves_prior_summary_boundary_and_focus() {
+fn summary_prompt_substitutes_episode_values_and_optional_blocks() {
     let input = SummaryInput {
         focus: Some("preserve auth details".into()),
         session_id: "s".into(),
-        span_text: String::new(),
-        target_tokens: 3000,
-        has_prior_summaries: true,
-        turns: "- Turn 3, messages 4-9: \"fix auth\"".into(),
-        rules: "- [turn 1] never push".into(),
+        span_text: "span work".into(),
+        first: 10,
+        last: 20,
+        users: "- (message 10) Fix auth".into(),
+        episode: 3,
+        episode_tokens: 1500,
+        list_tokens: 300,
+        list: "- never push".into(),
+        running: true,
+        leaving: "1-2".into(),
+        leaving_text: "## Episode 1 (messages 0-9): Auth".into(),
+        archive_tokens: 750,
+        archive: "### Auth\n- old rule [E1, messages 2-3]".into(),
     };
-    let rendered = fork_requests::summary_instructions(&input, false);
-    assert!(rendered.contains("notes of earlier summaries of the same running turn stay visible"));
-    assert!(rendered.contains("- [turn 1] never push"));
-    assert!(rendered.contains("- Turn 3, messages 4-9: \"fix auth\""));
-    assert!(rendered.contains("preserve auth details"));
+    let rendered = fork_requests::summary_instructions(&input);
+    for expected in [
+        "Messages 10-20 are leaving the live context",
+        "- (message 10) Fix auth",
+        "Write episode 3, at most about 1500 tokens",
+        "The request at message 20 is still being worked on",
+        "at most about 300 tokens",
+        "The list so far:\n- never push",
+        "3. Episodes 1-2 leave the context now",
+        "at most about 750 tokens",
+        "The index so far:\n### Auth\n- old rule [E1, messages 2-3]",
+        "not in the memory above:\n## Episode 1 (messages 0-9): Auth",
+        "=== ARCHIVE ===\n<the whole index>",
+        "=== STILL APPLIES ===\n<the whole list, or unchanged>",
+        "preserve auth details",
+    ] {
+        assert!(rendered.contains(expected), "missing {expected}");
+    }
+    for placeholder in [
+        "{first}",
+        "{last}",
+        "{users}",
+        "{episode}",
+        "{episode_tokens}",
+        "{list_tokens}",
+        "{list}",
+        "{running}",
+        "{leaving}",
+        "{leaving_text}",
+        "{archive_tokens}",
+        "{archive}",
+    ] {
+        assert!(!rendered.contains(placeholder), "left {placeholder}");
+    }
 }
 
 #[test]
-fn summary_prompt_gates_history_lookup_promise_on_tool_presence() {
+fn summary_prompt_omits_archive_and_running_blocks_when_not_needed() {
     let input = SummaryInput {
         focus: None,
         session_id: "s".into(),
         span_text: String::new(),
-        target_tokens: 3000,
-        has_prior_summaries: false,
-        turns: String::new(),
-        rules: String::new(),
+        first: 0,
+        last: 1,
+        users: String::new(),
+        episode: 1,
+        episode_tokens: 3000,
+        list_tokens: 450,
+        list: String::new(),
+        running: false,
+        leaving: String::new(),
+        leaving_text: String::new(),
+        archive_tokens: 1050,
+        archive: String::new(),
     };
-    let with_tools = fork_requests::summary_instructions(&input, true);
-    assert!(with_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITH_TOOLS));
-    assert!(with_tools.contains("history_read and history_search are available"));
-    assert!(!with_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
-
-    let without_tools = fork_requests::summary_instructions(&input, false);
-    for rendered in [&with_tools, &without_tools] {
-        for placeholder in [
-            "{retrieval}",
-            "{target}",
-            "{limit}",
-            "{prior_note}",
-            "{turns}",
-            "{rules}",
-        ] {
-            assert!(!rendered.contains(placeholder), "left {placeholder}");
-        }
-    }
-    assert!(without_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITHOUT_TOOLS));
-    assert!(without_tools.contains("history retrieval tools are not available"));
-    assert!(!without_tools.contains("can retrieve the originals"));
-    assert!(!without_tools.contains(crate::lcm::HISTORY_RETRIEVAL_WITH_TOOLS));
+    let rendered = fork_requests::summary_instructions(&input);
+    assert!(rendered.contains("What the user typed in this part"));
+    assert!(rendered.contains("\n(none)\n"));
+    assert!(rendered.contains("The list so far:\n(empty)\n"));
+    assert!(!rendered.contains("still being worked on"));
+    assert!(!rendered.contains("leave the context now"));
+    assert!(!rendered.contains("=== ARCHIVE ==="));
+    assert!(!rendered.contains("For this manual compaction"));
+    assert!(rendered.ends_with("=== STILL APPLIES ===\n<the whole list, or unchanged>\n"));
 }

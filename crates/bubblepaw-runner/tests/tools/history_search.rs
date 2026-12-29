@@ -117,10 +117,10 @@ impl Fixture {
         .unwrap();
         id
     }
-    async fn search(&self, input: Value) -> Value {
+    async fn call(&self, name: &str, input: Value) -> Value {
         let r = self
             .registry
-            .get_host("history_search")
+            .get_host(name)
             .unwrap()
             .invoke(crate::test_support::ctx(&self.session), input)
             .await
@@ -128,6 +128,18 @@ impl Fixture {
         assert!(!r.is_error && !r.pending);
         assert_budget(&r.body(), 9_000);
         serde_json::from_str(&r.body()).unwrap()
+    }
+    async fn err(&self, name: &str, input: Value) -> String {
+        self.registry
+            .get_host(name)
+            .unwrap()
+            .invoke(crate::test_support::ctx(&self.session), input)
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+    async fn search(&self, input: Value) -> Value {
+        self.call("history_search", input).await
     }
 }
 
@@ -186,6 +198,8 @@ async fn search_returns_summaries_and_filters_them_by_range() {
     let summaries = result["summaries"].as_array().unwrap();
     assert_eq!(summaries.len(), 2);
     assert!(summaries[0]["id"] == ep2 && summaries[1]["id"] == ep1);
+    assert_eq!(summaries[0]["episode"], 2);
+    assert_eq!(summaries[1]["episode"], 1);
     assert!(summaries[1]["title"] == "Early episode");
     assert_eq!(summaries[1]["from"], 0);
     assert_eq!(summaries[1]["to"], 1);
@@ -204,8 +218,144 @@ async fn search_returns_summaries_and_filters_them_by_range() {
     let summaries = filtered["summaries"].as_array().unwrap();
     assert_eq!(summaries.len(), 1);
     assert!(summaries[0]["id"] == ep2);
+    assert_eq!(summaries[0]["episode"], 2);
     let omitted = f.search(json!({"query": "early only", "task": 1})).await;
     assert!(omitted.get("summaries").is_none());
+}
+
+#[tokio::test]
+async fn episode_number_forms_open_the_same_episode_as_its_id() {
+    let f = Fixture::new();
+    let first: Vec<_> = (0..2).map(|i| f.msg(&format!("first {i}"))).collect();
+    let _first_id = f.episode(1, &first, "First", "one");
+    let second: Vec<_> = (0..2).map(|i| f.msg(&format!("payload {i}"))).collect();
+    let second_id = f.episode(2, &second, "Second", "two");
+    let by_id = f.call("history_read", json!({"episode": second_id})).await;
+    let indices: Vec<_> = by_id["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(indices, vec![2, 3]);
+    for form in [json!(2), json!("2"), json!("E2")] {
+        assert_eq!(
+            f.call("history_read", json!({"episode": form.clone()}))
+                .await,
+            by_id
+        );
+        let search = f.search(json!({"query": "payload", "episode": form})).await;
+        assert!(search.get("summaries").is_none());
+        let matches = search["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 2);
+        assert!(matches.iter().all(|m| m["episode"] == 2));
+    }
+    let error = f.err("history_read", json!({"episode": 3})).await;
+    assert!(error.contains('1') && error.contains('2'), "{error}");
+}
+
+#[tokio::test]
+async fn episode_read_returns_summary_before_messages() {
+    let f = Fixture::new();
+    let messages: Vec<_> = (0..2).map(|i| f.msg(&format!("detail {i}"))).collect();
+    f.episode(1, &messages, "Title", "stored summary");
+    let result = f.call("history_read", json!({"episode": 1})).await;
+    assert_eq!(
+        result["summary"],
+        json!({"title": "Title", "text": "stored summary"})
+    );
+    assert_eq!(result["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(result["messages"][0]["index"], 0);
+    assert!(result["note"].is_null());
+}
+
+#[tokio::test]
+async fn oversized_summary_returns_alone_with_a_note_to_messages() {
+    let f = Fixture::new();
+    let messages: Vec<_> = (0..2).map(|i| f.msg(&format!("m{i}"))).collect();
+    let summary = " ".repeat(61_300);
+    f.episode(1, &messages, "Ep 1", &summary);
+    let result = f.call("history_read", json!({"episode": 1})).await;
+    assert_eq!(result["summary"]["title"], "Ep 1");
+    assert_eq!(
+        result["summary"]["text"].as_str().unwrap().chars().count(),
+        61_300
+    );
+    assert!(result["messages"].as_array().unwrap().is_empty());
+    assert_eq!(result["next"], 0);
+    assert!(
+        result["note"]
+            .as_str()
+            .unwrap()
+            .contains("messages begin at index 0")
+    );
+}
+
+#[tokio::test]
+async fn view_frontier_skips_visible_messages_but_not_summarized_ones() {
+    let f = Fixture::new();
+    let early: Vec<_> = (0..2).map(|_| f.msg("shared token")).collect();
+    f.episode(1, &early, "Early", "remembered token");
+    let frontier = f.store.message_seq(&f.session, &early[1].id).unwrap();
+    let late: Vec<_> = (0..2).map(|_| f.msg("shared token late")).collect();
+    f.episode(2, &late, "Late", "stored token");
+    f.store
+        .save_context_view(&bubblepaw_core::ContextView {
+            session_id: f.session.clone(),
+            frontier: Some(frontier),
+            system_prompt: String::new(),
+            prefix: Vec::new(),
+            masked_tool_output_ids: Vec::new(),
+            clipped_tool_call_ids: Vec::new(),
+            created_at: "2026-10-06T00:00:00Z".into(),
+            threshold: 1,
+            budget: 1,
+            tokens: 0,
+            blocks: Vec::new(),
+            blocks_estimated: true,
+        })
+        .unwrap();
+    let result = f.search(json!({"query": "shared token"})).await;
+    let indices: Vec<_> = result["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(indices, vec![1, 0]);
+    assert!(
+        result["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["episode"] == 1)
+    );
+    assert_eq!(
+        result["not_searched"],
+        "messages 2 and later are still in your context"
+    );
+    let selected = f
+        .search(json!({"query": "shared token", "episode": 2}))
+        .await;
+    let indices: Vec<_> = selected["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(indices, vec![3, 2]);
+    assert!(selected.get("not_searched").is_none());
+    let summaries = f.search(json!({"query": "stored token"})).await;
+    assert_eq!(summaries["summaries"][0]["episode"], 2);
+}
+
+#[tokio::test]
+async fn excerpt_centers_on_the_rarest_word() {
+    let f = Fixture::new();
+    f.msg(&format!("{}rareword", "common ".repeat(200)));
+    let result = f.search(json!({"query": "common rareword"})).await;
+    let snippet = result["matches"][0]["snippet"].as_str().unwrap();
+    assert!(snippet.contains("rareword"), "{snippet}");
 }
 
 #[tokio::test]

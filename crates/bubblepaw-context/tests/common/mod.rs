@@ -178,9 +178,10 @@ impl Provider for MockProvider {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ScriptOutcome {
     Ok(&'static str),
+    Full(String),
     ForkImpossible,
     FatalError(&'static str),
 }
@@ -231,6 +232,33 @@ impl RecordingModels {
                 },
                 reasoning: None,
             }),
+            ScriptOutcome::Full(text) => {
+                let title = text
+                    .lines()
+                    .next()
+                    .unwrap_or("Summary")
+                    .trim()
+                    .trim_start_matches('#')
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect::<String>();
+                Ok(SummaryResult {
+                    title: if title.is_empty() {
+                        "Summary".into()
+                    } else {
+                        title
+                    },
+                    summary: text,
+                    model: "mock/summary".into(),
+                    usage: Usage {
+                        input_tokens: 200,
+                        output_tokens: 30,
+                        ..Default::default()
+                    },
+                    reasoning: None,
+                })
+            }
             ScriptOutcome::ForkImpossible => {
                 let mut err = ProviderError::new(
                     ProviderErrorKind::Fatal,

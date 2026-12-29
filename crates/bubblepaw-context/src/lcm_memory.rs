@@ -1,14 +1,17 @@
-//! The `<harness kind="lcm_memory">` message: stored summaries, the older the shorter.
-use crate::lcm::{HISTORY_RETRIEVAL_INSTRUCTION, extract_verbatim_users, is_verbatim_user};
-use crate::lcm_tokens::{text_tokens, token_excerpt};
-use crate::lcm_turns::{Turn, covered_turns, parse_summary, standing_rules, turns};
+//! The `<harness kind="lcm_memory">` message: archive, recent episodes and the standing list.
+use crate::{
+    lcm::{HISTORY_RETRIEVAL_INSTRUCTION, extract_verbatim_users, is_verbatim_user},
+    lcm_archive::{self, EpisodeSummary, MemorySizes},
+    lcm_tokens::text_tokens,
+};
 use anyhow::Result;
 use bubblepaw_ai::{Message, Role};
 use bubblepaw_core::ContextEpisode;
 
-/// Stands in for a result the model did not write.
-const EXCERPT_TOKENS: usize = 200;
 const OPENING: &str = "<harness kind=\"lcm_memory\">\n";
+const ARCHIVE_HEADING: &str =
+    "## Index of earlier episodes (abridged; open an episode or its messages for exact details)";
+const LIST_HEADING: &str = "## What the user said that still applies";
 
 /// A stored summary and the messages `start..end` it covers.
 pub struct MemoryEpisode<'a> {
@@ -17,177 +20,180 @@ pub struct MemoryEpisode<'a> {
     pub end: usize,
 }
 
-/// How much of a section is shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Level {
-    Notes,
-    Result,
-    Dropped,
-}
-
-struct Section {
-    episode: usize,
-    /// `Turn 7`, or `Turns 3-7` for an old summary that covers several.
-    name: String,
-    title: String,
-    result: String,
-    notes: String,
-    range: (usize, usize),
-    turn_range: (usize, usize),
-    level: Level,
-}
-
-impl Section {
-    fn render(&self) -> String {
-        let heading = format!(
-            "{} (messages {}-{}): {}",
-            self.name,
-            self.range.0,
-            self.range.1 - 1,
-            self.title
-        );
-        match self.level {
-            Level::Dropped => String::new(),
-            Level::Result if self.result.is_empty() => {
-                format!(
-                    "## {heading}\n{}",
-                    token_excerpt(&self.notes, EXCERPT_TOKENS)
-                )
-            }
-            Level::Result => format!("## {heading}\n{}", self.result),
-            Level::Notes if self.result.is_empty() => format!("## {heading}\n{}", self.notes),
-            Level::Notes => format!("## {heading}\n{}\n\n{}", self.result, self.notes),
-        }
+impl EpisodeSummary for MemoryEpisode<'_> {
+    fn summary(&self) -> &str {
+        &self.episode.summary
+    }
+    fn title(&self) -> &str {
+        &self.episode.title
+    }
+    fn ordinal(&self) -> usize {
+        self.episode.ordinal
+    }
+    fn rendered(&self) -> String {
+        render_episode(self)
     }
 }
 
-/// Render the stored summaries into the text of the memory message, with the
-/// exclusive byte end of each episode's part. Turn sections fade from newest to
-/// oldest: the newest always shows its notes; following sections show notes
-/// while the rendered notes fit `notes_budget`, then title and result while the
-/// rendered results fit `turn_list_budget`, then are dropped. The rules, the
-/// newest section and the running request always stay.
+pub(crate) fn render_episode(item: &MemoryEpisode<'_>) -> String {
+    let parsed = lcm_archive::parse(&item.episode.summary, &item.episode.title);
+    format!(
+        "## Episode {} (messages {}-{}): {}\n{}",
+        item.episode.ordinal,
+        item.start,
+        item.end.saturating_sub(1),
+        parsed.title,
+        parsed.episode
+    )
+}
+
+struct Turn {
+    first: usize,
+    end: usize,
+}
+
+fn turns(messages: &[Message]) -> Vec<Turn> {
+    let mut starts = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if is_verbatim_user(message) && (starts.is_empty() || after_answer(&messages[..index])) {
+            starts.push(if starts.is_empty() { 0 } else { index });
+        }
+    }
+    if starts.is_empty() && !messages.is_empty() {
+        starts.push(0);
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(position, &first)| Turn {
+            first,
+            end: starts.get(position + 1).copied().unwrap_or(messages.len()),
+        })
+        .collect()
+}
+
+pub(crate) fn running_span(metadata: &[Message], cut: usize) -> bool {
+    turns(metadata)
+        .iter()
+        .any(|turn| turn.first < cut && cut < turn.end)
+}
+
+fn after_answer(earlier: &[Message]) -> bool {
+    earlier
+        .iter()
+        .rev()
+        .find(|message| {
+            matches!(message.role, Role::Assistant | Role::Tool) || is_verbatim_user(message)
+        })
+        .is_some_and(|message| message.role == Role::Assistant)
+}
+
+/// Render the archive, the visible episodes, the standing list and the running request.
 pub fn render_memory(
     metadata: &[Message],
     episodes: &[MemoryEpisode<'_>],
     load: &mut dyn FnMut(usize) -> Result<Message>,
+    sizes: &MemorySizes,
     user_budget: usize,
-    notes_budget: usize,
-    turn_list_budget: usize,
     has_history_tools: bool,
 ) -> Result<(String, Vec<usize>)> {
-    let turns = turns(metadata);
-    let rules = standing_rules(episodes.iter().map(|item| item.episode.summary.as_str()));
+    let archive =
+        lcm_archive::current_archive(episodes).filter(|(_, text)| !text.trim().is_empty());
+    let list = lcm_archive::current_list(episodes);
     let covered = episodes.last().map_or(0, |item| item.end);
-    let running = running_request(metadata, &turns, covered, load, user_budget)?;
-    let mut sections = sections(&turns, episodes);
-    fade(&mut sections, notes_budget, turn_list_budget);
-    Ok(render(
-        &sections,
-        &rules,
-        running.as_deref(),
-        episodes.len(),
-        has_history_tools,
-    ))
-}
-
-fn sections(turns: &[Turn], episodes: &[MemoryEpisode<'_>]) -> Vec<Section> {
-    let mut sections: Vec<Section> = Vec::new();
-    for (episode, item) in episodes.iter().enumerate() {
-        let covered = covered_turns(turns, item.start, item.end);
-        let mut summary = parse_summary(&item.episode.summary, &item.episode.title);
-        summary.place(&covered);
-        for section in summary.sections {
-            let turn = &turns[section.turn - 1];
-            let mut range = (turn.first.max(item.start), turn.end.min(item.end));
-            let mut name = format!("Turn {}", section.turn);
-            let mut turn_range = (section.turn, section.turn);
-            if summary.old_format {
-                range = (item.start, item.end);
-                turn_range = (*covered.start(), *covered.end());
-                if covered.start() < covered.end() {
-                    name = format!("Turns {}-{}", covered.start(), covered.end());
-                }
+    let running = running_request(metadata, covered, load, user_budget)?;
+    let visible = episodes
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            archive
+                .as_ref()
+                .is_none_or(|(through, _)| item.episode.ordinal > *through)
+        })
+        .collect::<Vec<_>>();
+    let rendered = visible
+        .iter()
+        .map(|(index, item)| (*index, render_episode(item)))
+        .collect::<Vec<_>>();
+    let tokens = rendered
+        .iter()
+        .map(|(_, text)| text_tokens(text))
+        .collect::<Vec<_>>();
+    let total: usize = tokens.iter().sum();
+    let mut first_shown = 0;
+    let mut hidden = None;
+    if total > sizes.recent.saturating_add(sizes.episode) && rendered.len() > 1 {
+        first_shown = rendered.len() - 1;
+        let mut used = tokens[first_shown];
+        while first_shown > 0 {
+            let next = tokens[first_shown - 1];
+            if used.saturating_add(next) > sizes.recent {
+                break;
             }
-            sections.push(Section {
-                episode,
-                name,
-                title: section.title,
-                result: section.result,
-                notes: section.notes,
-                range,
-                turn_range,
-                level: Level::Notes,
+            used += next;
+            first_shown -= 1;
+        }
+        if first_shown > 0 {
+            let first = visible[0].1.episode.ordinal;
+            let last = visible[first_shown - 1].1.episode.ordinal;
+            hidden = Some(if first == last {
+                format!("Episode {first} is not shown here; history_read opens it.")
+            } else {
+                format!("Episodes {first}-{last} are not shown here; history_read opens them.")
             });
         }
     }
-    sections
-}
-
-/// Set each section's level from newest to oldest: notes while they fit
-/// `notes_budget`, then results while they fit `list_budget`, then dropped.
-fn fade(sections: &mut [Section], notes_budget: usize, list_budget: usize) {
-    let mut notes_used = 0usize;
-    let mut results_used = 0usize;
-    let mut results = false;
-    let mut dropping = false;
-    for (newest, section) in sections.iter_mut().rev().enumerate() {
-        if dropping {
-            section.level = Level::Dropped;
+    let mut out = String::from(OPENING);
+    let mut ends = vec![0; episodes.len()];
+    if let Some((through, text)) = &archive {
+        push_block(&mut out, &format!("{ARCHIVE_HEADING}\n{}", text.trim()));
+        let archive_end = out.len();
+        for (index, item) in episodes.iter().enumerate() {
+            if item.episode.ordinal <= *through {
+                ends[index] = archive_end;
+            }
+        }
+    }
+    if let Some(line) = &hidden {
+        push_block(&mut out, line);
+        let hidden_end = out.len();
+        for (index, _) in &visible[..first_shown] {
+            ends[*index] = hidden_end;
+        }
+    }
+    for (position, (index, text)) in rendered.iter().enumerate() {
+        if position < first_shown {
             continue;
         }
-        if !results {
-            section.level = Level::Notes;
-            let tokens = text_tokens(&section.render());
-            if newest == 0 || notes_used.saturating_add(tokens) <= notes_budget {
-                notes_used = notes_used.saturating_add(tokens);
-                continue;
-            }
-            results = true;
-        }
-        section.level = Level::Result;
-        let tokens = text_tokens(&section.render());
-        if results_used.saturating_add(tokens) <= list_budget {
-            results_used += tokens;
-        } else {
-            section.level = Level::Dropped;
-            dropping = true;
-        }
+        push_block(&mut out, text);
+        ends[*index] = out.len();
     }
-}
-
-/// The first and last turn with no visible section at all.
-fn dropped_turn_span(sections: &[Section]) -> Option<(usize, usize)> {
-    let mut span: Option<(usize, usize)> = None;
-    for section in sections
-        .iter()
-        .filter(|section| section.level == Level::Dropped)
-    {
-        for turn in section.turn_range.0..=section.turn_range.1 {
-            let visible = sections.iter().any(|other| {
-                other.level != Level::Dropped
-                    && other.turn_range.0 <= turn
-                    && turn <= other.turn_range.1
-            });
-            if !visible {
-                span = Some(match span {
-                    Some((first, last)) => (first.min(turn), last.max(turn)),
-                    None => (turn, turn),
-                });
-            }
-        }
+    if !list.trim().is_empty() {
+        push_block(&mut out, &format!("{LIST_HEADING}\n{}", list.trim()));
     }
-    span
+    if let Some(running) = running.as_deref() {
+        push_block(&mut out, running);
+    }
+    if has_history_tools {
+        push_block(&mut out, HISTORY_RETRIEVAL_INSTRUCTION);
+    }
+    out.push_str("\n</harness>");
+    let mut reached = 0;
+    for end in &mut ends {
+        reached = reached.max(*end);
+        *end = reached;
+    }
+    Ok((out, ends))
 }
 
 /// The user's messages of the turn that goes on after the summarized part.
 fn running_request(
     metadata: &[Message],
-    turns: &[Turn],
     covered: usize,
     load: &mut dyn FnMut(usize) -> Result<Message>,
     budget: usize,
 ) -> Result<Option<String>> {
+    let turns = turns(metadata);
     let Some(turn) = turns
         .iter()
         .find(|turn| turn.first < covered && covered <= turn.end)
@@ -217,58 +223,6 @@ fn running_request(
         ));
     }
     Ok(Some(block))
-}
-
-fn render(
-    sections: &[Section],
-    rules: &str,
-    running: Option<&str>,
-    episodes: usize,
-    has_history_tools: bool,
-) -> (String, Vec<usize>) {
-    let mut out = String::from(OPENING);
-    let mut ends = vec![0; episodes];
-    if !rules.is_empty() {
-        push_block(
-            &mut out,
-            &format!("## What the user said that still applies\n{rules}"),
-        );
-    }
-    if let Some((first, last)) = dropped_turn_span(sections) {
-        let mut block = String::from("## Earlier turns\n");
-        if first == last {
-            block.push_str(&format!("Turn {first} is not shown here."));
-            if has_history_tools {
-                block.push_str(" history_search finds its summary and messages.");
-            }
-        } else {
-            block.push_str(&format!("Turns {first}-{last} are not shown here."));
-            if has_history_tools {
-                block.push_str(" history_search finds their summaries and messages.");
-            }
-        }
-        push_block(&mut out, &block);
-    }
-    for section in sections
-        .iter()
-        .filter(|section| matches!(section.level, Level::Result | Level::Notes))
-    {
-        push_block(&mut out, &section.render());
-        ends[section.episode] = out.len();
-    }
-    if let Some(running) = running {
-        push_block(&mut out, running);
-    }
-    if has_history_tools {
-        push_block(&mut out, HISTORY_RETRIEVAL_INSTRUCTION);
-    }
-    out.push_str("\n</harness>");
-    let mut reached = 0;
-    for end in &mut ends {
-        reached = reached.max(*end);
-        *end = reached;
-    }
-    (out, ends)
 }
 
 fn push_block(out: &mut String, block: &str) {

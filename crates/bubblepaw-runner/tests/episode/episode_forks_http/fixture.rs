@@ -125,10 +125,18 @@ pub(super) fn input() -> SummaryInput {
         focus: None,
         session_id: "source-session".into(),
         span_text: "BOUNDED_INPUT_SENTINEL".into(),
-        target_tokens: 2000,
-        has_prior_summaries: false,
-        turns: String::new(),
-        rules: String::new(),
+        first: 0,
+        last: 1,
+        users: "(none)".into(),
+        episode: 1,
+        episode_tokens: 2000,
+        list_tokens: 300,
+        list: String::new(),
+        running: false,
+        leaving: String::new(),
+        leaving_text: String::new(),
+        archive_tokens: 700,
+        archive: String::new(),
     }
 }
 pub(super) fn fork(registry: Arc<ProviderRegistry>, request: ModelRequest) -> EpisodeFork {

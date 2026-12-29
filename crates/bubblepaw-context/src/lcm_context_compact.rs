@@ -1,7 +1,7 @@
 //! Single-pass compaction, failure suppression, and atomic episode/view commit.
 use super::summarize::SpanRequest;
 use super::*;
-use crate::{history_snapshot::HistorySnapshot, lcm, lcm_tokens::text_tokens, lcm_turns};
+use crate::{history_snapshot::HistorySnapshot, lcm, lcm_archive, lcm_tokens::text_tokens};
 use bubblepaw_core::{
     CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
 };
@@ -136,23 +136,17 @@ impl LcmContext {
             anyhow::bail!("Context summarization failed: no complete messages can be compacted");
         };
 
-        let turns =
-            lcm_turns::span_turns(&snapshot.metadata, prev_end, initial_cut, &mut |index| {
-                snapshot.message(index)
-            })?;
+        let sizes = config.memory_sizes();
+        let leaving = lcm_archive::leaving(&existing_episodes, &sizes);
         let span_request = SpanRequest {
             session,
             snapshot: &snapshot,
             counts: &counts,
             prev_end,
             initial_cut,
-            turns,
-            rules: lcm_turns::standing_rules(
-                existing_episodes
-                    .iter()
-                    .map(|episode| episode.summary.as_str()),
-            ),
-            has_prior_summaries: !existing_episodes.is_empty(),
+            episodes: &existing_episodes,
+            leaving: leaving.clone(),
+            sizes,
             focus,
             config: &config,
             cancellation: &cancellation,
@@ -179,21 +173,30 @@ impl LcmContext {
             "Context summarization cancelled"
         );
 
-        let ordinal = existing_episodes.len() + 1;
+        let ordinal = existing_episodes
+            .last()
+            .map_or(1, |episode| episode.ordinal + 1);
         let first_message_id = snapshot.metadata[prev_end].id.clone();
         let last_message_id = snapshot.metadata[final_cut - 1].id.clone();
         let source_tokens: usize = counts[prev_end..final_cut].iter().sum();
-        let target_tokens =
-            lcm::summary_target_tokens(source_tokens, config.lcm.summary_target_tokens);
-        let title = summary
+        let target_tokens = sizes.episode;
+        let mut parsed = lcm_archive::parse(&summary.summary, &summary.title);
+        let title_source = parsed
             .title
             .lines()
+            .chain(summary.title.lines())
             .map(str::trim)
             .find(|line| !line.is_empty())
-            .unwrap_or("Summary")
-            .chars()
-            .take(120)
-            .collect::<String>();
+            .unwrap_or("Summary");
+        let title = title_source.chars().take(120).collect::<String>();
+        parsed.title = title.clone();
+        let archive_through = (leaving.start() <= leaving.end()
+            && parsed
+                .archive
+                .as_ref()
+                .is_some_and(|(_, archive)| !archive.trim().is_empty()))
+        .then(|| *leaving.end());
+        let stored = lcm_archive::stored_summary(&parsed, archive_through);
         let episode = ContextEpisode {
             id: lcm::id(),
             session_id: session.into(),
@@ -204,7 +207,7 @@ impl LcmContext {
             cap: target_tokens,
             origin_request_id: None,
             title,
-            summary: summary.summary,
+            summary: stored,
             model: summary.model,
             usage: Some(summary.usage),
             reasoning: summary.reasoning,

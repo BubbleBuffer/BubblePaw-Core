@@ -138,8 +138,9 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
             None,
         )?;
         let mut si = input();
-        si.target_tokens = 400;
-        si.has_prior_summaries = true;
+        si.episode_tokens = 400;
+        si.leaving = "1-2".into();
+        si.archive = "### Earlier\n- old fact [E1, messages 2-3]".into();
         m.summarize_fork(si, fork(f.registry.clone(), original))
             .await?;
         let rows = f.wire.requests.lock().unwrap();
@@ -151,11 +152,9 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         );
         let msgs = body["messages"].as_array().unwrap();
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-        assert!(
-            control.contains("at most 533 tokens")
-                && control
-                    .contains("notes of earlier summaries of the same running turn stay visible")
-        );
+        assert!(control.contains("Write episode 1, at most about 400 tokens"));
+        assert!(control.contains("3. Episodes 1-2 leave the context now"));
+        assert!(control.contains("- old fact [E1, messages 2-3]"));
         assert!(
             msgs.last().unwrap()["content"]
                 .as_str()
@@ -314,19 +313,9 @@ async fn unsupported_fork_requires_explicit_episode_policy() -> Result<()> {
 }
 
 #[tokio::test]
-async fn fork_control_gates_history_lookup_on_session_tools() -> Result<()> {
-    for (enabled, expected, unexpected) in [
-        (
-            false,
-            "history retrieval tools are not available",
-            "history_read and history_search are available",
-        ),
-        (
-            true,
-            "history_read and history_search are available",
-            "history retrieval tools are not available",
-        ),
-    ] {
+async fn fork_control_prompt_does_not_depend_on_session_history_tools() -> Result<()> {
+    let mut prompts = Vec::new();
+    for enabled in [false, true] {
         let f = fixture(vec![reply("# Fork\nStanding facts kept.\nOpen: none")]).await?;
         let mut original = request();
         let mut roles = ModelRoles::for_models("opencode/flash".into());
@@ -347,8 +336,11 @@ async fn fork_control_gates_history_lookup_on_session_tools() -> Result<()> {
         let rows = f.wire.requests.lock().unwrap();
         let msgs = rows[0].1["messages"].as_array().unwrap();
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-        assert!(control.contains(expected), "missing {expected}");
-        assert!(!control.contains(unexpected), "unexpected {unexpected}");
+        assert!(control.contains("SPAN MEMORY BRANCH"));
+        assert!(control.contains("Write episode 1, at most about 2000 tokens"));
+        assert!(!control.contains("history retrieval tools"));
+        prompts.push(control.to_owned());
     }
+    assert_eq!(prompts[0], prompts[1]);
     Ok(())
 }

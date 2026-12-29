@@ -5,7 +5,6 @@ use bubblepaw_ai::{MessageOrigin, Role};
 use bubblepaw_context::context_reads::{structure, view};
 use bubblepaw_context::lcm::{
     EpisodeSummaryInput, complete_prefix_end, extract_verbatim_users, plan_cut, plan_cut_squeezed,
-    summary_target_tokens,
 };
 use bubblepaw_context::lcm_context::{LcmContext, prepare_main};
 use bubblepaw_context::lcm_tokens::text_tokens;
@@ -16,7 +15,7 @@ use common::{
 };
 
 #[test]
-fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
+fn cut_lands_at_complete_tool_boundary_and_keeps_tail() {
     let s = "s-cut";
     let history = vec![
         user_msg(s, "m0", "start"),
@@ -64,16 +63,6 @@ fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
             "{counts:?}"
         );
     }
-
-    let scale_cases = [
-        (20_000, 0, 1_500),
-        (100_000, 0, 2_500),
-        (320_000, 0, 5_000),
-        (100_000, 777, 777),
-    ];
-    for (span_tokens, configured, expected) in scale_cases {
-        assert_eq!(summary_target_tokens(span_tokens, configured), expected);
-    }
 }
 
 #[tokio::test]
@@ -82,8 +71,12 @@ async fn second_compaction_keeps_the_rules_and_emits_one_lcm_user_message() -> R
     let session = store.create_session("two compactions")?;
     let provider = MockProvider::new(Some(100_000), false);
     let models = RecordingModels::with_outcomes([
-        ScriptOutcome::Ok("First Span\nRules:\n- [turn 1] never push\n\n## Turn 1: First Span"),
-        ScriptOutcome::Ok("Second Span"),
+        ScriptOutcome::Full(
+            "# First Span\nfirst episode\n\n=== STILL APPLIES ===\n- [turn 1] never push".into(),
+        ),
+        ScriptOutcome::Full(
+            "# Second Span\nsecond episode\n\n=== STILL APPLIES ===\nunchanged".into(),
+        ),
     ]);
     let config = config_with(600, Some(100_000), EpisodeSummaryInput::Episode);
     let ctx = LcmContext::new(
@@ -143,7 +136,7 @@ async fn second_compaction_keeps_the_rules_and_emits_one_lcm_user_message() -> R
     assert!(text2.contains("Second Span"));
     assert!(text2.contains("- [turn 1] never push"));
     assert_eq!(
-        models.span_inputs.lock().unwrap()[1].rules,
+        models.span_inputs.lock().unwrap()[1].list,
         "- [turn 1] never push"
     );
 
@@ -381,7 +374,7 @@ async fn old_chat_with_episodes_and_chapters_opens_continues_and_compacts() -> R
         .find("LEGACY_EPISODE_2_FACT")
         .expect("latest ep 2 present");
     assert!(pos1 < pos2);
-    assert!(!wire1.contains("LEGACY_EPISODE_1_FACT"));
+    assert!(wire1.contains("LEGACY_EPISODE_1_FACT"));
     assert!(!wire1.contains("CLOSED_CHAPTER_SECRET_DO_NOT_USE"));
     assert!(ctx.estimated_tokens(&p1.request) <= config.threshold());
 
@@ -406,6 +399,8 @@ async fn old_chat_with_episodes_and_chapters_opens_continues_and_compacts() -> R
     let wire2 = p2.request.messages[0].text().into_owned();
     assert!(wire2.contains("Legacy Episode 1"));
     assert!(wire2.contains("Legacy Episode 2"));
+    assert!(wire2.contains("LEGACY_EPISODE_1_FACT"));
+    assert!(wire2.contains("LEGACY_EPISODE_2_FACT"));
     assert!(wire2.contains("Continued Span"));
     assert!(!wire2.contains("CLOSED_CHAPTER_SECRET_DO_NOT_USE"));
     Ok(())
