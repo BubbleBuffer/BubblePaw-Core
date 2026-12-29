@@ -158,7 +158,7 @@ fn fade(sections: &mut [Section], notes_budget: usize, list_budget: usize) {
 
 /// The first and last turn with no visible section at all.
 fn dropped_turn_span(sections: &[Section]) -> Option<(usize, usize)> {
-    let mut span = None;
+    let mut span: Option<(usize, usize)> = None;
     for section in sections
         .iter()
         .filter(|section| section.level == Level::Dropped)
