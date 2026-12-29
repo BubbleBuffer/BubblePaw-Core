@@ -716,11 +716,7 @@ export class ClaudeCodeProvider {
 		const { prefix, prompt } = forkParts(request);
 		const mirror = this.mirrors.get(request.session_id ?? "");
 		if (!mirror || mirror.needsRebuild || (mirror.model && mirror.model !== request.model)) throw new ProviderError("transient", "no mirrored session to fork");
-		// The last step's results are handed over only by a next step, which holds
-		// a waiter on the parked query. Without one (or without the query, when a
-		// rebuild replaces the file) this session file will not get them.
-		const awaited = this.lives.get(request.session_id ?? "")?.waiter ? [] : mirror.lastStep.toolUseIds;
-		const cut = forkCut(readRecords(mirror, this.opts.claudeDir), prefix, awaited);
+		const cut = forkCut(readRecords(mirror, this.opts.claudeDir), prefix, this.lives.get(request.session_id ?? "")?.waiter ? [] : mirror.lastStep.toolUseIds);
 		const live = new Live("", request.model, request.tools.map((t) => t.name), null, options);
 		const mcpServers = request.tools.length ? { [MCP_SERVER_NAME]: createToolServer(MCP_SERVER_NAME, request.tools, live.lot) } : undefined;
 		const queryOpts: any = {
