@@ -480,7 +480,7 @@ pub fn render_summary_prompt(input: &SummaryInput) -> String {
             ("{list}", list),
             ("{running}", &running),
             ("{archive_task}", &archive_task),
-            ("{archive_form}", &archive_form),
+            ("{archive_form}", archive_form),
         ],
     );
     if let Some(focus) = input

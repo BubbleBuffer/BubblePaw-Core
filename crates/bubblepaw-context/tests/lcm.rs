@@ -200,7 +200,7 @@ async fn raw_history_remains_readable_for_covered_range() -> Result<()> {
         store.clone(),
         provider.clone(),
         models,
-        config_with(500, Some(100_000), EpisodeSummaryInput::Episode),
+        config_with(600, Some(100_000), EpisodeSummaryInput::Episode),
         None,
     )?;
 
