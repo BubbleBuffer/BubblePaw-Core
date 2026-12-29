@@ -21,10 +21,16 @@ fn parse_reads_new_old_and_forgiving_forms() {
     let trial =
         "# Trial\nRules:\n- [turn 1] never push\n\n## Turn 1: Start\nResult:\ndone\nNotes:\nkept";
     let released = "# Released\nlegacy fact\nOpen: none";
-    let cases: [(&str, &str, &str, Option<(usize, &str)>, Option<&str>, &str); 4] = [
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Option<(usize, &'a str)>,
+        Option<&'a str>,
+        &'a str,
+    );
+    let cases: [Case; 4] = [
         (
             "# Title\nbody\n\n=== ARCHIVE ===\n### Topic\n- fact\n\n=== STILL APPLIES ===\n- rule",
-            "Stored",
             "Title",
             Some((0, "### Topic\n- fact")),
             Some("- rule"),
@@ -32,26 +38,19 @@ fn parse_reads_new_old_and_forgiving_forms() {
         ),
         (
             "```markdown\n# Fenced\nfenced body\n\n**ARCHIVE of episodes 1-7:**\nold archive\n\n## STILL APPLIES\nunchanged\n```",
-            "Stored",
             "Fenced",
             Some((7, "old archive")),
             None,
             "fenced body",
         ),
-        (
-            trial,
-            "Stored",
-            "Stored",
-            None,
-            Some("- [turn 1] never push"),
-            trial,
-        ),
-        (released, "Stored", "Stored", None, None, released),
+        (trial, "Stored", None, Some("- [turn 1] never push"), trial),
+        (released, "Stored", None, None, released),
     ];
-    for (text, stored, title, archive, list, episode) in cases {
-        let parsed = parse(text, stored);
+    for (text, title, archive, list, episode) in cases {
+        let parsed = parse(text, "Stored");
         assert_eq!(parsed.title, title, "{text}");
         assert_eq!(parsed.episode, episode, "{text}");
+        let archive = archive.map(|(through, text)| (through, text.to_owned()));
         assert_eq!(parsed.archive, archive, "{text}");
         assert_eq!(parsed.list.as_deref(), list, "{text}");
     }

@@ -406,11 +406,11 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
             out.push_str(&rest[start..]);
             return out;
         };
-        let key = &rest[start + 1..start + end];
+        let key = &rest[start..=start + end];
         if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
             out.push_str(value);
         } else {
-            out.push_str(&rest[start..start + end + 1]);
+            out.push_str(key);
         }
         rest = &rest[start + end + 1..];
     }
