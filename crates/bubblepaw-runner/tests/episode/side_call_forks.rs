@@ -200,8 +200,18 @@ fn summary(session: &str) -> SummaryInput {
         session_id: session.into(),
         focus: None,
         span_text: "Canonical evidence".into(),
-        target_tokens: 2000,
-        has_prior_summaries: false,
+        first: 0,
+        last: 1,
+        users: "(none)".into(),
+        episode: 1,
+        episode_tokens: 2000,
+        list_tokens: 300,
+        list: String::new(),
+        running: false,
+        leaving: String::new(),
+        leaving_text: String::new(),
+        archive_tokens: 700,
+        archive: String::new(),
     }
 }
 fn prefix(request: &ModelRequest, len: usize) -> Result<Vec<u8>> {

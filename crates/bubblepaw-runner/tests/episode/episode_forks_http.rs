@@ -84,20 +84,18 @@ async fn serialized_fork_preserves_native_prefix_tools_route_and_main_continuati
     let control = messages[prefix.len()]["content"].as_str().unwrap();
     for needle in [
         "SPAN MEMORY BRANCH (host control, not a source event or user request)",
-        "source-u through source-t",
-        r#""source_id":"source-a""#,
-        r#""wire_positions":[2,3]"#,
-        "call-exact",
-        "is_typed_user=true is a human request",
-        "never store wire or prepared positions",
-        "END is a snapshot boundary, not an interruption",
+        "Summarize messages 0-2 of the chat, the ones after the memory that are not summarized yet; earlier text is background only. Cite messages by number, never by a position or an id.",
+        "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text.",
+        "Numbers of these messages:\n0 user\n1 assistant: js\n2 result",
+        "Write episode 1, at most about 2000 tokens",
     ] {
         assert!(control.contains(needle), "missing: {needle}");
     }
+    assert!(!control.contains("Source mapping:"));
     let ret = messages.last().unwrap()["content"].as_str().unwrap();
     assert!(
         ret.starts_with("HOST SUMMARY RETURN CONTROL (not a user request)")
-            && ret.contains("source-u..source-t")
+            && ret.contains("Return the summary of messages 0-2 now.")
     );
     assert!(messages.iter().any(|m| {
         m["content"]
@@ -138,8 +136,9 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
             None,
         )?;
         let mut si = input();
-        si.target_tokens = 400;
-        si.has_prior_summaries = true;
+        si.episode_tokens = 400;
+        si.leaving = "1-2".into();
+        si.archive = "### Earlier\n- old fact [E1, messages 2-3]".into();
         m.summarize_fork(si, fork(f.registry.clone(), original))
             .await?;
         let rows = f.wire.requests.lock().unwrap();
@@ -151,15 +150,14 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         );
         let msgs = body["messages"].as_array().unwrap();
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-        assert!(
-            control.contains("at most 533 tokens")
-                && control.contains("Earlier span summaries remain visible verbatim above")
-        );
+        assert!(control.contains("Write episode 1, at most about 400 tokens"));
+        assert!(control.contains("3. Episodes 1-2 leave the context now"));
+        assert!(control.contains("- old fact [E1, messages 2-3]"));
         assert!(
             msgs.last().unwrap()["content"]
                 .as_str()
                 .unwrap()
-                .contains("Return the span summary for source-u..source-t now")
+                .contains("Return the summary of messages 0-2 now.")
         );
     }
     Ok(())
@@ -184,27 +182,18 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
     child.origin = Some(MessageOrigin::ChildTask);
     original.messages.insert(1, generated);
     original.messages.insert(2, child);
+    let mut si = input();
+    si.last = 4;
     models(f.registry.clone(), None)?
-        .summarize_fork(input(), fork(f.registry.clone(), original))
+        .summarize_fork(si, fork(f.registry.clone(), original))
         .await?;
     let rows = f.wire.requests.lock().unwrap();
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-    let (_, rest) = control.split_once("Source mapping:\n").unwrap();
-    let mapping: Value = serde_json::from_str(rest.split_once("\n\n").unwrap().0)?;
-    let sources = mapping["sources"].as_array().unwrap();
-    for (id, origin, typed) in [
-        ("source-u", "typed", true),
-        ("source-generated", "generated", false),
-        ("source-child-task", "child_task", false),
-    ] {
-        let src = sources.iter().find(|s| s["source_id"] == id).unwrap();
-        assert_eq!(
-            (&src["origin"], &src["is_typed_user"]),
-            (&json!(origin), &json!(typed))
-        );
-    }
-    assert!(control.contains("is_typed_user=true is a human request; origin=child_task is a delegated task; origin=generated is host scaffolding"));
+    assert!(control.contains(
+        "Numbers of these messages:\n0 user\n1 host note\n2 delegated task\n3 assistant: js\n4 result"
+    ));
+    assert!(!control.contains("Source mapping:"));
     assert_eq!(
         msgs[2]["content"],
         "[host notice] canonical inventory unchanged"
@@ -265,8 +254,38 @@ async fn unknown_window_still_forks_and_future_source_is_excluded() -> Result<()
     assert!(!s.contains("FUTURE_EVENT_MUST_NOT_LEAK") && s.contains("OLDER_CONTEXT_SENTINEL"));
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let sel = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-    assert!(!sel.contains("source-old") && sel.contains(r#""source_id":"source-u""#));
+    assert!(
+        sel.contains("Numbers of these messages:\n0 user\n1 assistant: js\n2 result")
+            && !sel.contains("source-old")
+    );
     assert_eq!(msgs[0]["content"], "Frozen original opening instructions");
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_list_is_asked_for_once_and_an_empty_follow_up_keeps_the_first_reply() -> Result<()>
+{
+    let first = "# First memory\nStill missing the list.\nOpen: none";
+    let complete = "# Complete memory\nWith the list.\n\n=== STILL APPLIES ===\n- keep (message 0)";
+    for (second, expected) in [(reply(complete), complete), (reply(" \n"), first)] {
+        let f = fixture(vec![reply(first), second]).await?;
+        let mut si = input();
+        si.users = "- (message 0) Fix the recorded failure".into();
+        let result = models(f.registry.clone(), None)?
+            .summarize_fork(si, fork(f.registry.clone(), request()))
+            .await?;
+        assert_eq!(result.summary, expected);
+        assert_eq!(result.usage.input_tokens, 1002);
+        let rows = f.wire.requests.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        let messages = rows[1].1["messages"].as_array().unwrap();
+        assert_eq!(messages[messages.len() - 2]["content"], first);
+        assert_eq!(
+            messages.last().unwrap()["content"],
+            "Your reply has no === STILL APPLIES === part. Send the complete text again, with that part."
+        );
+        assert_eq!(rows[0].1["tools"], rows[1].1["tools"]);
+    }
     Ok(())
 }
 
@@ -313,19 +332,9 @@ async fn unsupported_fork_requires_explicit_episode_policy() -> Result<()> {
 }
 
 #[tokio::test]
-async fn fork_control_gates_history_lookup_on_session_tools() -> Result<()> {
-    for (enabled, expected, unexpected) in [
-        (
-            false,
-            "history retrieval tools are not available",
-            "history_read and history_search are available",
-        ),
-        (
-            true,
-            "history_read and history_search are available",
-            "history retrieval tools are not available",
-        ),
-    ] {
+async fn fork_control_prompt_does_not_depend_on_session_history_tools() -> Result<()> {
+    let mut prompts = Vec::new();
+    for enabled in [false, true] {
         let f = fixture(vec![reply("# Fork\nStanding facts kept.\nOpen: none")]).await?;
         let mut original = request();
         let mut roles = ModelRoles::for_models("opencode/flash".into());
@@ -346,8 +355,11 @@ async fn fork_control_gates_history_lookup_on_session_tools() -> Result<()> {
         let rows = f.wire.requests.lock().unwrap();
         let msgs = rows[0].1["messages"].as_array().unwrap();
         let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-        assert!(control.contains(expected), "missing {expected}");
-        assert!(!control.contains(unexpected), "unexpected {unexpected}");
+        assert!(control.contains("SPAN MEMORY BRANCH"));
+        assert!(control.contains("Write episode 1, at most about 2000 tokens"));
+        assert!(!control.contains("history retrieval tools"));
+        prompts.push(control.to_owned());
     }
+    assert_eq!(prompts[0], prompts[1]);
     Ok(())
 }

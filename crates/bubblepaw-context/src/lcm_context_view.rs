@@ -2,7 +2,8 @@
 use super::*;
 use crate::{
     history_snapshot::HistorySnapshot,
-    lcm::{self, LcmSpan, SummaryConfig},
+    lcm::{self, SummaryConfig},
+    lcm_memory::{MemoryEpisode, render_memory},
     lcm_tokens::partition_span_blocks,
 };
 use bubblepaw_core::{
@@ -35,25 +36,6 @@ impl LcmContext {
         Ok(update)
     }
 
-    fn verbatim_for_range(
-        &self,
-        snapshot: &HistorySnapshot,
-        start: usize,
-        end: usize,
-        config: &SummaryConfig,
-    ) -> Result<lcm::VerbatimUsers> {
-        let mut selected = Vec::new();
-        for (index, meta) in snapshot.metadata[start..end].iter().enumerate() {
-            if lcm::is_verbatim_user(meta) {
-                selected.push(snapshot.message(start + index)?);
-            }
-        }
-        Ok(lcm::extract_verbatim_users(
-            &selected,
-            config.user_message_budget(),
-        ))
-    }
-
     fn render_episodes(
         &self,
         session: &str,
@@ -61,7 +43,7 @@ impl LcmContext {
         episodes: &[ContextEpisode],
         config: &SummaryConfig,
     ) -> Result<RenderedLcm> {
-        let mut spans = Vec::with_capacity(episodes.len());
+        let mut memory_episodes = Vec::with_capacity(episodes.len());
         let mut span_blocks = Vec::with_capacity(episodes.len());
         let mut total_source_tokens = 0_u64;
         let mut total_summary_tokens = 0_u64;
@@ -69,16 +51,13 @@ impl LcmContext {
         for ep in episodes {
             let start = snapshot.position(&ep.first_message_id)?;
             let end = snapshot.position(&ep.last_message_id)? + 1;
-            let verbatim = self.verbatim_for_range(snapshot, start, end, config)?;
-            let body = lcm::render_span_body(&verbatim, &ep.summary);
             total_source_tokens = total_source_tokens.saturating_add(ep.source_tokens as u64);
             total_summary_tokens =
                 total_summary_tokens.saturating_add(self.tokens(&ep.summary) as u64);
-            spans.push(LcmSpan {
-                ordinal: ep.ordinal,
-                first_message_id: ep.first_message_id.clone(),
-                last_message_id: ep.last_message_id.clone(),
-                body,
+            memory_episodes.push(MemoryEpisode {
+                episode: ep,
+                start,
+                end,
             });
             episode_ids.push(ep.id.clone());
             span_blocks.push(ContextBlock {
@@ -89,8 +68,15 @@ impl LcmContext {
                 last_message_id: Some(ep.last_message_id.clone()),
             });
         }
-        let (lcm_text, span_ends) =
-            lcm::render_lcm_message(&spans, self.models.has_history_tools(session));
+        let sizes = config.memory_sizes();
+        let (lcm_text, span_ends) = render_memory(
+            &snapshot.metadata,
+            &memory_episodes,
+            &mut |index| snapshot.message(index),
+            &sizes,
+            config.user_message_budget(),
+            self.models.has_history_tools(session),
+        )?;
         let created_at = episodes
             .last()
             .map(|ep| ep.created_at.clone())

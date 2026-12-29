@@ -8,7 +8,7 @@ Short rules: specs carry a Status line; results pages are dated; edit in place.
 
 ## Context management
 
-- [lcm-contract](lcm-contract.md) — Single-stage append-only LCM (`<harness kind="lcm_memory">`, immutable span summaries + verbatim user prompts, cut planning, summary prompt and transaction budget).
+- [lcm-contract](lcm-contract.md) — Single-stage append-only LCM (`<harness kind="lcm_memory">`, immutable span summaries shown by turn, shorter with age, cut planning, summary prompt and transaction budget).
 - [context-compaction](context-compaction.md) — 2026-12-16: durable compaction events, single-stage append-only compaction, applied-view block tokens, reported/estimated message tokens and SDK reads.
 - [memory-files](memory-files.md) — Runner memory files: bounded AGENTS.md and CLAUDE.md context, frozen between compactions and refreshed at apply, with one-time live change notes.
 - [skills](skills.md) — SKILL.md catalogs frozen between compactions, ordinary body reads, per-session folder access and durable live diffs.

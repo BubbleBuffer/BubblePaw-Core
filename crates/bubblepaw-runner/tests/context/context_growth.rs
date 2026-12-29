@@ -305,7 +305,7 @@ impl Fixture {
         let episodes = self.store.context_episodes(&self.session)?;
         assert!(
             episodes.iter().any(|episode| {
-                episode.summary == "Evidence retained; continue."
+                episode.summary.contains("Evidence retained; continue.")
                     && self
                         .store
                         .message_seq(&self.session, &episode.last_message_id)
@@ -314,7 +314,7 @@ impl Fixture {
                     && resumed
                         .messages
                         .iter()
-                        .any(|m| m.text().contains(&episode.summary))
+                        .any(|m| m.text().contains("Evidence retained; continue."))
             }),
             "The continuation serves a saved episode summary, not just a smaller masked view"
         );

@@ -3,8 +3,6 @@ use anyhow::{Result, ensure};
 
 const WINDOW: usize = 300;
 const CONTEXT: usize = 100;
-/// What stays visible from the first match on, after the context before it.
-const VISIBLE: usize = WINDOW - CONTEXT;
 const QUOTES: [char; 3] = ['"', '\'', '`'];
 
 struct Position {
@@ -36,9 +34,9 @@ pub(super) fn query_terms(query: &str) -> Result<Vec<String>> {
     Ok(terms)
 }
 
-/// The 300-character excerpt around the place with the most different query
-/// words, preferring rarer words and then the earliest place. Returns `None`
-/// unless every term occurs in `text`.
+/// The 300-character excerpt centered on the rarest query word, preferring a
+/// place covering more different terms and then the earliest place. Returns
+/// `None` unless every term occurs in `text`.
 pub(super) fn excerpt(text: &str, terms: &[String]) -> Option<String> {
     if terms.is_empty() {
         return None;
@@ -64,38 +62,35 @@ pub(super) fn excerpt(text: &str, terms: &[String]) -> Option<String> {
         }
     }
     positions.sort_unstable_by_key(|position| (position.at, position.term));
-    let mut counts = vec![0usize; terms.len()];
-    let mut distinct = 0usize;
-    let mut rarity = 0usize;
+    let rarest = *frequency.iter().min()?;
     let mut best: Option<(usize, usize, usize)> = None;
-    let mut left = 0;
-    let mut right = 0;
-    while left < positions.len() {
-        let start = positions[left].at;
-        while right < positions.len() && positions[right].at < start + VISIBLE {
-            let term = positions[right].term;
-            if counts[term] == 0 {
+    for position in positions
+        .iter()
+        .filter(|position| frequency[position.term] == rarest)
+    {
+        let start = position.at.saturating_sub(CONTEXT);
+        let end = start + WINDOW;
+        let mut counts = vec![0usize; terms.len()];
+        let mut distinct = 0usize;
+        let mut rarity = 0usize;
+        for other in positions
+            .iter()
+            .filter(|other| other.at >= start && other.at < end)
+        {
+            if counts[other.term] == 0 {
                 distinct += 1;
-                rarity += frequency[term];
+                rarity += frequency[other.term];
             }
-            counts[term] += 1;
-            right += 1;
+            counts[other.term] += 1;
         }
-        if best.is_none_or(|(_, most, rarest)| {
-            distinct > most || (distinct == most && rarity < rarest)
-        }) {
+        let better = match best {
+            None => true,
+            Some((_, most, least)) => distinct > most || (distinct == most && rarity < least),
+        };
+        if better {
             best = Some((start, distinct, rarity));
         }
-        while left < positions.len() && positions[left].at == start {
-            let term = positions[left].term;
-            counts[term] -= 1;
-            if counts[term] == 0 {
-                distinct -= 1;
-                rarity -= frequency[term];
-            }
-            left += 1;
-        }
     }
-    let start = best?.0.saturating_sub(CONTEXT);
+    let start = best?.0;
     Some(text.chars().skip(start).take(WINDOW).collect())
 }

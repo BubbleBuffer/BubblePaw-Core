@@ -381,7 +381,7 @@ async fn long_user_message_keeps_middle_at_large_window_regardless_of_output_res
         .1;
     let text = first.request.messages[0].text().into_owned();
     assert!(text.contains(&request_text));
-    assert!(text.contains("# Long Span"));
+    assert!(text.contains("): Long Span"));
     let mut second = main_request(&session.id, store.messages(&session.id)?);
     second.max_output_tokens = Some(1_500);
     let again = prepare_main(&ctx, provider, &session.id, second).await?.1;

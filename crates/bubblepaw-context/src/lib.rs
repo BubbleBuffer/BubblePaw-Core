@@ -6,7 +6,9 @@ pub mod context_reads;
 pub mod episode_models;
 pub mod history_snapshot;
 pub mod lcm;
+pub mod lcm_archive;
 pub mod lcm_context;
+pub mod lcm_memory;
 pub mod lcm_render;
 pub mod lcm_tokens;
 

@@ -4,8 +4,7 @@ use anyhow::Result;
 use bubblepaw_ai::{MessageOrigin, Role};
 use bubblepaw_context::context_reads::{structure, view};
 use bubblepaw_context::lcm::{
-    EpisodeSummaryInput, LcmSpan, complete_prefix_end, extract_verbatim_users, plan_cut,
-    plan_cut_squeezed, render_lcm_message, render_span_body, summary_target_tokens,
+    EpisodeSummaryInput, complete_prefix_end, extract_verbatim_users, plan_cut, plan_cut_squeezed,
 };
 use bubblepaw_context::lcm_context::{LcmContext, prepare_main};
 use bubblepaw_context::lcm_tokens::text_tokens;
@@ -16,7 +15,7 @@ use common::{
 };
 
 #[test]
-fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
+fn cut_lands_at_complete_tool_boundary_and_keeps_tail() {
     let s = "s-cut";
     let history = vec![
         user_msg(s, "m0", "start"),
@@ -64,30 +63,29 @@ fn cut_lands_at_complete_tool_boundary_keeps_tail_and_scales_target() {
             "{counts:?}"
         );
     }
-
-    let scale_cases = [
-        (20_000, 0, 1_500),
-        (100_000, 0, 2_500),
-        (320_000, 0, 5_000),
-        (100_000, 777, 777),
-    ];
-    for (span_tokens, configured, expected) in scale_cases {
-        assert_eq!(summary_target_tokens(span_tokens, configured), expected);
-    }
 }
 
 #[tokio::test]
-async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_user_message()
--> Result<()> {
+async fn second_compaction_keeps_the_rules_and_emits_one_lcm_user_message() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("two compactions")?;
     let provider = MockProvider::new(Some(100_000), false);
     let models = RecordingModels::with_outcomes([
-        ScriptOutcome::Ok("First Span"),
-        ScriptOutcome::Ok("Second Span"),
+        ScriptOutcome::Full(
+            "# First Span\nfirst episode\n\n=== STILL APPLIES ===\n- [turn 1] never push".into(),
+        ),
+        ScriptOutcome::Full(
+            "# Second Span\nsecond episode\n\n=== STILL APPLIES ===\nunchanged".into(),
+        ),
     ]);
     let config = config_with(600, Some(100_000), EpisodeSummaryInput::Episode);
-    let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
+    let ctx = LcmContext::new(
+        store.clone(),
+        provider.clone(),
+        models.clone(),
+        config,
+        None,
+    )?;
 
     let big = "alpha ".repeat(220);
     let m0 = user_msg(&session.id, "u1", "build phase one");
@@ -111,11 +109,8 @@ async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_u
         Some(MessageOrigin::Generated)
     );
     let text1 = p1.request.messages[0].text().into_owned();
-    assert!(text1.starts_with("<harness kind=\"lcm_memory\">\n## Summary 1 ("));
-    let span1_slice = text1
-        .split("\n\nContinue from this memory.")
-        .next()
-        .expect("span 1 block before instruction");
+    assert!(text1.starts_with("<harness kind=\"lcm_memory\">\n"));
+    assert!(text1.contains("First Span"));
 
     let m5 = assistant_msg(&session.id, "a4", &big);
     let m6 = assistant_msg(&session.id, "a5", &big);
@@ -137,15 +132,12 @@ async fn second_compaction_keeps_earlier_span_byte_identical_and_emits_one_lcm_u
     assert_eq!(lcm_messages[0].origin, Some(MessageOrigin::Generated));
 
     let text2 = lcm_messages[0].text().into_owned();
-    assert!(text2.contains("## Summary 1 ("));
-    assert!(text2.contains("## Summary 2 ("));
-    let second_start = text2.find("\n\n## Summary 2 (").unwrap();
+    assert!(text2.contains("First Span"));
+    assert!(text2.contains("Second Span"));
+    assert!(text2.contains("- [turn 1] never push"));
     assert_eq!(
-        &text2["<harness kind=\"lcm_memory\">\n".len()..second_start],
-        span1_slice
-            .strip_prefix("<harness kind=\"lcm_memory\">\n")
-            .unwrap(),
-        "earlier span must stay byte-identical across subsequent compactions"
+        models.span_inputs.lock().unwrap()[1].list,
+        "- [turn 1] never push"
     );
 
     let events = store.context_events(&session.id)?;
@@ -196,20 +188,6 @@ fn user_messages_stay_whole_and_the_longest_give_way_when_they_do_not_fit() {
     assert_eq!(tight.entries.last().unwrap().1, "the newest instruction");
     let tight = extract_verbatim_users(&msgs, 90);
     assert!(tight.omitted >= 1);
-    let body = render_span_body(&tight, "# Title\nState.\nOpen: none");
-    assert!(body.contains("### User messages (verbatim)"));
-    assert!(body.contains("more user message(s) omitted at span cap; retrieve via history_read"));
-    let (rendered, ends) = render_lcm_message(
-        &[LcmSpan {
-            ordinal: 1,
-            first_message_id: "u-small".into(),
-            last_message_id: "u-over-span-cap".into(),
-            body,
-        }],
-        true,
-    );
-    assert_eq!(ends.len(), 1);
-    assert!(rendered.contains("history_read"));
 }
 
 #[tokio::test]
@@ -222,7 +200,7 @@ async fn raw_history_remains_readable_for_covered_range() -> Result<()> {
         store.clone(),
         provider.clone(),
         models,
-        config_with(500, Some(100_000), EpisodeSummaryInput::Episode),
+        config_with(600, Some(100_000), EpisodeSummaryInput::Episode),
         None,
     )?;
 
@@ -391,9 +369,12 @@ async fn old_chat_with_episodes_and_chapters_opens_continues_and_compacts() -> R
     .1;
     assert_eq!(models.span_calls(), 0);
     let wire1 = p1.request.messages[0].text().into_owned();
-    let pos1 = wire1.find("LEGACY_EPISODE_1_FACT").expect("ep 1 present");
-    let pos2 = wire1.find("LEGACY_EPISODE_2_FACT").expect("ep 2 present");
+    let pos1 = wire1.find("Legacy Episode 1").expect("ep 1 present");
+    let pos2 = wire1
+        .find("LEGACY_EPISODE_2_FACT")
+        .expect("latest ep 2 present");
     assert!(pos1 < pos2);
+    assert!(wire1.contains("LEGACY_EPISODE_1_FACT"));
     assert!(!wire1.contains("CLOSED_CHAPTER_SECRET_DO_NOT_USE"));
     assert!(ctx.estimated_tokens(&p1.request) <= config.threshold());
 
@@ -416,9 +397,11 @@ async fn old_chat_with_episodes_and_chapters_opens_continues_and_compacts() -> R
     assert_eq!(reopened.context_episodes(&session.id)?.len(), 3);
     assert!(ctx.estimated_tokens(&p2.request) <= config.threshold());
     let wire2 = p2.request.messages[0].text().into_owned();
+    assert!(wire2.contains("Legacy Episode 1"));
+    assert!(wire2.contains("Legacy Episode 2"));
     assert!(wire2.contains("LEGACY_EPISODE_1_FACT"));
     assert!(wire2.contains("LEGACY_EPISODE_2_FACT"));
-    assert!(wire2.contains("## Summary 3 ("));
+    assert!(wire2.contains("Continued Span"));
     assert!(!wire2.contains("CLOSED_CHAPTER_SECRET_DO_NOT_USE"));
     Ok(())
 }

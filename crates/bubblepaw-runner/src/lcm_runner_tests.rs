@@ -61,7 +61,7 @@ impl Branch for BranchMock {
     ) -> Result<ModelResponse> {
         self.captured.lock().unwrap().push(request);
         Ok(ModelResponse {
-            text: "# Auth Milestone\nStanding facts: JWT secret rotated.\nOpen: none".into(),
+            text: "# Auth Milestone\nStanding facts: JWT secret rotated.\nOpen: none\n\n=== STILL APPLIES ===\nunchanged".into(),
             model: Some("test-model".into()),
             usage: Some(Usage {
                 input_tokens: 321,

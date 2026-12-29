@@ -332,15 +332,15 @@ parent's previous end, capped at the fork point), so the fork reads the block th
 parent wrote. It records nothing: the parent's lineage and every other lineage are
 unchanged, and the fork transcript is never merged into history or persisted.
 Tools (including any main-task `submit_result`) and tool choice stay the parent's, so the
-frozen prefix is unchanged. For a native parent already declaring `call_tool`,
-the appended control requests
-`call_tool({name:"submit_summary",arguments:{summary:"text"}})` (or
-`submit_chapter` for chapter memory). These synthetic targets are fork-local;
-they are never registered or advertised as real tools. Exactly one matching
-return call is extracted and its summary string follows the existing memory
-validation and chapter `Related:` parsing. Providers receive no response schema;
-the main result contract is the stable `submit_result` input schema. Plain text
-remains valid, including for JS parents. Forks refuse `submit_result` without
+frozen prefix is unchanged. The appended control asks the model to answer with
+the memory itself as plain text without calling any tool, and lists the selected
+messages by number so the summary cites message numbers rather than wire
+positions or ids. A branch-local `submit_summary` call is still understood as a
+fallback (or `submit_chapter` for chapter memory); these synthetic targets are
+fork-local and never registered or advertised as real tools. The extracted
+summary string follows the existing memory validation and chapter `Related:`
+parsing. Providers receive no response schema; the main result contract is the
+stable `submit_result` input schema. Forks refuse `submit_result` without
 executing it, whether called directly, through `call_tool`, or inside JS.
 
 Every other declared tool call, malformed return or set of multiple calls gets an error
@@ -528,7 +528,7 @@ be tested; a server cache hit is still best effort and must be measured.
 | Execution modes and live tools | Native core declarations or the opt-in `js` declaration are persisted for the whole chat. Live tool publication updates dispatch and discovery. | Notices announce changes; apply refreshes the cold catalog. Declarations stay fixed; only the skill and memory-file prompt content may be rebound at apply. |
 | Chat reasoning replay | Default `tool_loop` remains configurable; the DeepSeek Flash free/Go worker models explicitly select `all`, matching their tool-use contract. | Preserve compatible native reasoning across completed turns and length continuations; retain adapter/model/route guards. |
 | Episode summaries | Default `summary_input = "auto"` (`"fork"` forces it) forks where the provider supports it and captures the final main request and appends branch-local system/user controls through the selected complete span boundary. The opening prompt, declarations and compatible native reasoning are preserved. | Same source route and provider generation; no branch tool dispatch or main mirror mutation. Span-only input remains explicit/configurable fallback with categorical diagnostics. |
-| Single-stage LCM | Compaction summarizes uncovered complete turns into immutable `ContextEpisode` spans and renders them in order (with preserved verbatim user messages) into one `<harness kind="lcm_memory">` user message before the raw suffix. Earlier span summaries remain byte-identical across compactions. | Only one `<harness kind="lcm_memory">` prefix is maintained; a complete call/result boundary and advancing coverage are required. |
+| Single-stage LCM | Compaction summarizes uncovered complete turns into immutable `ContextEpisode` spans and renders them in order (by turn, older ones shorter) into one `<harness kind="lcm_memory">` user message before the raw suffix. Stored summaries never change; the message is rendered anew at each compaction and stays byte-identical until the next. | Only one `<harness kind="lcm_memory">` prefix is maintained; a complete call/result boundary and advancing coverage are required. |
 | Native thinking at apply | Replay compatibility currently checks adapter/model/route; earlier live work proved that changing signed-thinking prefixes can cause rejection. | An apply boundary needs its own native-thinking qualification. Complete call/result groups alone do not prove that retained signed state remains valid under a changed earlier prefix. |
 | Provider fallback | Free-first routing records actual route provenance and sticks to the successful route per source session. Auxiliary retries stay within the actual candidate. Token admission considers the largest known rendered input across still-reachable alternatives. | Free and Go are separate cache domains. A resumed session with Go reasoning must not be sized only as a cold free-route request. |
 | Token admission | Chat and Messages estimates share their actual message/tool/schema renderers. Core supplies the captured provider generation through preparation and UsageContext; parallel/image decorators forward estimation. Source cadence separately counts readable Chat/Messages reasoning. | Readable replayed thinking counts; archival SSE journals and opaque signatures/redacted payload are not semantic tokenizer text. These are local estimates, not exact provider token counts. Calibration cannot lower the conservative local bound; opaque output retains its measured residual without doubling represented thinking. Detected continuation/fallback usage is not matched to the wrong original request shape. |
@@ -738,7 +738,7 @@ large main-model fork merely because one episode fork is cheap.
 LCM runs synchronously under serving pressure (200k host / 100k children,
 limited by physical model capacity and output reservation) or manual `/compact`,
 replacing covered raw content with `<harness kind="lcm_memory">` (append-only
-span summaries + verbatim user messages + retrieval guidance) before the raw tail.
+span summaries by turn + running request + retrieval guidance) before the raw tail.
 
 ## Measured probe and cost model
 

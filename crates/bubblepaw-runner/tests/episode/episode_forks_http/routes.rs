@@ -139,14 +139,12 @@ async fn paid_route_recomputes_its_own_native_source_mapping() -> Result<()> {
         .await?;
     let rows = f.wire.requests.lock().unwrap();
     assert_eq!(rows.len(), 2);
-    for (idx, expected) in [
-        (0, "\"wire_positions\":[2,3]"),
-        (1, "\"wire_positions\":[2]"),
-    ] {
+    for idx in 0..2 {
         let msgs = rows[idx].1["messages"].as_array().unwrap();
         let ctrl = msgs[msgs.len() - 2]["content"].as_str().unwrap();
         assert!(
-            ctrl.contains(expected) && rows[idx].1.to_string().contains("MIDDLE_EXACT_FAILURE")
+            ctrl.contains("Numbers of these messages:\n0 user\n1 assistant: js\n2 result")
+                && rows[idx].1.to_string().contains("MIDDLE_EXACT_FAILURE")
         );
         assert!(!rows[idx].1.to_string().contains("BOUNDED_INPUT_SENTINEL"));
     }

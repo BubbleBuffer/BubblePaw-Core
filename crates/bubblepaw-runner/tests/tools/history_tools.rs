@@ -221,11 +221,14 @@ async fn episode_index_search_id_lookup_forks_and_js_readonly() {
             && m[1]["episode_id"] == ep1
             && m[3]["chapter_id"] == legacy_id
     );
-    assert!(
-        f.err(&f.session, "history_read", json!({"episode":ep1,"from":0}))
-            .await
-            .contains("outside the requested")
-    );
+    let outside = f.c("history_read", json!({"episode":ep1,"from":0})).await;
+    let indices: Vec<_> = outside["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(indices, vec![0, 1, 2, 3]);
     let p2 = f
         .c("history_read", json!({"count":1,"episode":ep1,"from":2}))
         .await;
@@ -264,7 +267,7 @@ async fn episode_index_search_id_lookup_forks_and_js_readonly() {
         .contains("mutually exclusive")
             && f.err(&f.session, "history_read", json!({"message_id":f_msg.id}))
                 .await
-                .contains("calling session")
+                .contains("message_id must be the ID or the number of a message in this session")
     );
 
     f.insert(&f.session, Role::Tool, "", vec![], Some("orig-call"));
@@ -455,17 +458,13 @@ async fn id_lookup_follows_next_offset_through_a_long_unicode_message() {
 }
 
 #[tokio::test]
-async fn offset_refuses_range_calls_and_positions_past_the_message() {
+async fn offset_requires_from_and_positions_past_the_message() {
     let f = Fixture::new();
     let message = f.msg("abc😀");
     for (input, expected) in [
         (
             json!({"offset":0}),
-            "offset requires message_id or tool_call_id",
-        ),
-        (
-            json!({"offset":0,"from":0}),
-            "offset requires message_id or tool_call_id",
+            "from is required unless chapter, episode or task is supplied",
         ),
         (
             json!({"message_id":message.id.as_str(),"offset":5}),

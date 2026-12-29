@@ -14,11 +14,25 @@ system prompt -> one <harness kind="lcm_memory"> user message -> recent raw mess
 - Canonical messages and delivered tool results remain append-only and retrievable.
 - Older complete exchanges are summarized on demand under pressure or manual `/compact`
   into immutable `ContextEpisode` spans stored via `Store::save_episode_with_events`.
-- Each span in `<harness kind="lcm_memory">` preserves its verbatim typed user and
-  `ChildTask` instructions alongside its summary prose. They stay whole unless together
-  they take more than an eighth of `min(window, cap)`; then the longest are shortened first.
-- Earlier span summaries stay byte-identical so the provider prompt cache stays warm
-  across compactions. Only the newest uncovered span is summarized and appended.
+- One summary is written per compaction, numbered as an episode. It holds a title, the
+  episode with message numbers at its key facts, and the list `STILL APPLIES`: the user's
+  standing rules, work left for later and stated facts, in the user's words with message
+  numbers. The list so far is part of every request; `unchanged` keeps it.
+- When the recent episodes no longer fit, the oldest leave together and the same request
+  folds them into the `ARCHIVE`, one index of all earlier episodes grouped by subject,
+  each line naming its episode and messages. Otherwise the index is not rewritten.
+- The memory message is rendered by code from the stored summaries: the newest index, the
+  recent episodes in full, the newest list, and the user's messages of a request that is
+  still running, word for word. Only above an eighth of the usable window, `min(window,
+  cap)`, are the longest of them shortened.
+- Sizes follow from the usable window: `total = window / 16`, between 4,000 and 24,000
+  tokens. Recent episodes take up to 50% of it and shrink to 24% when episodes leave; an
+  episode aims at 10%, the index at 35% and the list at 15%. The last three are targets
+  given to the model; its text is not cut to them.
+- Episodes folded into the index stay in the stored summaries, and their messages in the
+  history; both can be searched and read by episode or message number.
+- Summaries from before this form count as one episode each; their `Rules:` list is used
+  until a newer list exists.
 
 ## Chat prefix and tool catalog
 
@@ -82,9 +96,16 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
   under `auto`, any fork that still fails falls back once to span-only input
   (`SummaryInput`), whereas explicit `fork` returns the error.
-- Native Chat parents declaring `call_tool` retain their declarations unchanged and
-  ask for `call_tool({name:"submit_summary",arguments:{summary:"text"}})`. Plain text
-  remains accepted. Forks refuse `submit_result` without executing any tools.
+- Every summary request shows what the user typed in the span, the list so far, whether
+  the last request still runs, and, when episodes leave, the index so far.
+- Summary forks ask for the memory as plain text without tool calls and include a
+  short `Numbers of these messages:` list, so the model cites messages by number,
+  never by a position or an id. Native Chat parents keep their declarations
+  unchanged; a branch-local `submit_summary` `call_tool` return is still
+  understood, including extra string arguments carrying `=== STILL APPLIES ===`
+  or `=== ARCHIVE`, while forks refuse `submit_result` without executing any
+  tools. A delivered summary without `=== STILL APPLIES ===` when the user typed
+  in the span is retried once for the complete text with that part.
 - `tool_evidence_tokens = 0` keeps complete canonical tool arguments and results in
   span-only input; positive values budget bounded excerpts.
 

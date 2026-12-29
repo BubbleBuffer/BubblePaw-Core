@@ -105,8 +105,18 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
                 focus: None,
                 session_id: session,
                 span_text: "unused".into(),
-                target_tokens: 2000,
-                has_prior_summaries: false,
+                first: 0,
+                last: 4,
+                users: "(none)".into(),
+                episode: 1,
+                episode_tokens: 2000,
+                list_tokens: 300,
+                list: String::new(),
+                running: false,
+                leaving: String::new(),
+                leaving_text: String::new(),
+                archive_tokens: 700,
+                archive: String::new(),
             },
             EpisodeFork {
                 request,
@@ -158,8 +168,10 @@ async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_fork
     assert!(
         last["role"] == "user"
             && first < second
-            && control.contains(r#""protocol":"claude-code""#)
-            && control.contains(r#""wire_positions":[3]"#)
+            && control.contains("Cite messages by number, never by a position or an id.")
+            && control.contains(
+                "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
+            )
             && !control.contains("FUTURE")
     );
 

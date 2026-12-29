@@ -3,15 +3,17 @@ use super::history_record::{bounded_record, fits};
 use super::workspace::{string, unsigned, validate_fields};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use bubblepaw_core::{
-    ContextChapter, ContextEpisode, ContextSubjectChapter, Store, Tool, ToolContext,
-    ToolDefinition, ToolRegistry, ToolResult,
-};
+use bubblepaw_core::{Store, Tool, ToolContext, ToolDefinition, ToolRegistry, ToolResult};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
+
+#[path = "history_scope.rs"]
+mod history_scope;
+
+use self::history_scope::{ChapterRange, EpisodeRange, selected_range};
 
 /// Session archive reads, including in read-only mode.
 pub fn register_history_tools(registry: &mut ToolRegistry, store: Store) -> Result<()> {
@@ -28,18 +30,17 @@ struct HistoryTool {
     store: Store,
     name: &'static str,
 }
-struct ChapterRange {
-    chapter: ContextChapter,
-    from: usize,
-    to: usize,
-}
-struct EpisodeRange {
-    episode: ContextEpisode,
-    from: usize,
-    to: usize,
-}
 
+pub(super) fn present(input: &Value, key: &str) -> bool {
+    let Some(value) = input.get(key) else {
+        return false;
+    };
+    !value.is_null() && value.as_str() != Some("")
+}
 fn integer(input: &Value, key: &str) -> Result<Option<usize>> {
+    if !present(input, key) {
+        return Ok(None);
+    }
     unsigned(input, key, None)?
         .map(|value| usize::try_from(value).context(format!("{key} is too large")))
         .transpose()
@@ -50,75 +51,36 @@ fn count(input: &Value, key: &str) -> Result<usize> {
     Ok(count.min(50))
 }
 fn optional_id<'a>(input: &'a Value, key: &str) -> Result<Option<&'a str>> {
-    if input.get(key).is_none() {
+    if !present(input, key) {
         return Ok(None);
     }
-    let value = string(input, key)?;
-    ensure!(!value.is_empty(), "{key} must be a nonempty ID");
-    Ok(Some(value))
+    Ok(Some(string(input, key)?))
 }
-
-fn selected_range(
+/// A message ID, or a 0-based message number as an integer or numeric string.
+fn message_position(
     input: &Value,
-    task: Option<(usize, usize)>,
-    legacy: &[ChapterRange],
-    chapters: &[ContextSubjectChapter],
-    episodes: &[EpisodeRange],
-) -> Result<Option<(usize, usize)>> {
-    let ordinal = if input["chapter"].is_string() {
-        None
-    } else {
-        integer(input, "chapter")?
+    indexes: &HashMap<&str, usize>,
+    len: usize,
+) -> Result<Option<usize>> {
+    let Some(value) = input.get("message_id") else {
+        return Ok(None);
     };
-    let chapter_id = if input["chapter"].is_string() {
-        optional_id(input, "chapter")?
-    } else {
-        None
+    if value.is_null() || value.as_str() == Some("") {
+        return Ok(None);
+    }
+    if let Some(text) = value.as_str()
+        && let Some(&index) = indexes.get(text)
+    {
+        return Ok(Some(index));
+    }
+    let number = match value {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.parse::<u64>().ok(),
+        _ => None,
     };
-    let episode_id = optional_id(input, "episode")?;
-    ensure!(
-        usize::from(ordinal.is_some())
-            + usize::from(chapter_id.is_some())
-            + usize::from(episode_id.is_some())
-            + usize::from(task.is_some())
-            <= 1,
-        "chapter, episode and task are mutually exclusive"
-    );
-    if task.is_some() {
-        return Ok(task);
-    }
-    if let Some(ordinal) = ordinal {
-        let range = legacy.iter().find(|range| range.chapter.ordinal == ordinal)
-            .context("chapter must be an existing 1-based legacy ordinal in the calling session; use its string ID for subject chapters")?;
-        return Ok(Some((range.from, range.to)));
-    }
-    if let Some(id) = episode_id {
-        let range = episodes
-            .iter()
-            .find(|range| range.episode.id == id)
-            .context("episode must be an existing ID in the calling session")?;
-        return Ok(Some((range.from, range.to)));
-    }
-    if let Some(id) = chapter_id {
-        if let Some(range) = legacy.iter().find(|range| range.chapter.id == id) {
-            return Ok(Some((range.from, range.to)));
-        }
-        ensure!(
-            chapters.iter().any(|chapter| chapter.id == id),
-            "chapter must be an existing ID in the calling session"
-        );
-        let mut members = episodes
-            .iter()
-            .filter(|range| range.episode.chapter_id == id);
-        let first = members
-            .next()
-            .context("chapter has no episodes in the calling session")?;
-        return Ok(Some((
-            first.from,
-            members.next_back().map_or(first.to, |last| last.to),
-        )));
-    }
-    Ok(None)
+    Ok(number
+        .and_then(|number| usize::try_from(number).ok())
+        .filter(|&index| index < len))
 }
 
 /// Search argument keys and values as written, not JSON-escaped (paths, quotes, code).
@@ -145,6 +107,16 @@ fn push_values(out: &mut String, value: &Value) {
 }
 
 impl HistoryTool {
+    fn task(
+        &self,
+        context: &ToolContext,
+        input: &Value,
+        messages: usize,
+    ) -> Result<Option<(usize, usize)>> {
+        integer(input, "task")?
+            .map(|id| crate::todo::task_range(&self.store, &context.session_id, id, messages))
+            .transpose()
+    }
     fn execute(&self, context: &ToolContext, input: Value) -> Result<Value> {
         validate_fields(
             &input,
@@ -208,11 +180,6 @@ impl HistoryTool {
                 Ok(EpisodeRange { episode, from, to })
             })
             .collect::<Result<Vec<_>>>()?;
-        let task = integer(&input, "task")?
-            .map(|id| {
-                crate::todo::task_range(&self.store, &context.session_id, id, message_index.len())
-            })
-            .transpose()?;
         match self.name {
             "history_chapters" => {
                 let legacy_cutoff = self
@@ -241,11 +208,22 @@ impl HistoryTool {
                 let query = string(&input, "query")?;
                 let terms = query_terms(query)?;
                 let limit = count(&input, "limit")?;
+                let task = self.task(context, &input, message_index.len())?;
                 let selected = selected_range(&input, task, &legacy, &chapters, &episodes)?;
+                let first_visible = if selected.is_none() {
+                    self.store
+                        .context_view(&context.session_id)?
+                        .and_then(|view| view.frontier)
+                        .map(|frontier| message_index.partition_point(|(seq, _)| *seq <= frontier))
+                } else {
+                    None
+                };
                 let mut summaries = Vec::new();
                 let mut more = false;
                 for range in episodes.iter().rev().filter(|range| {
-                    selected.is_none_or(|(start, end)| range.from <= end && range.to >= start)
+                    selected.as_ref().is_none_or(|selection| {
+                        range.from <= selection.to && range.to >= selection.from
+                    })
                 }) {
                     ensure!(!context.cancellation.is_cancelled(), "cancelled");
                     let text = format!("{}\n{}", range.episode.title, range.episode.summary);
@@ -256,13 +234,22 @@ impl HistoryTool {
                         more = true;
                         break;
                     }
-                    summaries.push(json!({"id":range.episode.id,"title":range.episode.title,"from":range.from,"to":range.to,"snippet":snippet}));
+                    summaries.push(json!({"id":range.episode.id,"episode":range.episode.ordinal,"title":range.episode.title,"from":range.from,"to":range.to,"snippet":snippet}));
                 }
                 let mut matches = VecDeque::new();
                 // Searches contain the words they look for, so they would find themselves.
                 let mut searches = HashSet::new();
-                let (start, end) = selected.unwrap_or((0, message_index.len().saturating_sub(1)));
-                let bounds = message_index.get(start).zip(message_index.get(end));
+                let (start, end) = selected
+                    .as_ref()
+                    .map_or((0, message_index.len()), |selection| {
+                        (selection.from, selection.to + 1)
+                    });
+                let end = first_visible.map_or(end, |first| end.min(first));
+                let bounds = if start < end {
+                    message_index.get(start).zip(message_index.get(end - 1))
+                } else {
+                    None
+                };
                 if let Some(((first, _), (last, _))) = bounds {
                     self.store.for_each_message_range_while(&context.session_id, *first, *last, |_, message| {
                     let index = indexes[message.id.as_str()];
@@ -296,7 +283,7 @@ impl HistoryTool {
                             .iter()
                             .find(|chapter| chapter.id == episode.chapter_id)
                     });
-                    matches.push_back(json!({"index":index,"message_id":message.id,"role":message.role,"chapter":legacy_chapter.map(|chapter| chapter.ordinal),"chapter_id":subject.map(|chapter| &chapter.id).or_else(|| legacy_chapter.map(|chapter| &chapter.id)),"chapter_description":subject.map(|chapter| chapter.description.as_deref().unwrap_or("open")).or_else(|| legacy_chapter.map(|chapter| chapter.title.as_str())),"episode_id":episode.map(|episode| &episode.id),"episode_title":episode.map(|episode| &episode.title),"snippet":snippet}));
+                    matches.push_back(json!({"index":index,"message_id":message.id,"role":message.role,"chapter":legacy_chapter.map(|chapter| chapter.ordinal),"chapter_id":subject.map(|chapter| &chapter.id).or_else(|| legacy_chapter.map(|chapter| &chapter.id)),"chapter_description":subject.map(|chapter| chapter.description.as_deref().unwrap_or("open")).or_else(|| legacy_chapter.map(|chapter| chapter.title.as_str())),"episode_id":episode.map(|episode| &episode.id),"episode":episode.map(|episode| episode.ordinal),"episode_title":episode.map(|episode| &episode.title),"snippet":snippet}));
                     if matches.len() > limit {
                         matches.pop_front();
                         more = true;
@@ -305,6 +292,11 @@ impl HistoryTool {
                 })?;
                 }
                 let mut result = json!({"matches":[],"summaries":[],"more":false});
+                if let Some(first) = first_visible {
+                    result["not_searched"] = json!(format!(
+                        "messages {first} and later are still in your context"
+                    ));
+                }
                 // Taking turns keeps either list from using up the whole result.
                 let mut summaries = summaries.into_iter();
                 let mut matches = matches.into_iter().rev();
@@ -330,40 +322,43 @@ impl HistoryTool {
                 Ok(result)
             }
             "history_read" => {
-                let message_id = optional_id(&input, "message_id")?;
                 let tool_call_id = optional_id(&input, "tool_call_id")?;
                 let offset = integer(&input, "offset")?;
-                ensure!(
-                    message_id.is_none() || tool_call_id.is_none(),
-                    "message_id and tool_call_id are mutually exclusive"
-                );
-                ensure!(
-                    offset.is_none() || message_id.is_some() || tool_call_id.is_some(),
-                    "offset requires message_id or tool_call_id"
-                );
-                if message_id.is_some() || tool_call_id.is_some() {
-                    ensure!(
-                        ["from", "count", "chapter", "episode", "task"]
-                            .iter()
-                            .all(|key| input.get(key).is_none()),
-                        "ID lookup cannot be combined with from, count, chapter, episode or task"
-                    );
-                    let index = if let Some(id) = message_id {
-                        *indexes
-                            .get(id)
-                            .context("message_id must exist in the calling session")?
-                    } else {
-                        let id = tool_call_id.unwrap();
-                        let mut owner = None;
-                        self.store.for_each_message_range_while(&context.session_id, 0, i64::MAX, |_, message| {
-                            if message.tool_calls.iter().any(|call| call.id == id) {
-                                ensure!(owner.is_none(), "tool_call_id is ambiguous in the calling session; use message_id");
-                                owner = Some(indexes[message.id.as_str()]);
-                            }
-                            Ok(true)
-                        })?;
-                        owner.context("tool_call_id must identify an original tool call in the calling session")?
-                    };
+                let mut lookup = message_position(&input, &indexes, message_index.len())?
+                    .map(|index| (index, true));
+                if lookup.is_none()
+                    && let Some(id) = tool_call_id
+                {
+                    let mut owner = None;
+                    self.store.for_each_message_range_while(&context.session_id, 0, i64::MAX, |_, message| {
+                        if message.tool_calls.iter().any(|call| call.id == id) {
+                            ensure!(owner.is_none(), "tool_call_id is ambiguous in the calling session; use message_id");
+                            owner = Some(indexes[message.id.as_str()]);
+                        }
+                        Ok(true)
+                    })?;
+                    lookup = Some((
+                        owner.context("tool_call_id must identify an original tool call in the calling session")?,
+                        false,
+                    ));
+                } else if lookup.is_none() && present(&input, "message_id") {
+                    bail!("message_id must be the ID or the number of a message in this session");
+                }
+                let from = if lookup.is_none() {
+                    let from = integer(&input, "from")?;
+                    if offset.is_some()
+                        && let Some(from) = from
+                        && from < message_index.len()
+                    {
+                        lookup = Some((from, true));
+                    }
+                    from
+                } else {
+                    None
+                };
+                if let Some((index, range_capable)) = lookup
+                    && !(range_capable && present(&input, "count"))
+                {
                     let seq = message_index[index].0;
                     let message = self
                         .store
@@ -376,20 +371,41 @@ impl HistoryTool {
                     );
                 }
                 let count = count(&input, "count")?;
-                let selected = selected_range(&input, task, &legacy, &chapters, &episodes)?;
-                let from = integer(&input, "from")?
-                    .or(selected.map(|(from, _)| from))
-                    .context("from is required unless chapter, episode or task is supplied")?;
-                let end = selected.map_or(message_index.len(), |(_, to)| to + 1);
+                let selected = if lookup.is_some() {
+                    None
+                } else {
+                    let task = self.task(context, &input, message_index.len())?;
+                    selected_range(&input, task, &legacy, &chapters, &episodes)?
+                };
+                let summary_requested = selected.is_some()
+                    && present(&input, "episode")
+                    && ["from", "count", "offset", "message_id", "tool_call_id"]
+                        .iter()
+                        .all(|key| !present(&input, key));
+                let from = if let Some((index, _)) = lookup {
+                    index
+                } else {
+                    from.or(selected.as_ref().map(|selection| selection.from))
+                        .context("from is required unless chapter, episode or task is supplied")?
+                };
+                let end = match &selected {
+                    Some(selection) if from >= selection.from && from <= selection.to => {
+                        selection.to + 1
+                    }
+                    _ => message_index.len(),
+                };
                 ensure!(
                     from < message_index.len() || (from == 0 && message_index.is_empty()),
                     "from must be an existing 0-based message index"
                 );
-                ensure!(
-                    selected.is_none_or(|(start, to)| from >= start && from <= to),
-                    "from is outside the requested chapter, episode or task"
-                );
                 let mut result = json!({"messages":[],"next":null});
+                if summary_requested
+                    && let Some(episode) = selected
+                        .as_ref()
+                        .and_then(|selection| selection.episode.as_ref())
+                {
+                    result["summary"] = json!({"title":episode.title,"text":episode.summary});
+                }
                 let rows = if from < end {
                     self.store.messages_range(
                         &context.session_id,
@@ -416,6 +432,12 @@ impl HistoryTool {
                     result["next"] = json!(next);
                     if !fits(&result)? {
                         result["messages"].as_array_mut().unwrap().pop();
+                        if summary_requested && result["messages"].as_array().unwrap().is_empty() {
+                            result["next"] = json!(from);
+                            result["note"] =
+                                json!(format!("summary alone; messages begin at index {from}"));
+                            break;
+                        }
                         result["next"] = json!(index);
                         break;
                     }
@@ -432,7 +454,11 @@ impl Tool for HistoryTool {
     fn definition(&self) -> ToolDefinition {
         let chapter =
             json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","minLength":1}]});
+        let episode =
+            json!({"oneOf":[{"type":"integer","minimum":1},{"type":"string","minLength":1}]});
         let identifier = json!({"type":"string","minLength":1});
+        let message_id =
+            json!({"oneOf":[{"type":"integer","minimum":0},{"type":"string","minLength":1}]});
         let count = json!({"type":"integer","minimum":1});
         let (description, properties, required) = match self.name {
             "history_chapters" => (
@@ -441,13 +467,13 @@ impl Tool for HistoryTool {
                 vec![],
             ),
             "history_search" => (
-                "Search session text and original tool arguments for all case-insensitive whitespace terms. Matches name covered episode and chapter, with snippets <=300 characters, newest first; more says that something was left out. The summaries of earlier parts are searched too and listed in summaries, with the message range they cover. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. Filters are mutually exclusive. limit defaults to 20, maximum 50.",
-                json!({"query":{"type":"string"},"chapter":chapter,"episode":identifier,"task":count,"limit":count}),
+                "Search session text and original tool arguments for all case-insensitive whitespace terms. Matches name covered episode and chapter, with snippets <=300 characters, newest first; more says that something was left out. The summaries of earlier parts are searched too and listed in summaries, with the message range they cover. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID, number or E-number (E3); task accepts a todo task number. Filters are mutually exclusive. Messages after the stored view frontier are not searched unless filtered; not_searched says where they begin. limit defaults to 20, maximum 50.",
+                json!({"query":{"type":"string"},"chapter":chapter,"episode":episode,"task":count,"limit":count}),
                 vec!["query"],
             ),
             _ => (
-                "Read original session messages, tool calls and result links, with truncated and next. message_id fetches one original message (including masked output); tool_call_id fetches its original calling message with exact arguments. ID lookup cannot combine with pagination or range filters. Range reads preview <=4,000 characters of a text; to read on, look up its message_id with offset set to next_offset. Oversized tool calls fail clearly. count defaults to 20, maximum 50. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID; task accepts a todo task number. These mutually exclusive filters confine the range and default from to its start. All outputs capped at 60 KiB / 9,000 tokens.",
-                json!({"from":{"type":"integer","minimum":0},"chapter":chapter,"episode":identifier,"task":count,"message_id":identifier,"tool_call_id":identifier,"offset":{"type":"integer","minimum":0},"count":count}),
+                "Read original session messages, tool calls and result links, with truncated and next. message_id takes a message's ID or its number (179): alone it reads that one message, with count it reads count messages from there. tool_call_id reads its original calling message with exact arguments. Range reads take from or chapter/episode/task filters; from outside a filter reads to the end of the session. Range reads preview <=4,000 characters of a text; to read on, use a message lookup with offset set to next_offset; with from, offset applies to that one message. Oversized tool calls fail clearly. count defaults to 20, maximum 50. chapter accepts a chapter ID or legacy numeric ordinal; episode accepts an episode ID, number or E-number (E3); task accepts a todo task number. An episode read without from, count or offset starts with its summary when it fits. All outputs capped at 60 KiB / 9,000 tokens.",
+                json!({"from":{"type":"integer","minimum":0},"chapter":chapter,"episode":episode,"task":count,"message_id":message_id,"tool_call_id":identifier,"offset":{"type":"integer","minimum":0},"count":count}),
                 vec![],
             ),
         };

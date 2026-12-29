@@ -5,7 +5,7 @@ use bubblepaw_core::{ModelResponse, Reminder, request_components};
 mod admission;
 #[path = "episode_models_delivery.rs"]
 mod delivery;
-pub(super) use delivery::ForkDelivery;
+pub(super) use delivery::{ForkDelivery, message_numbers};
 
 pub(super) async fn summarize_fork_attempt(
     models: &HttpEpisodeModels,
@@ -53,38 +53,40 @@ pub(super) async fn summarize_fork_attempt(
     // earlier episode, even when a caller supplies a later capture.
     request.messages.truncate(last + 1);
     let fork_point = request.messages.len();
-    let mut mapping = match BranchView::of(fork.provider.as_ref(), &request, &|_| 0).mapping {
-        Ok(Some(mapping)) => mapping,
-        _ => {
-            return Err(unavailable("source_mapping_unavailable"));
-        }
-    };
-    let selected_ids: std::collections::HashSet<_> = request.messages[first..=last]
-        .iter()
-        .map(|message| message.id.as_str())
-        .collect();
-    let Some(sources) = mapping.get_mut("sources").and_then(Value::as_array_mut) else {
+    if !BranchView::of(fork.provider.as_ref(), &request, &|_| 0)
+        .mapping
+        .is_ok_and(|mapping| {
+            mapping.is_some_and(|mapping| mapping.get("sources").is_some_and(Value::is_array))
+        })
+    {
         return Err(unavailable("source_mapping_unavailable"));
+    }
+    let selected = &request.messages[first..=last];
+    let numbers = if prompt
+        .last
+        .checked_sub(prompt.first)
+        .is_some_and(|span| span.checked_add(1) == Some(selected.len()))
+    {
+        message_numbers(selected, prompt.first)
+    } else {
+        String::new()
     };
-    // Earlier rows remain intact in the input. Only the episode's new
-    // events need source-ID mapping in this appended range selector.
-    sources.retain(|source| {
-        source["source_id"]
-            .as_str()
-            .is_some_and(|id| selected_ids.contains(id))
-    });
-    let control = format!(
-        "SPAN MEMORY BRANCH (host control, not a source event or user request). Write span memory; do not continue the workspace task.\nSummarize source range {} through {}, inclusive; earlier messages are background context only. Use the mapping's origin and is_typed_user fields, not wire role alone (is_typed_user=true is a human request; origin=child_task is a delegated task; origin=generated is host scaffolding). Cite stable source message and tool-call IDs from the mapping; never store wire or prepared positions. END is a snapshot boundary, not an interruption.\n{}\nSource mapping:\n{}\n\n{}",
-        fork.first_message_id,
-        fork.last_message_id,
-        delivery.instruction(),
-        mapping,
-        summary_instructions(prompt, models.history_tools_for(session_id))
+    let mut control = format!(
+        "SPAN MEMORY BRANCH (host control, not a source event or user request). Write span memory; do not continue the workspace task.\nSummarize messages {}-{} of the chat, the ones after the memory that are not summarized yet; earlier text is background only. Cite messages by number, never by a position or an id.\n{}",
+        prompt.first,
+        prompt.last,
+        delivery.instruction()
     );
+    if !numbers.is_empty() {
+        control.push('\n');
+        control.push_str(&numbers);
+    }
+    control.push_str("\n\n");
+    control.push_str(&summary_instructions(prompt));
     let return_control = format!(
-        "HOST SUMMARY RETURN CONTROL (not a user request). Return the span summary for {}..{} now. {}",
-        fork.first_message_id,
-        fork.last_message_id,
+        "HOST SUMMARY RETURN CONTROL (not a user request). Return the summary of messages {}-{} now. {}",
+        prompt.first,
+        prompt.last,
         delivery.instruction()
     );
     // The return control is host-generated, not a typed request: a Generated
@@ -159,6 +161,7 @@ pub(super) async fn summarize_fork_attempt(
             kind: "summary_fork",
             model: &model,
             attempt,
+            require_list: !prompt.users.trim().is_empty() && prompt.users.trim() != "(none)",
         },
         &|text| summary_output_reason("summary_fork", text).is_none(),
     )
@@ -206,12 +209,15 @@ pub(super) struct ForkCall<'a> {
     pub kind: &'a str,
     pub model: &'a str,
     pub attempt: usize,
+    /// Whether the span contains typed user text, so the reply needs the list.
+    pub require_list: bool,
 }
 
 /// Send a fork of the parent prefix. The fork keeps the parent's tools so the
 /// prefix stays byte-identical; a tool call is answered with an error result that
 /// asks for plain text and retried once, and a second tool call fails as
-/// `tool_call_returned`. A missing text answer has its own single recovery retry.
+/// `tool_call_returned`. A missing text answer, or a summary missing the list
+/// when the user typed in the span, has one recovery retry.
 /// Usage covers every attempt; each attempt is measured against the prompt cache.
 pub(super) async fn dispatch_fork(
     models: &HttpEpisodeModels,
@@ -230,10 +236,12 @@ pub(super) async fn dispatch_fork(
         kind,
         model,
         attempt,
+        require_list,
     } = call;
     let mut usage = Usage::default();
     let mut tool_retry_used = false;
     let mut empty_retry_used = false;
+    let mut missing_list_first: Option<ModelResponse> = None;
     loop {
         let sent =
             models
@@ -303,9 +311,13 @@ pub(super) async fn dispatch_fork(
             .as_mut()
             .is_ok_and(|response| delivery.extract(response));
         let accepted = delivered
-            && response
-                .as_ref()
-                .is_ok_and(|response| response.tool_calls.is_empty() && valid(&response.text));
+            && response.as_ref().is_ok_and(|response| {
+                response.tool_calls.is_empty()
+                    && valid(&response.text)
+                    && (empty_retry_used
+                        || !require_list
+                        || response.text.contains("=== STILL APPLIES ==="))
+            });
         trace_call(
             models.trace.as_ref(),
             kind,
@@ -316,14 +328,33 @@ pub(super) async fn dispatch_fork(
             cache_outcome.as_ref().map(|outcome| outcome.metrics()),
         );
         let response = response.map_err(|error| with_episode_usage(error, usage.clone()))?;
-        if delivered {
-            if !response.text.trim().is_empty() || empty_retry_used {
+        if delivered && let Some(first) = missing_list_first.take() {
+            if response.text.trim().is_empty() {
+                return Ok((first, usage));
+            }
+            return Ok((response, usage));
+        } else if delivered {
+            if response.text.trim().is_empty() {
+                if empty_retry_used {
+                    return Ok((response, usage));
+                }
+                empty_retry_used = true;
+                request
+                    .messages
+                    .push(super::chat_requests::empty_summary_retry(session));
+            } else if require_list
+                && !response.text.contains("=== STILL APPLIES ===")
+                && !empty_retry_used
+            {
+                empty_retry_used = true;
+                request.messages.push(assistant_reply(session, &response));
+                request
+                    .messages
+                    .push(super::chat_requests::missing_list_retry(session));
+                missing_list_first = Some(response);
+            } else {
                 return Ok((response, usage));
             }
-            empty_retry_used = true;
-            request
-                .messages
-                .push(super::chat_requests::empty_summary_retry(session));
         } else if tool_retry_used {
             return Err(models.output_failure(
                 kind,
@@ -339,6 +370,22 @@ pub(super) async fn dispatch_fork(
         }
         admission::admit_fork(models, fork, session, &request)
             .map_err(|error| with_episode_usage(error, usage.clone()))?;
+    }
+}
+
+fn assistant_reply(session: &str, response: &ModelResponse) -> Message {
+    Message {
+        id: String::new(),
+        session_id: session.to_owned(),
+        role: Role::Assistant,
+        origin: None,
+        content: bubblepaw_core::reply_blocks(&response.thinking, &response.text),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        provider_state: response.provider_state.clone(),
+        is_error: false,
+        created_at: String::new(),
+        ..Default::default()
     }
 }
 
@@ -373,14 +420,6 @@ fn refuse_tool_calls(request: &mut ModelRequest, session: &str, response: ModelR
         });
     }
 }
-/// The span memory prompt with its size limits, retrieval availability, prior-summary rule, and optional focus.
-pub(super) fn summary_instructions(input: &SummaryInput, has_history_tools: bool) -> String {
-    let limit = crate::lcm::summary_limit_tokens(input.target_tokens);
-    crate::lcm::render_summary_prompt(
-        input.target_tokens,
-        limit,
-        has_history_tools,
-        input.has_prior_summaries,
-        input.focus.as_deref(),
-    )
+pub(super) fn summary_instructions(input: &SummaryInput) -> String {
+    crate::lcm::render_summary_prompt(input)
 }

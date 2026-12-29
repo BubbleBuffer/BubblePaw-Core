@@ -38,10 +38,11 @@ the loop delivers the whole batch before requesting the next model response.
 
 Structured results go through a `submit_result` tool, never a provider response
 schema (2026-10-23). Summary and chapter forks resend the parent request
-byte-identically and deliver memory via `call_tool` to branch-only
-`submit_summary` or `submit_chapter` targets; these names remain unknown in the
-main run, and forks refuse `submit_result`. See [execution modes](codemode.md)
-and the [LCM contract](lcm-contract.md).
+byte-identically and ask for the memory as plain text, citing messages by
+number; a branch-only `submit_summary` or `submit_chapter` `call_tool` return is
+still understood. These names remain unknown in the main run, and forks refuse
+`submit_result`. See [execution modes](codemode.md) and the
+[LCM contract](lcm-contract.md).
 
 ## One central store, first process hosts (2026-10-21)
 

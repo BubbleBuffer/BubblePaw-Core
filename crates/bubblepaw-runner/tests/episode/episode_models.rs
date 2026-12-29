@@ -129,8 +129,18 @@ fn summary() -> SummaryInput {
         focus: None,
         session_id: "session".into(),
         span_text: "agent work".into(),
-        target_tokens: 2000,
-        has_prior_summaries: true,
+        first: 0,
+        last: 3,
+        users: "- (message 0) Fix it".into(),
+        episode: 1,
+        episode_tokens: 2000,
+        list_tokens: 300,
+        list: String::new(),
+        running: false,
+        leaving: String::new(),
+        leaving_text: String::new(),
+        archive_tokens: 700,
+        archive: String::new(),
     }
 }
 fn open_trace(dir: &Path) -> (std::path::PathBuf, JsonlTrace) {
@@ -158,11 +168,13 @@ async fn summary_sends_reasoning_context_and_record_trace() {
     assert!(user.ends_with(
         "END OF SPAN. Summarize the span above. Do not continue it and do not call tools."
     ));
-    assert!(
-        reqs[0]
-            .system_prompt
-            .contains("about 2000 tokens (model tokens, not words), at most 2666 tokens")
-    );
+    let system = &reqs[0].system_prompt;
+    assert!(system.contains("Messages 0-3 are leaving the live context"));
+    assert!(system.contains("Write episode 1, at most about 2000 tokens"));
+    assert!(system.contains("- (message 0) Fix it"));
+    assert!(system.contains("=== STILL APPLIES ==="));
+    assert!(!system.contains("3. Episodes"));
+    assert!(!system.contains("still being worked on"));
 }
 
 #[tokio::test]
@@ -290,7 +302,7 @@ async fn role_retries_only_unpublished_provider_errors() {
 #[tokio::test]
 async fn length_is_guidance_without_a_size_backstop() {
     let mut input = summary();
-    input.target_tokens = 1;
+    input.episode_tokens = 1;
     let s1 = serve(vec![chat(&format!("# Long\n{}", "a".repeat(20000)))]);
     assert!(models(&s1).summarize(input).await.is_ok());
     let s2 = serve(vec![chat(&format!("# Too long\n{}", "a".repeat(65536)))]);
@@ -324,14 +336,19 @@ async fn summary_role_resolves_and_skips_unavailable_keys() {
 }
 
 #[tokio::test]
-async fn summary_request_omits_history_lookup_promise_unless_enabled() -> Result<()> {
+async fn summary_request_uses_episode_archive_prompt_regardless_of_history_tools() -> Result<()> {
+    let mut input = summary();
+    input.leaving = "1-2".into();
+    input.archive = "### Earlier\n- old fact [E1, messages 2-3]".into();
     let default_server = serve(vec![chat("# Episode\nStanding facts kept.\nOpen: none")]);
-    models(&default_server).summarize(summary()).await?;
+    models(&default_server).summarize(input.clone()).await?;
     let default_system = default_server.requests.lock().unwrap()[0]
         .system_prompt
         .clone();
-    assert!(default_system.contains("history retrieval tools are not available"));
-    assert!(!default_system.contains("can retrieve the originals"));
+    assert!(default_system.contains("3. Episodes 1-2 leave the context now"));
+    assert!(default_system.contains("=== ARCHIVE ===\n<the whole index>"));
+    assert!(!default_system.contains("history retrieval tools"));
+    assert!(!default_system.contains("history_read and history_search are available"));
 
     let with_tools_server = serve(vec![chat("# Episode\nStanding facts kept.\nOpen: none")]);
     let mut reg = ProviderRegistry::new("main", Arc::new(NoProvider));
@@ -345,11 +362,11 @@ async fn summary_request_omits_history_lookup_promise_unless_enabled() -> Result
         None,
     )?
     .with_history_tools(true);
-    with_tools.summarize(summary()).await?;
+    with_tools.summarize(input).await?;
     let tools_system = with_tools_server.requests.lock().unwrap()[0]
         .system_prompt
         .clone();
-    assert!(tools_system.contains("history_read and history_search are available"));
+    assert_eq!(tools_system, default_system);
     Ok(())
 }
 
