@@ -114,10 +114,7 @@ function items(records: readonly any[]): Item[] {
  *  run of user and system messages is one turn however it was written. A cut
  *  inside a record (results and a steering text in one record) or at a user
  *  message (where a run's end cannot be told) is refused. `awaited` holds the
- *  ids of the tool calls whose results Claude Code has not been given yet: the
- *  last step's, unless a next step is handing them over (it holds a waiter on
- *  the parked query). Without one, or without the query, when a rebuild
- *  replaces the file, this file will never get them. */
+ *  ids of the tool calls whose results Claude Code has not been given yet. */
 export function forkCut(records: readonly any[], prefix: readonly Message[], awaited: readonly string[] = []): string {
 	const list = items(records);
 	const cache = new Map<string, string>();
