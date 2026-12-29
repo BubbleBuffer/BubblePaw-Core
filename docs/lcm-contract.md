@@ -116,7 +116,9 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   `context_subject_chapters` and dropping the oldest rendered spans from the serving
   prefix only if the stored episodes alone would exceed the context budget (stored
   rows are never mutated or deleted). `history_chapters`, `history_search`, and
-  `history_read` continue reading episodes and legacy chapters read-only.
+  `history_read` continue reading episodes and legacy chapters read-only;
+  `history_search` also matches stored episode titles and summaries and returns
+  them newest first alongside newest-first message matches.
 
 ## Transaction budget & telemetry
 
