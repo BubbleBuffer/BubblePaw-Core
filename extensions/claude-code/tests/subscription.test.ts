@@ -2,7 +2,7 @@
 // mode and the usage-limit reason (docs/providers.md, "Claude subscriptions").
 import { describe, expect, test } from "bun:test";
 import { classify, limitTypeOf } from "../src/errors.js";
-import { childEnv, ClaudeCodeProvider, parseSystemPromptMode, queryOptions, type SystemPromptMode } from "../src/provider.js";
+import { childEnv, ClaudeCodeProvider, ENVIRONMENT_NOTE, parseSystemPromptMode, queryOptions, type SystemPromptMode } from "../src/provider.js";
 import { fakeQuery } from "./fake-sdk.js";
 import { request, user } from "./helpers.js";
 
@@ -44,16 +44,17 @@ describe("child env", () => {
 
 describe("system prompt mode", () => {
 	const base = { cwd: ".", model: "haiku", systemPrompt: "You are BubblePaw." };
+	const sent = `You are BubblePaw.\n\n${ENVIRONMENT_NOTE}`;
 
 	test("preset-append is the default", () => {
 		expect(parseSystemPromptMode(undefined)).toBe("preset-append");
 		expect(parseSystemPromptMode("")).toBe("preset-append");
-		expect(queryOptions(base).systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "You are BubblePaw." });
+		expect(queryOptions(base).systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: sent });
 	});
 
-	test("replace sends BubblePaw's prompt alone as a plain string", () => {
+	test("replace sends BubblePaw's prompt without the preset, as a plain string", () => {
 		expect(parseSystemPromptMode("replace")).toBe("replace");
-		expect(queryOptions({ ...base, systemPromptMode: "replace" }).systemPrompt).toBe("You are BubblePaw.");
+		expect(queryOptions({ ...base, systemPromptMode: "replace" }).systemPrompt).toBe(sent);
 	});
 
 	test("an unknown mode is refused", () => {
@@ -61,8 +62,8 @@ describe("system prompt mode", () => {
 	});
 
 	for (const [mode, expected] of [
-		["replace", "You are BubblePaw."],
-		["preset-append", { type: "preset", preset: "claude_code", append: "You are BubblePaw." }],
+		["replace", sent],
+		["preset-append", { type: "preset", preset: "claude_code", append: sent }],
 	] as [SystemPromptMode, unknown][]) {
 		test(`a session step uses ${mode}`, async () => {
 			const fake = fakeQuery([{ sessionId: "cc1", turns: [{ text: "hi" }] }]);

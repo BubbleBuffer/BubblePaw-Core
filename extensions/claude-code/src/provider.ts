@@ -71,6 +71,9 @@ export function childEnv(source: Record<string, string | undefined> = process.en
 	return { ...env, ...CC_CHILD_ENV };
 }
 
+/** Claude Code tells the model about its own process in every session, in both prompt modes. */
+export const ENVIRONMENT_NOTE = 'The "# Environment" note in this chat describes the Claude Code process that carries it. Its working directory, git and shell entries are not those of your workspace.';
+
 /** Query options shared by every step query (pcb's queryOptions, with
  *  `settingSources: []` as settled for BubblePaw). */
 export function queryOptions(base: {
@@ -80,8 +83,11 @@ export function queryOptions(base: {
 	env?: Record<string, string | undefined>;
 	systemPromptMode?: SystemPromptMode;
 }) {
+	const systemPrompt = base.systemPrompt && `${base.systemPrompt}\n\n${ENVIRONMENT_NOTE}`;
 	return {
 		cwd: base.cwd,
+		// Without a title Claude Code spends one more request on naming the session.
+		title: "BubblePaw",
 		env: childEnv(base.env ?? process.env),
 		model: base.model,
 		tools: [] as string[],
@@ -98,8 +104,8 @@ export function queryOptions(base: {
 			includeGitInstructions: false,
 		},
 		systemPrompt: base.systemPromptMode === "replace"
-			? base.systemPrompt
-			: { type: "preset", preset: "claude_code", append: base.systemPrompt || undefined },
+			? systemPrompt
+			: { type: "preset", preset: "claude_code", append: systemPrompt || undefined },
 	};
 }
 
