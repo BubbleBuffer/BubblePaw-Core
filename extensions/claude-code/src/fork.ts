@@ -10,7 +10,8 @@
 // fork leaves nothing behind. The cut is found by aligning the session file's
 // records with the request's messages (`forkCut`); where the two do not line up
 // or the file is not complete up to the cut, the fork fails `transient`, and the
-// host's gather asks again later.
+// host's gather asks again later. Tool results not yet handed to Claude Code
+// cannot be in the file, so a cut that needs them is `forkImpossible`.
 
 import { getSessionPath } from "cc-session-io";
 import { readFileSync } from "node:fs";
@@ -112,10 +113,12 @@ function items(records: readonly any[]): Item[] {
  *  the order of assistant messages, tool results and user turns are compared; a
  *  run of user and system messages is one turn however it was written. A cut
  *  inside a record (results and a steering text in one record) or at a user
- *  message (where a run's end cannot be told) is refused. */
-export function forkCut(records: readonly any[], prefix: readonly Message[]): string {
+ *  message (where a run's end cannot be told) is refused. `awaited` holds the
+ *  ids of the tool calls whose results Claude Code has not been given yet. */
+export function forkCut(records: readonly any[], prefix: readonly Message[], awaited: readonly string[] = []): string {
 	const list = items(records);
 	const cache = new Map<string, string>();
+	const notHandedOver = new Set(awaited.map((id) => sanitizeToolId(id, cache)));
 	let j = 0;
 	let last: Item | undefined;
 	const skipNotes = () => {
@@ -142,7 +145,11 @@ export function forkCut(records: readonly any[], prefix: readonly Message[]): st
 		} else {
 			skipNotes();
 			const item = list[j];
-			if (item?.k !== "t" || item.id !== sanitizeToolId(m.tool_call_id ?? "", cache)) throw unavailable("a tool result does not match the session file");
+			const id = sanitizeToolId(m.tool_call_id ?? "", cache);
+			if (item?.k !== "t" || item.id !== id) {
+				if (notHandedOver.has(id)) throw impossible("a tool result has not been handed to Claude Code");
+				throw unavailable("a tool result does not match the session file");
+			}
 			last = item;
 			j++;
 		}
