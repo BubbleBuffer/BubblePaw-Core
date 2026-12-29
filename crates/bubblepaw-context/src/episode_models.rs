@@ -20,7 +20,7 @@ pub struct SummaryInput {
     pub has_prior_summaries: bool,
     /// The turns this span touches, one line per turn.
     pub turns: String,
-    /// The user's standing rules from the previous summaries, or empty.
+    /// The rules carried over from the previous summaries, or empty.
     pub rules: String,
 }
 

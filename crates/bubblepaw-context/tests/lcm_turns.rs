@@ -109,7 +109,8 @@ fn render(
     messages: &[Message],
     episodes: &[MemoryEpisode<'_>],
     user_budget: usize,
-    message_budget: usize,
+    notes_budget: usize,
+    turn_list_budget: usize,
 ) -> Result<String> {
     let mut load = |index: usize| Ok(messages[index].clone());
     let (text, ends) = render_memory(
@@ -117,7 +118,8 @@ fn render(
         episodes,
         &mut load,
         user_budget,
-        message_budget,
+        notes_budget,
+        turn_list_budget,
         true,
     )?;
     assert_eq!(ends.len(), episodes.len());
@@ -126,7 +128,7 @@ fn render(
 }
 
 #[test]
-fn renders_rules_earlier_lines_recent_results_and_latest_notes() -> Result<()> {
+fn renders_rules_earlier_results_and_latest_notes() -> Result<()> {
     let s = "s-eight";
     let mut messages = Vec::new();
     for index in 1..=8 {
@@ -203,10 +205,15 @@ Open: none
         start: 0,
         end: messages.len(),
     }];
-    let text = render(&messages, &memory, 100_000, 100_000)?;
-    assert!(text.contains("## The user's standing rules\n- [turn 2] Don't touch the database"));
-    assert!(text.contains("## Earlier turns\n- Turn 1 (messages 0-1): Fix login"));
-    assert!(text.contains("- Turn 2 (messages 2-3): Add logout"));
+    let text = render(&messages, &memory, 100_000, 0, 100_000)?;
+    assert!(
+        text.contains(
+            "## What the user said that still applies\n- [turn 2] Don't touch the database"
+        )
+    );
+    assert!(!text.contains("## Earlier turns"));
+    assert!(text.contains("## Turn 1 (messages 0-1): Fix login\nlogin fixed"));
+    assert!(text.contains("## Turn 2 (messages 2-3): Add logout\nlogout added"));
     assert!(!text.contains("old login notes") && !text.contains("old logout notes"));
     assert!(text.contains("## Turn 3 (messages 4-5): Build cache\ncache result 3"));
     assert!(!text.contains("notes 3"));
@@ -254,7 +261,7 @@ fn one_turn_summarized_three_times_keeps_all_notes() -> Result<()> {
             end: index + 1,
         })
         .collect();
-    let text = render(&messages, &memory, 100_000, 100_000)?;
+    let text = render(&messages, &memory, 100_000, 100_000, 100_000)?;
     for (index, note) in ["first note", "second note", "third note"]
         .into_iter()
         .enumerate()
@@ -266,12 +273,12 @@ fn one_turn_summarized_three_times_keeps_all_notes() -> Result<()> {
         assert!(text.contains(&format!("result {}", index + 1)));
         assert!(text.contains(note));
     }
-    assert!(!text.contains("## The user's standing rules"));
+    assert!(!text.contains("## What the user said that still applies"));
     Ok(())
 }
 
 #[test]
-fn old_format_episode_renders_in_full_when_latest_and_as_a_line_when_old() -> Result<()> {
+fn old_format_episode_renders_in_full_when_latest_and_as_a_result_when_old() -> Result<()> {
     let s = "s-old";
     let messages = vec![
         user_msg(s, "u1", "one"),
@@ -293,10 +300,8 @@ fn old_format_episode_renders_in_full_when_latest_and_as_a_line_when_old() -> Re
         start: 0,
         end: 4,
     }];
-    let full = render(&messages, &latest_only, 100_000, 100_000)?;
-    assert!(full.contains("legacy facts"));
-    assert!(full.contains("Old Title"));
-
+    let full = render(&messages, &latest_only, 100_000, 100_000, 100_000)?;
+    assert!(full.contains("legacy facts") && full.contains("Old Title"));
     let new = episode(
         2,
         &messages[4],
@@ -316,81 +321,66 @@ fn old_format_episode_renders_in_full_when_latest_and_as_a_line_when_old() -> Re
             end: 6,
         },
     ];
-    let old_is_line = render(&messages, &both, 100_000, 100_000)?;
-    assert!(old_is_line.contains("- Turns 1-2 (messages 0-3): Old Title"));
-    assert!(!old_is_line.contains("legacy facts"));
-    assert!(old_is_line.contains("new notes"));
+    let old_is_result = render(&messages, &both, 100_000, 0, 100_000)?;
+    let old_heading = "## Turns 1-2 (messages 0-3): Old Title\nlegacy facts\nOpen: none";
+    assert!(old_is_result.contains(old_heading) && old_is_result.contains("new notes"));
     Ok(())
 }
 
 #[test]
-fn over_budget_shrinks_oldest_results_first_and_never_rules_or_running_request() -> Result<()> {
-    let s = "s-shrink";
-    let messages = vec![
-        user_msg(s, "u1", "first"),
-        assistant_msg(s, "a1", "one"),
-        user_msg(s, "u2", "second"),
-        assistant_msg(s, "a2", "two"),
-        user_msg(s, "u3", "latest running request marker"),
-        tool_call_msg(s, "a3", &[("c3", "read")]),
-    ];
-    let summary = r#"# Shrink
-Rules:
-- [turn 1] rule marker stays
-
-## Turn 1: First task
-Result:
-turn1 result marker repeated repeated repeated repeated repeated repeated repeated repeated
-Notes:
-old notes one
-
-## Turn 2: Second task
-Result:
-turn2 result marker stays
-Notes:
-old notes two
-
-## Turn 3: Third task
-Result:
-turn3 result marker
-Notes:
-latest detailed notes
-Open: none
-"#;
-    let ep = episode(1, &messages[0], &messages[5], "Shrink", summary);
+fn sections_fade_from_notes_to_results_to_dropped_under_their_limits() -> Result<()> {
+    let s = "s-fade";
+    let mut messages = Vec::new();
+    for index in 1..=6 {
+        messages.push(user_msg(s, &format!("u{index}"), "request"));
+        messages.push(assistant_msg(s, &format!("a{index}"), "done"));
+    }
+    messages.push(user_msg(s, "u7", "running request marker"));
+    messages.push(tool_call_msg(s, "a7", &[("c7", "read")]));
+    let sections = (1..=7)
+        .map(|i| format!("\n## Turn {i}: Task {i}\nResult:\nresult {i}\nNotes:\nnotes {i}\n"));
+    let summary = format!(
+        "# Fading\nRules:\n- [turn 2] keep the rule marker\n{}Open: none\n",
+        sections.collect::<String>()
+    );
+    let ep = episode(1, &messages[0], &messages[13], "Fading", &summary);
     let memory = [MemoryEpisode {
         episode: &ep,
         start: 0,
         end: messages.len(),
     }];
-    let full = render(&messages, &memory, 100_000, 100_000)?;
-    let full_tokens = text_tokens(&full);
-    let mut found_order = false;
-    for budget in 0..full_tokens {
-        let text = render(&messages, &memory, 100_000, budget)?;
-        assert!(
-            text.contains("rule marker stays"),
-            "rules must stay at budget {budget}"
-        );
-        assert!(
-            text.contains("- [u3] latest running request marker"),
-            "running request must stay at budget {budget}"
-        );
-        if !text.contains("turn1 result marker") && text.contains("turn2 result marker") {
-            assert!(text.contains("- Turn 1 (messages 0-1): First task"));
-            found_order = true;
-        }
+    let heading = |i: usize| {
+        format!(
+            "## Turn {i} (messages {}): Task {i}",
+            (i - 1) * 2,
+            (i - 1) * 2 + 1
+        )
+    };
+    let notes = |i: usize| format!("{}\nresult {i}\n\nnotes {i}", heading(i));
+    let result = |i: usize| format!("{}\nresult {i}", heading(i));
+    let notes_budget = text_tokens(&notes(7)) + text_tokens(&notes(6));
+    let list_budget: usize = [3, 4, 5].iter().map(|i| text_tokens(&result(*i))).sum();
+    let render_once = || render(&messages, &memory, 100_000, notes_budget, list_budget);
+    let text = render_once()?;
+    assert_eq!(text, render_once()?);
+    for i in 6..=7 {
+        assert!(text.contains(&notes(i)));
     }
-    assert!(
-        found_order,
-        "a budget must keep turn 2's result while turn 1 became a line"
-    );
-    let smallest = render(&messages, &memory, 100_000, 0)?;
-    assert!(!smallest.contains("First task") && !smallest.contains("Second task"));
-    assert!(
-        smallest.contains("latest detailed notes"),
-        "the newest section stays"
-    );
+    for i in 3..=5 {
+        assert!(text.contains(&result(i)) && !text.contains(&format!("notes {i}")));
+    }
+    assert!(!text.contains("Task 2") && !text.contains("Task 1"));
+    assert!(text.contains(
+        "## Earlier turns\nTurns 1-2 are not shown here. history_search finds their summaries and messages."
+    ));
+    let rules = "## What the user said that still applies\n- [turn 2] keep the rule marker";
+    let running = "- [u7] running request marker";
+    assert!(text.contains(rules) && text.contains(running));
+    let none = render(&messages, &memory, 100_000, 0, 0)?;
+    assert!(none.contains(&notes(7)), "newest keeps its notes");
+    assert!(!none.contains("Task 6") && !none.contains("Task 1"));
+    assert!(none.contains("Turns 1-6 are not shown here."));
+    assert!(none.contains(rules) && none.contains(running));
     Ok(())
 }
 
@@ -420,7 +410,7 @@ fn a_summary_with_wrong_turn_numbers_is_placed_by_its_messages() -> Result<()> {
             start: 12,
             end: 16,
         }];
-        let shown = render(&messages, &memory, 1_000, 1_000)?;
+        let shown = render(&messages, &memory, 1_000, 0, 100_000)?;
         assert!(shown.contains(&format!("## Turn {alpha} (")) && shown.contains("alpha result"));
         assert!(shown.contains(&format!(
             "## Turn {beta} (messages 14-15): Beta\nbeta result\n\nbeta notes"

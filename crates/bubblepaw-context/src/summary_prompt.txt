@@ -9,7 +9,7 @@ Write one section per turn, in this shape:
 
 # <title of the span>
 Rules:
-- [turn 2] <a standing instruction, in the user's words>
+- [turn 2] <a standing instruction or fact, in the user's words>
 
 ## Turn 7: <title>
 Result:
@@ -17,9 +17,9 @@ Result:
 Notes:
 <the detailed state, as described below>
 
-What stays visible depends on age. The Rules always do. A turn's Notes do until a later turn is summarized, its Result for the five turns after it, and then only its title. So put what later turns need into the Result or the Rules. The user's messages of a turn that is still running stay visible word for word, but a very long one keeps only its start and end, so record what its middle asks for. Messages of finished turns do not stay visible.
+What stays visible depends on age and room. The Rules always do. A turn's Notes stay for a while, then only its title and Result, and in the end nothing but a search finds it. So put what later turns need into the Result or the Rules. The user's messages of a turn that is still running stay visible word for word, but a very long one keeps only its start and end, so record what its middle asks for. Messages of finished turns do not stay visible.
 
-Rules: every instruction or preference of the user that still applies to later work, in the user's own wording as far as possible, each with the turn it comes from. Start from the rules known so far, keep those that still hold, apply changes and withdrawals, and add new ones from this span. Leave out instructions that concern only one request. Write "Rules: none" when there are none. Rules known so far:
+Rules: every instruction or preference of the user that still applies to later work, and every fact the user stated that later work may need, also when it was said in passing or has nothing to do with the current request (a number, a date, a name, a reason). Use the user's own wording as far as possible, one line each, with the turn it comes from. Start from the rules known so far, keep those that still hold, apply changes and withdrawals, and add new ones from this span. Leave out instructions and facts that concern only one finished request, and what the files in the workspace already say. Write "Rules: none" when there are none. Rules known so far:
 {rules}
 
 Notes are a compact state/progress record, not a transcript. {prior_note}

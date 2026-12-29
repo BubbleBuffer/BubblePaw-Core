@@ -73,7 +73,8 @@ impl LcmContext {
             &memory_episodes,
             &mut |index| snapshot.message(index),
             config.user_message_budget(),
-            config.memory_budget(),
+            config.turn_notes_budget(),
+            config.turn_list_budget(),
             self.models.has_history_tools(session),
         )?;
         let created_at = episodes

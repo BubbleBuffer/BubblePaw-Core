@@ -6,8 +6,6 @@ use anyhow::Result;
 use bubblepaw_ai::{Message, Role};
 use bubblepaw_core::ContextEpisode;
 
-/// Turns before the latest summarized one that still show their result.
-const RECENT_TURNS: usize = 5;
 /// Stands in for a result the model did not write.
 const EXCERPT_TOKENS: usize = 200;
 const OPENING: &str = "<harness kind=\"lcm_memory\">\n";
@@ -24,7 +22,6 @@ pub struct MemoryEpisode<'a> {
 enum Level {
     Notes,
     Result,
-    Line,
     Dropped,
 }
 
@@ -36,6 +33,7 @@ struct Section {
     result: String,
     notes: String,
     range: (usize, usize),
+    turn_range: (usize, usize),
     level: Level,
 }
 
@@ -50,7 +48,6 @@ impl Section {
         );
         match self.level {
             Level::Dropped => String::new(),
-            Level::Line => format!("- {heading}"),
             Level::Result if self.result.is_empty() => {
                 format!(
                     "## {heading}\n{}",
@@ -65,15 +62,18 @@ impl Section {
 }
 
 /// Render the stored summaries into the text of the memory message, with the
-/// exclusive byte end of each episode's part. Past `budget` tokens the oldest
-/// parts shrink first; the rules, the newest section and the running request
-/// always stay.
+/// exclusive byte end of each episode's part. Turn sections fade from newest to
+/// oldest: the newest always shows its notes; following sections show notes
+/// while the rendered notes fit `notes_budget`, then title and result while the
+/// rendered results fit `turn_list_budget`, then are dropped. The rules, the
+/// newest section and the running request always stay.
 pub fn render_memory(
     metadata: &[Message],
     episodes: &[MemoryEpisode<'_>],
     load: &mut dyn FnMut(usize) -> Result<Message>,
     user_budget: usize,
-    budget: usize,
+    notes_budget: usize,
+    turn_list_budget: usize,
     has_history_tools: bool,
 ) -> Result<(String, Vec<usize>)> {
     let turns = turns(metadata);
@@ -81,25 +81,17 @@ pub fn render_memory(
     let covered = episodes.last().map_or(0, |item| item.end);
     let running = running_request(metadata, &turns, covered, load, user_budget)?;
     let mut sections = sections(&turns, episodes);
-    loop {
-        let rendered = render(
-            &sections,
-            &rules,
-            running.as_deref(),
-            episodes.len(),
-            has_history_tools,
-        );
-        let size = text_tokens(&rendered.0);
-        if size <= budget || !shrink(&mut sections, size - budget) {
-            return Ok(rendered);
-        }
-    }
+    fade(&mut sections, notes_budget, turn_list_budget);
+    Ok(render(
+        &sections,
+        &rules,
+        running.as_deref(),
+        episodes.len(),
+        has_history_tools,
+    ))
 }
 
 fn sections(turns: &[Turn], episodes: &[MemoryEpisode<'_>]) -> Vec<Section> {
-    let latest = episodes
-        .last()
-        .map_or(0, |item| *covered_turns(turns, item.start, item.end).end());
     let mut sections: Vec<Section> = Vec::new();
     for (episode, item) in episodes.iter().enumerate() {
         let covered = covered_turns(turns, item.start, item.end);
@@ -109,27 +101,12 @@ fn sections(turns: &[Turn], episodes: &[MemoryEpisode<'_>]) -> Vec<Section> {
             let turn = &turns[section.turn - 1];
             let mut range = (turn.first.max(item.start), turn.end.min(item.end));
             let mut name = format!("Turn {}", section.turn);
-            let mut level = Level::Notes;
+            let mut turn_range = (section.turn, section.turn);
             if summary.old_format {
                 range = (item.start, item.end);
+                turn_range = (*covered.start(), *covered.end());
                 if covered.start() < covered.end() {
                     name = format!("Turns {}-{}", covered.start(), covered.end());
-                }
-            }
-            if section.turn + RECENT_TURNS < latest || (summary.old_format && section.turn < latest)
-            {
-                level = Level::Line;
-            } else if section.turn < latest {
-                level = Level::Result;
-            }
-            if level == Level::Line && !summary.old_format {
-                // An older turn takes one line, however often it was summarized.
-                range = (turn.first, turn.end);
-                if sections
-                    .last()
-                    .is_some_and(|previous| previous.name == name)
-                {
-                    sections.pop();
                 }
             }
             sections.push(Section {
@@ -139,11 +116,68 @@ fn sections(turns: &[Turn], episodes: &[MemoryEpisode<'_>]) -> Vec<Section> {
                 result: section.result,
                 notes: section.notes,
                 range,
-                level,
+                turn_range,
+                level: Level::Notes,
             });
         }
     }
     sections
+}
+
+/// Set each section's level from newest to oldest: notes while they fit
+/// `notes_budget`, then results while they fit `list_budget`, then dropped.
+fn fade(sections: &mut [Section], notes_budget: usize, list_budget: usize) {
+    let mut notes_used = 0usize;
+    let mut results_used = 0usize;
+    let mut results = false;
+    let mut dropping = false;
+    for (newest, section) in sections.iter_mut().rev().enumerate() {
+        if dropping {
+            section.level = Level::Dropped;
+            continue;
+        }
+        if !results {
+            section.level = Level::Notes;
+            let tokens = text_tokens(&section.render());
+            if newest == 0 || notes_used.saturating_add(tokens) <= notes_budget {
+                notes_used = notes_used.saturating_add(tokens);
+                continue;
+            }
+            results = true;
+        }
+        section.level = Level::Result;
+        let tokens = text_tokens(&section.render());
+        if results_used.saturating_add(tokens) <= list_budget {
+            results_used += tokens;
+        } else {
+            section.level = Level::Dropped;
+            dropping = true;
+        }
+    }
+}
+
+/// The first and last turn with no visible section at all.
+fn dropped_turn_span(sections: &[Section]) -> Option<(usize, usize)> {
+    let mut span = None;
+    for section in sections
+        .iter()
+        .filter(|section| section.level == Level::Dropped)
+    {
+        for turn in section.turn_range.0..=section.turn_range.1 {
+            let visible = sections.iter().any(|other| {
+                other.level != Level::Dropped
+                    && other.turn_range.0 <= turn
+                    && turn <= other.turn_range.1
+            });
+            if !visible {
+                span = Some(match span {
+                    Some((first, last)) => (first.min(turn), last.max(turn)),
+                    None => (turn, turn),
+                });
+            }
+        }
+    }
+    span
 }
 
 /// The user's messages of the turn that goes on after the summarized part.
@@ -195,19 +229,25 @@ fn render(
     let mut out = String::from(OPENING);
     let mut ends = vec![0; episodes];
     if !rules.is_empty() {
-        push_block(&mut out, &format!("## The user's standing rules\n{rules}"));
+        push_block(
+            &mut out,
+            &format!("## What the user said that still applies\n{rules}"),
+        );
     }
-    let mut lines = sections
-        .iter()
-        .filter(|section| section.level == Level::Line)
-        .peekable();
-    if lines.peek().is_some() {
-        push_block(&mut out, "## Earlier turns");
-    }
-    for section in lines {
-        out.push('\n');
-        out.push_str(&section.render());
-        ends[section.episode] = out.len();
+    if let Some((first, last)) = dropped_turn_span(sections) {
+        let mut block = String::from("## Earlier turns\n");
+        if first == last {
+            block.push_str(&format!("Turn {first} is not shown here."));
+            if has_history_tools {
+                block.push_str(" history_search finds its summary and messages.");
+            }
+        } else {
+            block.push_str(&format!("Turns {first}-{last} are not shown here."));
+            if has_history_tools {
+                block.push_str(" history_search finds their summaries and messages.");
+            }
+        }
+        push_block(&mut out, &block);
     }
     for section in sections
         .iter()
@@ -236,30 +276,4 @@ fn push_block(out: &mut String, block: &str) {
         out.push_str("\n\n");
     }
     out.push_str(block);
-}
-
-/// Shorten the oldest parts by about `excess` tokens: first notes to results,
-/// then results to lines, then lines go. Returns whether anything changed.
-fn shrink(sections: &mut [Section], excess: usize) -> bool {
-    let Some((_, older)) = sections.split_last_mut() else {
-        return false;
-    };
-    let mut saved = 0;
-    let mut changed = false;
-    for (from, to) in [
-        (Level::Notes, Level::Result),
-        (Level::Result, Level::Line),
-        (Level::Line, Level::Dropped),
-    ] {
-        for section in older.iter_mut().filter(|section| section.level == from) {
-            if saved >= excess {
-                return changed;
-            }
-            let before = text_tokens(&section.render());
-            section.level = to;
-            saved += before.saturating_sub(text_tokens(&section.render()));
-            changed = true;
-        }
-    }
-    changed
 }

@@ -21,16 +21,17 @@ system prompt -> one <harness kind="lcm_memory"> user message -> recent raw mess
   instructions with their turn numbers, and per turn the span touches a `## Turn N`
   section with `Result:` and `Notes:`. The rules known so far are part of every summary
   request, so the newest list is complete. A summary without a list keeps the earlier one.
-- The memory message is rendered by code from the stored summaries: the rules, one line
-  per older turn with its message numbers, the results of the five turns before the
-  latest summarized one, that turn's results and notes, and the user's messages of a
-  turn that is still running, word for word. Those stay whole unless together they take
-  more than an eighth of `min(window, cap)`; then the longest are shortened first.
-- Past a quarter of the usable window the oldest parts shrink first: notes to results,
-  results to lines, then lines go. The rules, the newest section and the running request
-  stay. Everything left out remains in the stored summaries and the original messages.
-- Summaries from before turns existed count as one section: shown whole while their last
-  turn is the latest summarized one, as one line afterwards.
+- The memory message is rendered by code from the stored summaries: the rules, the
+  turn sections, and the user's messages of a turn that is still running, word for word.
+  Those user messages stay whole unless together they take more than an eighth of
+  `min(window, cap)`; then the longest are shortened first.
+- Turn sections fade from newest to oldest: the newest always shows its notes; following
+  sections show their notes while the rendered notes fit an eighth of `min(window, cap)`,
+  at most 16,000 tokens, then their title and result while those fit an eighth, at most
+  8,000 tokens, and older sections are left out, with one note naming the first and last
+  turn not shown. The rules, the newest section and the running request always stay.
+  Everything left out remains in the stored summaries and the original messages.
+- Summaries from before turns existed count as one section.
 
 ## Chat prefix and tool catalog
 

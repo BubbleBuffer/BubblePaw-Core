@@ -126,10 +126,17 @@ impl SummaryConfig {
         (self.usable_window() / 8).max(2_000)
     }
 
-    /// Size the rendered memory message aims to stay within: a quarter of the
-    /// window, without `pressure_tokens`, so a rebuild renders the same bytes.
-    pub fn memory_budget(&self) -> usize {
-        self.usable_window() / 4
+    /// Room for turns shown with their notes: an eighth of the window, at most
+    /// 16,000. Like the others it leaves out `pressure_tokens`, so a rebuild
+    /// renders the same bytes.
+    pub fn turn_notes_budget(&self) -> usize {
+        (self.usable_window() / 8).min(16_000)
+    }
+
+    /// Room for finished turns: an eighth of the window, at most 8,000. Like
+    /// the others it leaves out `pressure_tokens`, so a rebuild renders the same bytes.
+    pub fn turn_list_budget(&self) -> usize {
+        (self.usable_window() / 8).min(8_000)
     }
 }
 
