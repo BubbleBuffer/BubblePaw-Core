@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context view</title>
+<style>
+:root{
+  color-scheme: light dark;
+  --page:#ffffff; --text-primary:#1d1d1b; --text-secondary:#5a5953;
+  --border:#c4c2ba; --border-strong:#77756d; --focus:#164f95;
+  --bg-neutral:#ecebe6; --bg-accent:#dce9fb; --bg-success:#dcf1e0;
+  --text-accent:#164f95; --text-success:#1c6130;
+  --c-system:#e8e2f6; --c-tools:#d5eef1; --c-you:#dcf1e0; --c-harness:#fbe6cd;
+  --c-summary:#dce9fb; --c-thinking:#f7e1eb; --c-answer:#ecebe6;
+  --c-call:#dfe7f2; --c-result:#ece8d2;
+  --f-system:#3f2d73; --f-tools:#0f515c; --f-you:#1c6130; --f-harness:#7a4308;
+  --f-summary:#164f95; --f-thinking:#7a2448; --f-answer:#4a4944;
+  --f-call:#2b4160; --f-result:#5a5015;
+  --new-edge:#b85c00; --removed-edge:#9b3a2e;
+  --t-system:#8b78d0; --t-tools:#3a9fb0; --t-you:#4fae68; --t-harness:#d98a35;
+  --t-summary:#4f8fe0; --t-thinking:#cc6a98; --t-answer:#a5a39a;
+  --t-call:#7f97bd; --t-result:#b5a545;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --page:#1b1b1a; --text-primary:#f0efea; --text-secondary:#b5b3aa;
+    --border:#4b4a45; --border-strong:#96948b; --focus:#b0d2fb;
+    --bg-neutral:#32322f; --bg-accent:#1c3a5e; --bg-success:#1d4529;
+    --text-accent:#b0d2fb; --text-success:#aee3bb;
+    --c-system:#352d4d; --c-tools:#163b43; --c-you:#1d4529; --c-harness:#4a3215;
+    --c-summary:#1c3a5e; --c-thinking:#4a2235; --c-answer:#32322f;
+    --c-call:#263447; --c-result:#3b3820;
+    --f-system:#d8ccf7; --f-tools:#a9e3ec; --f-you:#aee3bb; --f-harness:#f3cf9e;
+    --f-summary:#b0d2fb; --f-thinking:#f1bfd5; --f-answer:#d0cec6;
+    --f-call:#b9cbe4; --f-result:#ded6a4;
+    --new-edge:#ffb35c; --removed-edge:#f0a79e;
+  }
+}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0;padding:0}
+body{
+  background:var(--page); color:var(--text-primary);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  font-size:14px; line-height:1.4;
+}
+#app{
+  display:flex; flex-direction:column; gap:8px;
+  height:100vh; max-width:1600px; margin:0 auto; padding:10px 12px;
+}
+header.top{display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px}
+h1{font-size:19px; margin:0; font-weight:600}
+h2{font-size:14px; margin:0; font-weight:600}
+h3{font-size:13px; margin:12px 0 6px; font-weight:600}
+.muted{color:var(--text-secondary)}
+.small{font-size:12px}
+.sr-only{position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+button, input[type="search"]{
+  font:inherit; font-size:13px; color:var(--text-primary);
+  background:var(--bg-neutral); border:1px solid var(--border);
+  border-radius:7px; min-height:40px; padding:0 12px;
+}
+button{cursor:pointer}
+button:hover{border-color:var(--border-strong)}
+button:disabled{opacity:.45; cursor:default}
+button:focus-visible, input:focus-visible, canvas:focus-visible, .part:focus-visible, .fold:focus-visible, .result-link:focus-visible{
+  outline:2px solid var(--focus); outline-offset:2px;
+}
+input[type="search"]{width:100%; background:var(--page)}
+.timeline-area{
+  display:flex; flex-direction:column; gap:6px;
+  border:1px solid var(--border); border-radius:8px; padding:8px;
+}
+.tl-wrap{position:relative}
+#timeline{
+  display:block; width:100%; height:116px;
+  background:var(--page); border:1px solid var(--border); border-radius:7px;
+  touch-action:none; cursor:crosshair;
+}
+.controls{display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; justify-content:space-between}
+.buttons{display:flex; flex-wrap:wrap; gap:6px}
+.status{display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--text-secondary); min-height:18px}
+.search-row{display:flex; gap:6px; align-items:center}
+.search-results{
+  max-height:120px; overflow:auto; border-top:1px solid var(--border);
+  padding-top:4px; display:flex; flex-direction:column; gap:3px;
+}
+.result-link{
+  display:flex; flex-wrap:wrap; gap:2px 8px; align-items:baseline;
+  text-align:left; width:100%; min-height:32px; padding:4px 8px;
+  background:var(--page); border:1px solid var(--border); border-radius:6px;
+  color:var(--text-primary); font:inherit; font-size:12px; cursor:pointer;
+}
+.result-link .r-label{font-weight:600}
+.result-link .r-range{color:var(--text-secondary)}
+.result-link .r-snippet{color:var(--text-secondary); overflow-wrap:anywhere}
+.legend{display:flex; flex-wrap:wrap; gap:4px 6px; align-items:center}
+.chip{display:inline-flex; align-items:center; gap:6px; min-height:40px; padding:0 9px; font-size:12px}
+.chip[aria-pressed="true"]{border-color:var(--border-strong); box-shadow:inset 0 0 0 1px var(--border-strong)}
+.swatch{width:11px; height:11px; border-radius:3px; border:1px solid var(--border); flex:0 0 auto}
+.panes{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; flex:1; min-height:0; min-width:0}
+.pane{
+  display:flex; flex-direction:column; min-height:0; min-width:0;
+  border:1px solid var(--border); border-radius:8px; padding:8px; background:var(--page);
+}
+.pane-head{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; flex:0 0 auto}
+.pane-head .left{display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; min-width:0}
+.ba{display:flex; gap:6px; align-items:center; margin-bottom:6px; flex:0 0 auto}
+.ba button{min-width:74px}
+.ba button[aria-pressed="true"]{border-color:var(--border-strong); box-shadow:inset 0 0 0 1px var(--border-strong)}
+.context-list, .detail{overflow:auto; flex:1; min-height:0; padding-right:2px}
+@media (max-width:760px){
+  body{overflow:auto}
+  #app{height:auto; min-height:100vh}
+  .panes{grid-template-columns:minmax(0,1fr)}
+  .pane{min-height:auto}
+  .context-list{max-height:60vh}
+  .detail{max-height:none}
+  #timeline{height:96px}
+}
+.part{
+  display:flex; align-items:center; gap:6px;
+  margin:0 0 4px; padding:2px 8px; min-height:20px;
+  border:1px solid var(--border); border-left:5px solid var(--border-strong);
+  border-radius:7px; cursor:pointer; overflow:hidden;
+  background:var(--part-bg,var(--bg-neutral)); color:var(--part-fg,var(--text-primary));
+  font-size:12px; line-height:1.25;
+}
+.part .p-label{flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500}
+.part .p-tokens{flex:0 0 auto; font-size:11px; opacity:.85; white-space:nowrap; font-variant-numeric:tabular-nums}
+.part .p-badge{
+  flex:0 0 auto; font-size:10px; font-weight:600; text-transform:uppercase;
+  border:1px solid currentColor; border-radius:4px; padding:0 4px; line-height:15px;
+}
+.part.t-system{--part-bg:var(--c-system); --part-fg:var(--f-system); border-left-color:var(--f-system)}
+.part.t-tools{--part-bg:var(--c-tools); --part-fg:var(--f-tools); border-left-color:var(--f-tools)}
+.part.t-you{--part-bg:var(--c-you); --part-fg:var(--f-you); border-left-color:var(--f-you)}
+.part.t-harness{--part-bg:var(--c-harness); --part-fg:var(--f-harness); border-left-color:var(--f-harness)}
+.part.t-summary{--part-bg:var(--c-summary); --part-fg:var(--f-summary); border-left-color:var(--f-summary)}
+.part.t-thinking{--part-bg:var(--c-thinking); --part-fg:var(--f-thinking); border-left-color:var(--f-thinking)}
+.part.t-answer{--part-bg:var(--c-answer); --part-fg:var(--f-answer); border-left-color:var(--f-answer)}
+.part.t-call{--part-bg:var(--c-call); --part-fg:var(--f-call); border-left-color:var(--f-call)}
+.part.t-result{--part-bg:var(--c-result); --part-fg:var(--f-result); border-left-color:var(--f-result)}
+.part.is-new{border-left:6px solid var(--new-edge); box-shadow:inset 3px 0 0 var(--new-edge)}
+.part.is-new .p-badge{border-color:var(--new-edge)}
+.part.is-removed{border-style:dashed; border-left-style:solid; opacity:.65}
+.part.is-removed .p-label, .part.is-removed .p-tokens{text-decoration:line-through}
+.part.is-removed .p-badge{border-color:var(--removed-edge)}
+.part.selected{outline:2px solid var(--focus); outline-offset:-2px}
+.part.dim, .fold.dim{opacity:.22}
+.fold{
+  display:flex; align-items:center; gap:8px;
+  margin:0 0 4px; padding:2px 10px; min-height:32px;
+  border:1px dashed var(--border-strong); border-radius:7px;
+  background:var(--bg-neutral); color:var(--text-primary);
+  font-size:12px; cursor:pointer; overflow:hidden;
+}
+.fold .fold-label{flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500}
+.fold .fold-hint{flex:0 0 auto; color:var(--text-secondary); font-size:11px}
+.fold.open{border-style:solid}
+.fold-child{margin-left:10px}
+.cache-line{
+  display:flex; align-items:center; gap:6px; margin:2px 0 6px;
+  color:var(--text-secondary); font-size:11px; white-space:nowrap;
+}
+.cache-line::before, .cache-line::after{content:""; flex:1 1 auto; border-top:1px solid var(--text-secondary); opacity:.7}
+.detail .summary-text{margin:0 0 4px; font-size:14px; line-height:1.5}
+.res-item{margin:0 0 10px}
+.res-head{font-size:11px; font-weight:600; color:var(--text-secondary); margin-bottom:3px}
+pre{
+  margin:0; white-space:pre-wrap; overflow-wrap:anywhere;
+  font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",Menlo,monospace;
+  font-size:12.5px; line-height:1.45;
+}
+.part-meta{display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline; margin-bottom:6px; font-size:12px; color:var(--text-secondary)}
+.part-meta .meta-label{color:var(--text-primary); font-weight:600; font-size:13px}
+.detail-note{font-size:12px; color:var(--text-secondary); margin:8px 0 0}
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <h1 id="pageTitle">Context view</h1>
+    <div id="subtitle" class="muted small"></div>
+  </header>
+  <section class="timeline-area" aria-label="Timeline and controls">
+    <div class="tl-wrap">
+      <canvas id="timeline" tabindex="0" role="img" aria-label="Requests over time, height is input tokens"></canvas>
+    </div>
+    <div class="controls">
+      <div class="buttons">
+        <button id="btnPrev" type="button">Previous</button>
+        <button id="btnPlay" type="button">Play</button>
+        <button id="btnNext" type="button">Next</button>
+        <button id="btnNextSummary" type="button">Next summary</button>
+      </div>
+      <div class="status">
+        <span id="posInfo"></span>
+        <span id="hoverInfo"></span>
+      </div>
+    </div>
+    <div class="search-row">
+      <label class="sr-only" for="search">Search all context</label>
+      <input id="search" type="search" placeholder="Search all context" autocomplete="off">
+    </div>
+    <div id="searchResults" class="search-results" hidden></div>
+    <div id="legend" class="legend" aria-label="Part types"></div>
+  </section>
+  <main class="panes">
+    <section class="pane context-pane" aria-label="Context of chosen request">
+      <div class="pane-head">
+        <div class="left">
+          <h2 id="contextTitle">Context</h2>
+          <span id="contextMeta" class="muted small"></span>
+        </div>
+      </div>
+      <div id="beforeAfter" class="ba" hidden></div>
+      <div id="contextList" class="context-list"></div>
+    </section>
+    <section class="pane detail-pane" aria-label="Detail">
+      <div class="pane-head">
+        <h2 id="detailTitle">Detail</h2>
+        <button id="copyBtn" type="button" hidden>Copy</button>
+      </div>
+      <div id="detail" class="detail"></div>
+    </section>
+  </main>
+</div>
+<script id="cv-data" type="application/json">__CONTEXT_VIEW_JSON__</script>
+<script>
+(function () {
+  'use strict';
+
+  var PART_TYPES = ['system', 'tools', 'you', 'harness', 'summary', 'thinking', 'answer', 'call', 'result'];
+  var TYPE_LABELS = {
+    system: 'System prompt', tools: 'Tools', you: 'You', harness: 'Added by BubblePaw',
+    summary: 'Summary', thinking: 'Thinking', answer: 'Answer', call: 'Tool call', result: 'Tool result'
+  };
+  var TYPE_NOUNS = {
+    system: ['system prompt', 'system prompts'], tools: ['tool definition', 'tool definitions'],
+    you: ['message', 'messages'], harness: ['reminder', 'reminders'],
+    summary: ['summary part', 'summary parts'], thinking: ['thinking part', 'thinking parts'],
+    answer: ['answer part', 'answer parts'], call: ['tool call', 'tool calls'],
+    result: ['tool result', 'tool results']
+  };
+  var FOLDABLE = { call: true, result: true, thinking: true, answer: true };
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function formatNum(n) {
+    var v = Math.round(Number(n) || 0);
+    return v.toLocaleString('en-US');
+  }
+  function typeLabel(type) { return TYPE_LABELS[type] || type; }
+
+  var data;
+  var steps = [];
+  var parts = {};
+  var selectedIndex = 0;
+  var selectedPartPos = null;
+  var beforeMode = false;
+  var activeType = null;
+  var expandedRuns = new Set();
+  var searchResults = [];
+  var searchTimer = null;
+  var playing = false;
+  var playTimer = null;
+  var dragging = false;
+  var hoverIndex = null;
+  var copyTimer = null;
+  var presence = new Map();
+  var foldablePositionsCache = new WeakMap();
+
+  try {
+    data = JSON.parse($('cv-data').textContent);
+  } catch (error) {
+    $('detail').textContent = 'Could not read the embedded data.';
+    return;
+  }
+  steps = Array.isArray(data.steps) ? data.steps : [];
+  parts = data.parts && typeof data.parts === 'object' ? data.parts : {};
+  if (!steps.length) {
+    $('detail').textContent = 'This file has no requests.';
+    return;
+  }
+
+  function stepIndexByN(n) {
+    for (var i = 0; i < steps.length; i++) if (steps[i].n === n) return i;
+    return -1;
+  }
+  function selectedStep() { return steps[selectedIndex]; }
+  function prevMainStep(step) {
+    var idx = steps.indexOf(step);
+    for (var j = idx - 1; j >= 0; j--) if (steps[j].kind === 'main') return steps[j];
+    return null;
+  }
+  function nextMainCompaction(fromIndex) {
+    for (var i = fromIndex + 1; i < steps.length; i++) {
+      if (steps[i].kind === 'main' && steps[i].compaction) return i;
+    }
+    return -1;
+  }
+  function prevMainCompaction(fromIndex) {
+    for (var i = fromIndex - 1; i >= 0; i--) {
+      if (steps[i].kind === 'main' && steps[i].compaction) return i;
+    }
+    return -1;
+  }
+
+  // Presence range for search: first and last request in which a part appeared.
+  for (var si = 0; si < steps.length; si++) {
+    var stepIds = steps[si].partIds || [];
+    for (var pi = 0; pi < stepIds.length; pi++) {
+      var pid = stepIds[pi];
+      var rec = presence.get(pid);
+      if (!rec) presence.set(pid, { first: steps[si].n, last: steps[si].n });
+      else rec.last = steps[si].n;
+    }
+  }
+
+  var mainSteps = steps.filter(function (s) { return s.kind === 'main'; });
+  var summarySteps = steps.filter(function (s) { return s.kind === 'summary_fork'; });
+  $('pageTitle').textContent = data.title || 'Context view';
+  document.title = (data.title || 'Context view') + (data.model ? ' - ' + data.model : '');
+  $('subtitle').textContent = (data.model ? data.model + ' | ' : '')
+    + mainSteps.length + ' request' + (mainSteps.length === 1 ? '' : 's')
+    + (summarySteps.length ? ' | ' + summarySteps.length + ' summary request' + (summarySteps.length === 1 ? '' : 's') : '')
+    + ' | ' + formatNum(steps.length) + ' total';
+
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  function palette() {
+    var p = {};
+    for (var i = 0; i < PART_TYPES.length; i++) {
+      p[PART_TYPES[i]] = cssVar('--t-' + PART_TYPES[i]) || '#cccccc';
+    }
+    return p;
+  }
+
+  // ---------- Timeline canvas ----------
+  var canvas = $('timeline');
+  function syncCanvasSize() {
+    var rect = canvas.getBoundingClientRect();
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.max(1, Math.round(rect.width));
+    var h = Math.max(1, Math.round(rect.height));
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx: ctx, w: w, h: h };
+  }
+  function timelineGeometry() {
+    var rect = canvas.getBoundingClientRect();
+    var w = Math.max(1, Math.round(rect.width));
+    var left = 6, right = 6, topPad = 22, bottomPad = 8;
+    var plotW = Math.max(1, w - left - right);
+    var plotH = Math.max(1, Math.round(rect.height) - topPad - bottomPad);
+    var slotW = plotW / steps.length;
+    return { rect: rect, w: w, left: left, right: right, top: topPad, bottom: rect.height - bottomPad, plotW: plotW, plotH: plotH, slotW: slotW };
+  }
+  function slotCenter(i, g) { return g.left + (i + 0.5) * g.slotW; }
+
+  function drawTimeline() {
+    var size = syncCanvasSize();
+    var ctx = size.ctx;
+    var g = timelineGeometry();
+    ctx.clearRect(0, 0, g.w, g.rect.height);
+    var colors = palette();
+    var focus = cssVar('--focus') || '#164f95';
+    var textSec = cssVar('--text-secondary') || '#5a5953';
+    var maxInput = 1;
+    for (var i = 0; i < steps.length; i++) {
+      if ((steps[i].usage && steps[i].usage.input || 0) > maxInput) maxInput = steps[i].usage.input;
+    }
+    var barW = Math.max(1, Math.min(18, g.slotW * 0.72));
+    var thinW = Math.max(1.5, Math.min(4, g.slotW * 0.3));
+    var selected = selectedStep();
+    var prevMainBar = null;
+
+    for (var idx = 0; idx < steps.length; idx++) {
+      var step = steps[idx];
+      var x = slotCenter(idx, g);
+      var input = (step.usage && step.usage.input) || 0;
+      var barH = Math.max(2, (input / maxInput) * g.plotH);
+      var yBottom = g.bottom;
+      var yTop = yBottom - barH;
+      var isMain = step.kind === 'main';
+      var isChosen = idx === selectedIndex;
+
+      if (isChosen) {
+        ctx.save();
+        ctx.globalAlpha = 0.10;
+        ctx.fillStyle = focus;
+        ctx.fillRect(g.left + idx * g.slotW, g.top - 4, Math.max(2, g.slotW), g.plotH + 8);
+        ctx.restore();
+      }
+
+      if (isMain) {
+        if (prevMainBar && step.compaction) {
+          ctx.save();
+          ctx.strokeStyle = textSec;
+          ctx.globalAlpha = 0.55;
+          ctx.setLineDash([3, 3]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(prevMainBar.x, prevMainBar.yTop);
+          ctx.lineTo(x, yTop);
+          ctx.stroke();
+          ctx.restore();
+        }
+        var barX = x - barW / 2;
+        var cum = 0;
+        var ids = step.partIds || [];
+        var total = ids.reduce(function (sum, id) { return sum + ((parts[id] && parts[id].tokens) || 0); }, 0) || 1;
+        for (var p = 0; p < ids.length; p++) {
+          var part = parts[ids[p]];
+          if (!part) continue;
+          var eff = part.tokens || 0;
+          if (eff <= 0) continue;
+          var segTop = yBottom - ((cum + eff) / total) * barH;
+          var segBottom = yBottom - (cum / total) * barH;
+          cum += eff;
+          ctx.globalAlpha = activeType && part.type !== activeType ? 0.14 : 1;
+          ctx.fillStyle = colors[part.type] || colors.answer;
+          var h = Math.max(0, segBottom - segTop);
+          if (h > 0) ctx.fillRect(barX, segTop, barW, h + 0.25);
+        }
+        ctx.globalAlpha = 1;
+        if (isChosen) {
+          ctx.strokeStyle = focus;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(barX - 1.5, yTop - 1.5, barW + 3, barH + 3);
+        }
+        if (step.compaction) {
+          // Small downward marker above the bar where the context dropped.
+          var markY = Math.max(4, yTop - 8);
+          ctx.fillStyle = cssVar('--f-summary') || focus;
+          ctx.beginPath();
+          ctx.moveTo(x - 4, markY - 3);
+          ctx.lineTo(x + 4, markY - 3);
+          ctx.lineTo(x, markY + 3);
+          ctx.closePath();
+          ctx.fill();
+        }
+        prevMainBar = { x: x, yTop: yTop };
+      } else {
+        var markerColor = step.kind === 'summary_fork' ? (cssVar('--f-summary') || focus) : (cssVar('--f-call') || textSec);
+        ctx.save();
+        ctx.globalAlpha = isChosen ? 1 : 0.75;
+        ctx.fillStyle = markerColor;
+        var halfW = thinW / 2;
+        ctx.fillRect(x - halfW, yTop, thinW, barH);
+        // Small diamond to show this slot is a non-main request.
+        ctx.beginPath();
+        ctx.moveTo(x, yTop - 5);
+        ctx.lineTo(x + 3, yTop - 2);
+        ctx.lineTo(x, yTop + 1);
+        ctx.lineTo(x - 3, yTop - 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        if (isChosen) {
+          ctx.strokeStyle = focus;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x - Math.max(4, barW / 2 + 1), yTop - 7, Math.max(8, barW + 2), barH + 9);
+        }
+      }
+    }
+
+    // Marks where each typed message starts.
+    var lastPrompt = null;
+    ctx.font = '10px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (var mi = 0; mi < steps.length; mi++) {
+      var s = steps[mi];
+      if (s.kind !== 'main') continue;
+      if (s.prompt === lastPrompt) continue;
+      lastPrompt = s.prompt;
+      var px = slotCenter(mi, g);
+      ctx.save();
+      ctx.strokeStyle = textSec;
+      ctx.globalAlpha = 0.35;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, g.top - 2);
+      ctx.lineTo(px, g.bottom);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = textSec;
+      ctx.fillText(String(s.prompt), px, 9);
+    }
+  }
+
+  function selectAtClientX(clientX) {
+    var g = timelineGeometry();
+    var rect = g.rect;
+    var localX = clientX - rect.left;
+    var idx = Math.floor((localX - g.left) / g.slotW);
+    if (idx < 0) idx = 0;
+    if (idx >= steps.length) idx = steps.length - 1;
+    if (idx !== selectedIndex) selectStep(idx, { keepPlay: true });
+    else updateHoverInfo(idx);
+  }
+  function stepAtClientX(clientX) {
+    var g = timelineGeometry();
+    var localX = clientX - g.rect.left;
+    var idx = Math.floor((localX - g.left) / g.slotW);
+    if (idx < 0) idx = 0;
+    if (idx >= steps.length) idx = steps.length - 1;
+    return idx;
+  }
+  function updateHoverInfo(idx) {
+    if (idx === null || idx < 0 || idx >= steps.length) {
+      $('hoverInfo').textContent = '';
+      return;
+    }
+    var s = steps[idx];
+    var kindText = s.kind === 'main' ? '' : (s.kind === 'summary_fork' ? ' (summary request)' : ' (decision request)');
+    $('hoverInfo').textContent = 'Request ' + s.n + kindText + ': ' + formatNum(s.usage && s.usage.input) + ' tokens, message ' + s.prompt;
+  }
+
+  canvas.addEventListener('pointerdown', function (e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    dragging = true;
+    stopPlay();
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    selectAtClientX(e.clientX);
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    var idx = stepAtClientX(e.clientX);
+    hoverIndex = idx;
+    updateHoverInfo(idx);
+    if (dragging) selectAtClientX(e.clientX);
+  });
+  function endDrag(e) {
+    if (!dragging) return;
+    dragging = false;
+    try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('pointerleave', function () {
+    if (!dragging) { hoverIndex = null; updateHoverInfo(null); }
+  });
+
+  // ---------- Selection and controls ----------
+  function updateHash() {
+    var s = selectedStep();
+    var hash = '#step=' + s.n;
+    if (selectedPartPos !== null) hash += '&part=' + selectedPartPos;
+    try { history.replaceState(null, '', hash); } catch (err) {}
+  }
+
+  function selectStep(index, opts) {
+    opts = opts || {};
+    if (index < 0) index = 0;
+    if (index >= steps.length) index = steps.length - 1;
+    var changed = index !== selectedIndex;
+    selectedIndex = index;
+    if (changed) {
+      beforeMode = false;
+      selectedPartPos = null;
+      expandedRuns.clear();
+    }
+    if (!opts.keepPlay) stopPlay();
+    renderAll();
+    updateHash();
+  }
+
+  function selectPart(pos) {
+    selectedPartPos = pos;
+    renderContext();
+    renderDetail();
+    updateHash();
+  }
+
+  function stopPlay() {
+    playing = false;
+    if (playTimer !== null) {
+      clearInterval(playTimer);
+      playTimer = null;
+    }
+    var btn = $('btnPlay');
+    if (btn) btn.textContent = 'Play';
+  }
+  function startPlay() {
+    if (playing) return;
+    if (selectedIndex >= steps.length - 1) selectedIndex = 0;
+    playing = true;
+    $('btnPlay').textContent = 'Pause';
+    renderAll();
+    updateHash();
+    playTimer = setInterval(function () {
+      if (!playing) return;
+      if (selectedIndex >= steps.length - 1) {
+        stopPlay();
+        return;
+      }
+      selectStep(selectedIndex + 1, { keepPlay: true });
+    }, 333);
+  }
+  function togglePlay() {
+    if (playing) stopPlay();
+    else startPlay();
+  }
+
+  $('btnPrev').addEventListener('click', function () { selectStep(selectedIndex - 1); });
+  $('btnNext').addEventListener('click', function () { selectStep(selectedIndex + 1); });
+  $('btnPlay').addEventListener('click', togglePlay);
+  $('btnNextSummary').addEventListener('click', function () {
+    var next = nextMainCompaction(selectedIndex);
+    if (next >= 0) selectStep(next);
+  });
+
+  window.addEventListener('keydown', function (e) {
+    var t = e.target;
+    var tag = t && t.tagName ? t.tagName.toLowerCase() : '';
+    var inField = tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
+    if (inField) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        var prevC = prevMainCompaction(selectedIndex);
+        if (prevC >= 0) selectStep(prevC);
+      } else {
+        selectStep(selectedIndex - 1);
+      }
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        var nextC = nextMainCompaction(selectedIndex);
+        if (nextC >= 0) selectStep(nextC);
+      } else {
+        selectStep(selectedIndex + 1);
+      }
+    } else if (e.key === ' ' || e.code === 'Space') {
+      if (tag === 'button') return;
+      e.preventDefault();
+      togglePlay();
+    }
+  });
+
+  // ---------- Legend / filter chips ----------
+  function buildLegend() {
+    var legend = $('legend');
+    PART_TYPES.forEach(function (type) {
+      var btn = el('button', 'chip');
+      btn.type = 'button';
+      btn.setAttribute('data-type', type);
+      btn.setAttribute('aria-pressed', 'false');
+      var sw = el('span', 'swatch');
+      sw.style.background = 'var(--t-' + type + ')';
+      sw.style.borderColor = 'var(--f-' + type + ')';
+      btn.appendChild(sw);
+      btn.appendChild(el('span', '', typeLabel(type)));
+      btn.addEventListener('click', function () {
+        activeType = activeType === type ? null : type;
+        var chips = legend.querySelectorAll('.chip');
+        for (var i = 0; i < chips.length; i++) {
+          chips[i].setAttribute('aria-pressed', chips[i].getAttribute('data-type') === activeType ? 'true' : 'false');
+        }
+        drawTimeline();
+        renderContext();
+      });
+      legend.appendChild(btn);
+    });
+  }
+
+  // ---------- Context rendering ----------
+  function getRemovedPositions(step, ids) {
+    var counts = new Map();
+    var removed = step.removed || [];
+    for (var i = 0; i < removed.length; i++) {
+      counts.set(removed[i], (counts.get(removed[i]) || 0) + 1);
+    }
+    var set = new Set();
+    for (var p = 0; p < ids.length; p++) {
+      var left = counts.get(ids[p]) || 0;
+      if (left > 0) {
+        set.add(p);
+        counts.set(ids[p], left - 1);
+      }
+    }
+    return set;
+  }
+
+  function buildDisplayItems(ctxStep, isBefore, stepForNewRemoved) {
+    var ids = ctxStep.partIds || [];
+    var newPositions = new Set();
+    if (!isBefore && stepForNewRemoved && stepForNewRemoved.kind === 'main') {
+      (stepForNewRemoved.added || []).forEach(function (p) { newPositions.add(p); });
+    }
+    var removedPositions = isBefore && stepForNewRemoved ? getRemovedPositions(stepForNewRemoved, ids) : new Set();
+    var isSpecial = function (pos) { return newPositions.has(pos) || removedPositions.has(pos); };
+    var makePart = function (pos) {
+      var part = parts[ids[pos]];
+      return {
+        kind: 'part', pos: pos, part: part,
+        isNew: newPositions.has(pos), isRemoved: removedPositions.has(pos),
+        tokens: part ? part.tokens || 0 : 0
+      };
+    };
+    var items = [];
+    var i = 0;
+    while (i < ids.length) {
+      var part = parts[ids[i]];
+      if (part && FOLDABLE[part.type]) {
+        var j = i;
+        while (j < ids.length) {
+          var pp = parts[ids[j]];
+          if (pp && FOLDABLE[pp.type]) j++;
+          else break;
+        }
+        var runLen = j - i;
+        if (runLen > 6) {
+          var k = i;
+          while (k < j) {
+            if (isSpecial(k)) {
+              items.push(makePart(k));
+              k++;
+              continue;
+            }
+            var m = k;
+            while (m < j && !isSpecial(m)) m++;
+            var segLen = m - k;
+            if (segLen >= 2) {
+              var key = stepForNewRemoved.n + ':' + (isBefore ? 'b' : 'a') + ':' + k + ':' + m;
+              var expanded = expandedRuns.has(key);
+              var children = [];
+              var tokenSum = 0;
+              for (var p = k; p < m; p++) {
+                children.push(p);
+                var cp = parts[ids[p]];
+                tokenSum += cp ? cp.tokens || 0 : 0;
+              }
+              if (expanded) {
+                items.push({ kind: 'foldheader', key: key, positions: children, tokens: 0, tokenSum: tokenSum });
+                for (var q = 0; q < children.length; q++) items.push(makePart(children[q]));
+              } else {
+                items.push({ kind: 'fold', key: key, positions: children, tokens: tokenSum, tokenSum: tokenSum });
+              }
+            } else {
+              for (var u = k; u < m; u++) items.push(makePart(u));
+            }
+            k = m;
+          }
+        } else {
+          for (var v = i; v < j; v++) items.push(makePart(v));
+        }
+        i = j;
+      } else {
+        items.push(makePart(i));
+        i++;
+      }
+    }
+    return items;
+  }
+
+  function ensureSelectedVisible(items, ctxStep, isBefore, stepForNewRemoved) {
+    if (selectedPartPos === null) return items;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.kind === 'fold' && it.positions && it.positions.indexOf(selectedPartPos) >= 0) {
+        expandedRuns.add(it.key);
+        return buildDisplayItems(ctxStep, isBefore, stepForNewRemoved);
+      }
+    }
+    return items;
+  }
+
+  function partHeight(tokens, total) {
+    if (!total || total <= 0) return 20;
+    var h = Math.round((tokens * 520) / total);
+    if (h < 20) h = 20;
+    if (h > 140) h = 140;
+    return h;
+  }
+  function foldHeight(tokens, total) {
+    if (!total || total <= 0) return 32;
+    var h = Math.round((tokens * 520) / total);
+    if (h < 32) h = 32;
+    if (h > 140) h = 140;
+    return h;
+  }
+
+  function makePartBlock(item, ctxStep, total) {
+    var part = item.part;
+    if (!part) return null;
+    var effTokens = item.tokens;
+    var div = el('div', 'part t-' + part.type);
+    div.style.height = partHeight(effTokens, total) + 'px';
+    if (item.isNew) div.classList.add('is-new');
+    if (item.isRemoved) div.classList.add('is-removed');
+    if (selectedPartPos === item.pos) div.classList.add('selected');
+    if (activeType && part.type !== activeType) div.classList.add('dim');
+    div.setAttribute('role', 'button');
+    div.tabIndex = 0;
+    div.setAttribute('aria-label', typeLabel(part.type) + ': ' + part.label + ', ' + formatNum(effTokens) + ' tokens'
+      + (item.isNew ? ', new' : '') + (item.isRemoved ? ', removed' : ''));
+    var label = el('span', 'p-label', part.label);
+    div.appendChild(label);
+    if (item.isNew) div.appendChild(el('span', 'p-badge', 'new'));
+    if (item.isRemoved) div.appendChild(el('span', 'p-badge', 'removed'));
+    div.appendChild(el('span', 'p-tokens', formatNum(effTokens) + ' tokens'));
+    div.addEventListener('click', function (e) {
+      e.stopPropagation();
+      selectPart(item.pos);
+    });
+    div.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        selectPart(item.pos);
+      }
+    });
+    return div;
+  }
+
+  function makeFoldBlock(item, ctxStep, total, isOpen) {
+    var div = el('div', 'fold' + (isOpen ? ' open' : ''));
+    var count = item.positions.length;
+    var labelText = count + ' tool step' + (count === 1 ? '' : 's') + ', ' + formatNum(item.tokenSum) + ' tokens';
+    var hasActive = false;
+    if (activeType) {
+      for (var i = 0; i < item.positions.length; i++) {
+        var p = parts[(ctxStep.partIds || [])[item.positions[i]]];
+        if (p && p.type === activeType) { hasActive = true; break; }
+      }
+      if (!hasActive) div.classList.add('dim');
+    }
+    div.style.height = (isOpen ? 32 : foldHeight(item.tokenSum, total)) + 'px';
+    div.setAttribute('role', 'button');
+    div.tabIndex = 0;
+    div.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    div.setAttribute('aria-label', labelText + (isOpen ? ', open' : ', folded'));
+    div.appendChild(el('span', 'fold-label', labelText));
+    div.appendChild(el('span', 'fold-hint', isOpen ? 'click to fold' : 'click to open'));
+    function toggle() {
+      if (expandedRuns.has(item.key)) expandedRuns.delete(item.key);
+      else expandedRuns.add(item.key);
+      renderContext();
+    }
+    div.addEventListener('click', function (e) {
+      e.stopPropagation();
+      toggle();
+    });
+    div.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        toggle();
+      }
+    });
+    return div;
+  }
+
+  function makeCacheLine(tokens) {
+    var line = el('div', 'cache-line');
+    line.appendChild(el('span', '', 'Cached up to here (' + formatNum(tokens) + ' tokens)'));
+    return line;
+  }
+
+  function renderContext() {
+    var list = $('contextList');
+    var ba = $('beforeAfter');
+    var step = selectedStep();
+    var prev = prevMainStep(step);
+    var isCompaction = step.kind === 'main' && step.compaction && prev;
+    ba.textContent = '';
+    if (isCompaction) {
+      ba.hidden = false;
+      var bBefore = el('button', '', 'Before');
+      bBefore.type = 'button';
+      bBefore.setAttribute('aria-pressed', beforeMode ? 'true' : 'false');
+      bBefore.title = 'Request ' + prev.n + ', with removed parts struck';
+      bBefore.addEventListener('click', function () {
+        if (!beforeMode) {
+          beforeMode = true;
+          selectedPartPos = null;
+          renderContext();
+          renderDetail();
+          updateHash();
+        }
+      });
+      var bAfter = el('button', '', 'After');
+      bAfter.type = 'button';
+      bAfter.setAttribute('aria-pressed', beforeMode ? 'false' : 'true');
+      bAfter.title = 'Request ' + step.n;
+      bAfter.addEventListener('click', function () {
+        if (beforeMode) {
+          beforeMode = false;
+          selectedPartPos = null;
+          renderContext();
+          renderDetail();
+          updateHash();
+        }
+      });
+      ba.appendChild(bBefore);
+      ba.appendChild(bAfter);
+      ba.appendChild(el('span', 'muted small', beforeMode ? 'Request ' + prev.n + ' before the summary' : 'Request ' + step.n + ' after the summary'));
+    } else {
+      ba.hidden = true;
+    }
+
+    var ctxStep = isCompaction && beforeMode ? prev : step;
+    var isBefore = !!isCompaction && beforeMode;
+    $('contextTitle').textContent = isBefore ? 'Context before the summary' : 'Context';
+    var meta = 'Request ' + ctxStep.n + ' | ' + formatNum(ctxStep.usage && ctxStep.usage.input)
+      + ' tokens | ' + (ctxStep.partIds || []).length + ' part' + ((ctxStep.partIds || []).length === 1 ? '' : 's');
+    if (isBefore) meta += ' | removed parts are struck';
+    $('contextMeta').textContent = meta;
+
+    list.textContent = '';
+    var items = buildDisplayItems(ctxStep, isBefore, isBefore ? step : ctxStep);
+    items = ensureSelectedVisible(items, ctxStep, isBefore, isBefore ? step : ctxStep);
+    var total = (ctxStep.usage && ctxStep.usage.input) || 0;
+    if (!total) {
+      total = 0;
+      for (var ti = 0; ti < items.length; ti++) total += items[ti].tokens || 0;
+    }
+
+    // Where the cached prefix ends, based on cached tokens for this request.
+    var cached = (ctxStep.usage && ctxStep.usage.cached) || 0;
+    var cacheAfter = -1;
+    if (cached > 0) {
+      var cum = 0;
+      var totalCum = 0;
+      for (var ci = 0; ci < items.length; ci++) totalCum += items[ci].tokens || 0;
+      if (cached >= totalCum) cacheAfter = items.length - 1;
+      for (var cj = 0; cj < items.length; cj++) {
+        var itemTok = items[cj].tokens || 0;
+        if (itemTok > 0 && cum < cached && cum + itemTok >= cached) {
+          cacheAfter = cj;
+          break;
+        }
+        cum += itemTok;
+      }
+    }
+
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var node = null;
+      if (item.kind === 'part') {
+        node = makePartBlock(item, ctxStep, total);
+      } else if (item.kind === 'fold') {
+        node = makeFoldBlock(item, ctxStep, total, false);
+      } else if (item.kind === 'foldheader') {
+        node = makeFoldBlock(item, ctxStep, total, true);
+      }
+      if (node) {
+        list.appendChild(node);
+      }
+      if (i === cacheAfter) list.appendChild(makeCacheLine(cached));
+    }
+    if (!items.length) list.appendChild(el('div', 'muted small', 'No parts in this request.'));
+  }
+
+  // ---------- Detail rendering ----------
+  function plural(n, singular, pluralForm) {
+    return n + ' ' + (n === 1 ? singular : pluralForm);
+  }
+  function typeNounCounts(step) {
+    var counts = {};
+    var ids = step.partIds || [];
+    (step.added || []).forEach(function (pos) {
+      var p = parts[ids[pos]];
+      if (!p) return;
+      counts[p.type] = (counts[p.type] || 0) + 1;
+    });
+    return counts;
+  }
+  function friendlyTrigger(trigger) {
+    if (!trigger) return '';
+    var t = String(trigger).toLowerCase();
+    if (t === 'pressure') return 'because the context was full';
+    if (t === 'manual' || t === 'user') return 'asked for by hand';
+    return '';
+  }
+  function describeStep(step) {
+    var total = steps.length;
+    var text = 'Request ' + step.n + ' of ' + total + ', during message ' + step.prompt + '.';
+    if (step.kind !== 'main') {
+      if (step.kind === 'summary_fork') text += ' This request wrote a summary.';
+      else if (step.kind === 'decider') text += ' This was a decision request.';
+      else text += ' This was another provider request.';
+      var inputNonMain = (step.usage && step.usage.input) || 0;
+      var pctNonMain = inputNonMain > 0 ? Math.round(((step.usage && step.usage.cached) || 0) / inputNonMain * 100) : 0;
+      text += ' ' + formatNum(inputNonMain) + ' tokens in, ' + pctNonMain + '% from cache.';
+      return text;
+    }
+    if (step.compaction) {
+      var removedCount = (step.removed || []).length;
+      text += ' The conversation was summarized here: ' + plural(removedCount, 'earlier part was', 'earlier parts were') + ' replaced.';
+      if (step.compaction.summaryStep) {
+        text += ' Request ' + step.compaction.summaryStep + ' wrote the summary';
+        var why = friendlyTrigger(step.compaction.trigger);
+        text += why ? ' ' + why + '.' : '.';
+      }
+    }
+    var added = (step.added || []).length;
+    if (added > 0) {
+      var counts = typeNounCounts(step);
+      var pieces = [];
+      PART_TYPES.forEach(function (type) {
+        var n = counts[type];
+        if (!n) return;
+        var nouns = TYPE_NOUNS[type] || [type, type + 's'];
+        pieces.push(n + ' ' + (n === 1 ? nouns[0] : nouns[1]));
+      });
+      text += ' ' + plural(added, 'part was', 'parts were') + ' added' + (pieces.length ? ' (' + pieces.join(', ') + ')' : '') + '.';
+    } else if (!step.compaction) {
+      text += ' Nothing was added.';
+    }
+    var input = (step.usage && step.usage.input) || 0;
+    var pct = input > 0 ? Math.round(((step.usage && step.usage.cached) || 0) / input * 100) : 0;
+    text += ' ' + formatNum(input) + ' tokens in, ' + pct + '% from cache.';
+    return text;
+  }
+
+  function renderDetail() {
+    var detail = $('detail');
+    var copyBtn = $('copyBtn');
+    detail.textContent = '';
+    var step = selectedStep();
+    var prev = prevMainStep(step);
+    var isCompaction = step.kind === 'main' && step.compaction && prev;
+    var ctxStep = isCompaction && beforeMode ? prev : step;
+
+    if (selectedPartPos === null) {
+      $('detailTitle').textContent = 'Detail';
+      copyBtn.hidden = true;
+      detail.appendChild(el('p', 'summary-text', describeStep(step)));
+      detail.appendChild(el('h3', '', 'What the model did'));
+      var response = step.response || [];
+      if (!response.length) {
+        detail.appendChild(el('p', 'detail-note', 'No response text was recorded.'));
+      } else {
+        for (var i = 0; i < response.length; i++) {
+          var rp = parts[response[i]];
+          if (!rp) continue;
+          var wrap = el('div', 'res-item');
+          var headText = typeLabel(rp.type);
+          if (rp.type === 'call') headText = 'Tool call: ' + rp.label;
+          else if (rp.type === 'thinking') headText = 'Thinking';
+          else if (rp.type === 'answer') headText = 'Answer';
+          else headText += ': ' + rp.label;
+          wrap.appendChild(el('div', 'res-head', headText));
+          wrap.appendChild(el('pre', '', rp.text));
+          detail.appendChild(wrap);
+        }
+      }
+      return;
+    }
+
+    var ids = ctxStep.partIds || [];
+    if (selectedPartPos < 0 || selectedPartPos >= ids.length) {
+      selectedPartPos = null;
+      renderDetail();
+      return;
+    }
+    var part = parts[ids[selectedPartPos]];
+    if (!part) {
+      selectedPartPos = null;
+      renderDetail();
+      return;
+    }
+    $('detailTitle').textContent = 'Detail';
+    copyBtn.hidden = false;
+    copyBtn.textContent = 'Copy';
+    var meta = el('div', 'part-meta');
+    meta.appendChild(el('span', 'meta-label', part.label));
+    meta.appendChild(el('span', '', typeLabel(part.type)));
+    meta.appendChild(el('span', '', formatNum(part.tokens || 0) + ' tokens'));
+    meta.appendChild(el('span', '', 'part ' + (selectedPartPos + 1) + ' of ' + ids.length));
+    detail.appendChild(meta);
+    detail.appendChild(el('pre', '', part.text));
+    copyBtn.onclick = function () {
+      copyText(part.text).then(function (ok) {
+        copyBtn.textContent = ok ? 'Copied' : 'Could not copy';
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1600);
+      });
+    };
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return fallbackCopy(text); });
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // ---------- Search ----------
+  function runSearch(query) {
+    var resultsBox = $('searchResults');
+    var q = String(query || '').trim().toLowerCase();
+    resultsBox.textContent = '';
+    searchResults = [];
+    if (!q) {
+      resultsBox.hidden = true;
+      return;
+    }
+    var list = Object.keys(parts);
+    for (var i = 0; i < list.length; i++) {
+      var part = parts[list[i]];
+      var range = presence.get(part.id);
+      if (!range) continue;
+      var hay = (part.text || '').toLowerCase();
+      var at = hay.indexOf(q);
+      if (at < 0) continue;
+      var start = Math.max(0, at - 42);
+      var end = Math.min(part.text.length, at + q.length + 60);
+      var snippet = part.text.slice(start, end).replace(/\s+/g, ' ').trim();
+      if (start > 0) snippet = '...' + snippet;
+      if (end < part.text.length) snippet += '...';
+      searchResults.push({ part: part, first: range.first, last: range.last, snippet: snippet });
+    }
+    searchResults.sort(function (a, b) {
+      if (a.first !== b.first) return a.first - b.first;
+      var ta = PART_TYPES.indexOf(a.part.type);
+      var tb = PART_TYPES.indexOf(b.part.type);
+      if (ta !== tb) return ta - tb;
+      return a.part.label < b.part.label ? -1 : a.part.label > b.part.label ? 1 : 0;
+    });
+    resultsBox.hidden = !searchResults.length;
+    if (!searchResults.length) {
+      resultsBox.hidden = false;
+      resultsBox.appendChild(el('div', 'muted small', 'No matching text.'));
+      return;
+    }
+    for (var r = 0; r < searchResults.length; r++) {
+      (function (match) {
+        var btn = el('button', 'result-link');
+        btn.type = 'button';
+        btn.appendChild(el('span', 'r-label', match.part.label));
+        var rangeText = match.first === match.last ? 'request ' + match.first : 'requests ' + match.first + ' to ' + match.last;
+        btn.appendChild(el('span', 'r-range', rangeText));
+        btn.appendChild(el('span', 'r-snippet', match.snippet));
+        btn.addEventListener('click', function () { jumpToMatch(match); });
+        resultsBox.appendChild(btn);
+      })(searchResults[r]);
+    }
+  }
+  function jumpToMatch(match) {
+    var idx = stepIndexByN(match.first);
+    if (idx < 0) return;
+    selectStep(idx);
+    var ids = steps[idx].partIds || [];
+    var pos = ids.indexOf(match.part.id);
+    if (pos >= 0) {
+      selectedPartPos = pos;
+      renderContext();
+      renderDetail();
+      updateHash();
+      // Bring the selected block into view if it is listed.
+      var selectedNode = $('contextList').querySelector('.part.selected');
+      if (selectedNode && selectedNode.scrollIntoView) selectedNode.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  var searchInput = $('search');
+  searchInput.addEventListener('input', function () {
+    if (searchTimer) clearTimeout(searchTimer);
+    var value = searchInput.value;
+    searchTimer = setTimeout(function () { runSearch(value); }, 120);
+  });
+  searchInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      runSearch(searchInput.value);
+      if (searchResults.length) jumpToMatch(searchResults[0]);
+    }
+  });
+
+  // ---------- Hash state (#step=<n>&part=<index>) ----------
+  function readHash() {
+    var raw = location.hash.replace(/^#/, '');
+    if (!raw) return false;
+    var params = new URLSearchParams(raw);
+    var changed = false;
+    var stepN = parseInt(params.get('step') || '', 10);
+    if (Number.isFinite(stepN)) {
+      var idx = stepIndexByN(stepN);
+      if (idx >= 0) {
+        selectedIndex = idx;
+        changed = true;
+      }
+    }
+    if (params.has('part')) {
+      var partIdx = parseInt(params.get('part') || '', 10);
+      if (Number.isFinite(partIdx) && partIdx >= 0) {
+        selectedPartPos = partIdx;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  window.addEventListener('hashchange', function () {
+    beforeMode = false;
+    expandedRuns.clear();
+    if (readHash()) {
+      renderAll();
+    }
+  });
+
+  // ---------- Render all ----------
+  function renderAll() {
+    var step = selectedStep();
+    $('pageTitle').textContent = data.title || 'Context view';
+    $('btnPrev').disabled = selectedIndex <= 0;
+    $('btnNext').disabled = selectedIndex >= steps.length - 1;
+    $('btnNextSummary').disabled = nextMainCompaction(selectedIndex) < 0;
+    $('posInfo').textContent = 'Request ' + step.n + ' of ' + steps.length
+      + (step.kind === 'main' ? '' : step.kind === 'summary_fork' ? ' (summary request)' : '')
+      + ' | message ' + step.prompt;
+    $('hoverInfo').textContent = '';
+    drawTimeline();
+    renderContext();
+    renderDetail();
+  }
+
+  buildLegend();
+  var hasHash = readHash();
+  if (hasHash && selectedStep() && selectedStep().partIds) {
+    var ids = selectedStep().partIds;
+    if (selectedPartPos !== null && (selectedPartPos < 0 || selectedPartPos >= ids.length)) selectedPartPos = null;
+    // If #part was given without a valid selected step, it applies to the current step.
+  }
+  renderAll();
+  if (!location.hash && !hasHash) {
+    try { history.replaceState(null, '', '#step=' + selectedStep().n); } catch (err) {}
+  }
+  window.addEventListener('resize', function () { drawTimeline(); });
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) mq.addEventListener('change', function () { drawTimeline(); renderContext(); });
+    else if (mq.addListener) mq.addListener(function () { drawTimeline(); renderContext(); });
+  }
+})();
+</script>
+</body>
+</html>
