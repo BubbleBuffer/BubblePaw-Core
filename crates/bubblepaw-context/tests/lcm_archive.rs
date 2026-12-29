@@ -213,7 +213,7 @@ fn memory_orders_archive_visible_episodes_list_and_closing_sentence() -> Result<
     let ordered = [
         "## Index of earlier episodes (abridged; open an episode or its messages for exact details)",
         "archived facts [E1, messages 1-2]",
-        "## Episode 3 (messages 2-2): Three\nthird body",
+        "## Episode 3 (messages 2-2): Three\n# Three\nthird body",
         "## Episode 4 (messages 3-3): Four\nfourth body",
         "## What the user said that still applies\n- old rule",
         HISTORY_RETRIEVAL_INSTRUCTION,
