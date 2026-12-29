@@ -332,15 +332,15 @@ parent's previous end, capped at the fork point), so the fork reads the block th
 parent wrote. It records nothing: the parent's lineage and every other lineage are
 unchanged, and the fork transcript is never merged into history or persisted.
 Tools (including any main-task `submit_result`) and tool choice stay the parent's, so the
-frozen prefix is unchanged. For a native parent already declaring `call_tool`,
-the appended control requests
-`call_tool({name:"submit_summary",arguments:{summary:"text"}})` (or
-`submit_chapter` for chapter memory). These synthetic targets are fork-local;
-they are never registered or advertised as real tools. Exactly one matching
-return call is extracted and its summary string follows the existing memory
-validation and chapter `Related:` parsing. Providers receive no response schema;
-the main result contract is the stable `submit_result` input schema. Plain text
-remains valid, including for JS parents. Forks refuse `submit_result` without
+frozen prefix is unchanged. The appended control asks the model to answer with
+the memory itself as plain text without calling any tool, and lists the selected
+messages by number so the summary cites message numbers rather than wire
+positions or ids. A branch-local `submit_summary` call is still understood as a
+fallback (or `submit_chapter` for chapter memory); these synthetic targets are
+fork-local and never registered or advertised as real tools. The extracted
+summary string follows the existing memory validation and chapter `Related:`
+parsing. Providers receive no response schema; the main result contract is the
+stable `submit_result` input schema. Forks refuse `submit_result` without
 executing it, whether called directly, through `call_tool`, or inside JS.
 
 Every other declared tool call, malformed return or set of multiple calls gets an error

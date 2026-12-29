@@ -113,3 +113,47 @@ fn summary_prompt_omits_archive_and_running_blocks_when_not_needed() {
     assert!(!rendered.contains("For this manual compaction"));
     assert!(rendered.ends_with("=== STILL APPLIES ===\n<the whole list, or unchanged>\n"));
 }
+
+#[test]
+fn message_numbers_lists_messages_by_role_and_joins_tool_results() {
+    let message = |role, origin, calls: &[&str]| Message {
+        role,
+        origin,
+        tool_calls: calls
+            .iter()
+            .map(|name| bubblepaw_core::ToolCall {
+                id: format!("call-{name}"),
+                name: (*name).to_owned(),
+                arguments: serde_json::Value::Null,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let cases = [
+        (
+            45,
+            vec![
+                message(Role::User, Some(MessageOrigin::Typed), &[]),
+                message(Role::User, Some(MessageOrigin::ChildTask), &[]),
+                message(Role::Assistant, None, &["read", "search"]),
+                message(Role::Tool, None, &[]),
+                message(Role::Tool, None, &[]),
+                message(Role::Assistant, None, &[]),
+            ],
+            "Numbers of these messages:\n45 user\n46 delegated task\n47 assistant: read, search\n48-49 results\n50 assistant",
+        ),
+        (
+            7,
+            vec![
+                message(Role::System, None, &[]),
+                message(Role::User, Some(MessageOrigin::Generated), &[]),
+                message(Role::Tool, None, &[]),
+                message(Role::Assistant, None, &["js"]),
+            ],
+            "Numbers of these messages:\n7 host note\n8 host note\n9 result\n10 assistant: js",
+        ),
+    ];
+    for (first, messages, expected) in cases {
+        assert_eq!(fork_requests::message_numbers(&messages, first), expected);
+    }
+}

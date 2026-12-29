@@ -399,3 +399,100 @@ async fn a_full_result_keeps_both_summaries_and_messages() {
     assert_eq!(result["summaries"][0]["from"], 19);
     assert_eq!(result["more"], true);
 }
+
+#[tokio::test]
+async fn read_accepts_message_numbers_and_resolves_combinations() {
+    let f = Fixture::new();
+    let zero = Message {
+        id: "1".into(),
+        session_id: f.session.clone(),
+        role: Role::Assistant,
+        content: bubblepaw_core::text_blocks("zero"),
+        tool_calls: vec![ToolCall {
+            id: "call-x".into(),
+            name: "js".into(),
+            arguments: json!({}),
+        }],
+        ..Default::default()
+    };
+    f.store.append_batch(std::slice::from_ref(&zero)).unwrap();
+    let ep = f.episode(1, &[f.msg("one"), f.msg("two")], "Title", "summary");
+    let ch = format!("{}:c:1", f.session);
+    f.msg("three");
+    f.msg("abc😀");
+    f.store
+        .update_host_state(&f.session, "", "todo", |_| {
+            Ok(json!([{"id":1,"text":"work","status":"done","from":2,"to":3}]))
+        })
+        .unwrap();
+    const NUMBER: &str = "message_id must be the ID or the number of a message in this session";
+    const FROM: &str = "from is required unless chapter, episode or task is supplied";
+    enum E {
+        I(Vec<u64>),
+        T(&'static str),
+        R(&'static str),
+    }
+    let cases = vec![
+        (json!({"message_id": "1"}), E::I(vec![0])),
+        (json!({"message_id": 1}), E::I(vec![1])),
+        (json!({"message_id": "3"}), E::I(vec![3])),
+        (json!({"message_id": 5}), E::R(NUMBER)),
+        (json!({"message_id": "9"}), E::R(NUMBER)),
+        (
+            json!({"message_id": 1, "count": 2, "from": 4, "chapter": ch, "episode": ep, "task": 1}),
+            E::I(vec![1, 2]),
+        ),
+        (
+            json!({"message_id": 1, "from": 4, "chapter": ch, "episode": ep, "task": 1}),
+            E::I(vec![1]),
+        ),
+        (
+            json!({"message_id": 1, "tool_call_id": "call-x"}),
+            E::I(vec![1]),
+        ),
+        (
+            json!({"message_id": 99, "tool_call_id": "call-x"}),
+            E::I(vec![0]),
+        ),
+        (
+            json!({"message_id": 1, "tool_call_id": "missing"}),
+            E::I(vec![1]),
+        ),
+        (
+            json!({"tool_call_id": "call-x", "count": 2, "from": 4, "chapter": ch}),
+            E::I(vec![0]),
+        ),
+        (json!({"from": 4, "offset": 2}), E::T("c😀")),
+        (json!({"offset": 0}), E::R(FROM)),
+        (json!({"chapter": ch, "offset": 0}), E::I(vec![1, 2])),
+        (json!({"from": 3, "chapter": ch}), E::I(vec![3, 4])),
+        (json!({"from": 4, "task": 1}), E::I(vec![4])),
+        (
+            json!({"message_id": null, "tool_call_id": "", "from": 1, "count": 2}),
+            E::I(vec![1, 2]),
+        ),
+        (json!({"from": 1, "offset": ""}), E::I(vec![1, 2, 3, 4])),
+    ];
+    for (input, expect) in cases {
+        match expect {
+            E::R(text) => {
+                let error = f.err("history_read", input.clone()).await;
+                assert!(error.contains(text), "{input}: {error}");
+            }
+            E::I(want) => {
+                let result = f.call("history_read", input.clone()).await;
+                let got: Vec<_> = result["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|message| message["index"].as_u64().unwrap())
+                    .collect();
+                assert_eq!(got, want, "{input}");
+            }
+            E::T(text) => {
+                let result = f.call("history_read", input.clone()).await;
+                assert_eq!(result["messages"][0]["text"], text, "{input}");
+            }
+        }
+    }
+}

@@ -100,7 +100,7 @@ pub(super) fn summary() -> SummaryInput {
         span_text: "USER: Fix the parser\nASSISTANT: Done; the parser check passed.".into(),
         first: 0,
         last: 1,
-        users: "- (message 0) Fix the parser".into(),
+        users: "(none)".into(),
         episode: 1,
         episode_tokens: 2000,
         list_tokens: 300,

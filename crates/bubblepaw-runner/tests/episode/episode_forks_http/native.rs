@@ -53,11 +53,35 @@ pub(super) fn submit(target: &str, summary: &str) -> Value {
 #[tokio::test]
 async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_only_memory()
 -> Result<()> {
+    let list = "=== STILL APPLIES ===\n- keep the exact path (message 0)";
     for structured in [false, true] {
         let text = "# Native memory\nExact evidence [source-t] [call-exact].\nOpen: repair";
+        let returned = if structured {
+            delivery(
+                "call_tool",
+                json!({
+                    "name":"submit_summary",
+                    "arguments":{
+                        "summary":text,
+                        "extra":true,
+                        "title":"ignored",
+                        "sort":"ignored",
+                        "still_applies":list,
+                    },
+                    "task":"ignored envelope extra",
+                }),
+            )
+        } else {
+            submit("submit_summary", text)
+        };
+        let expected = if structured {
+            format!("{text}\n\n{list}")
+        } else {
+            text.to_owned()
+        };
         let f = fixture(vec![
             reply("{\"done\":false}"),
-            submit("submit_summary", text),
+            returned,
             reply("{\"done\":true}"),
         ])
         .await?;
@@ -70,7 +94,7 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
             .summarize_fork(input(), fork(f.registry.clone(), parent.clone()))
             .await?;
         assert_eq!(result.title, "Native memory");
-        assert_eq!(result.summary, text);
+        assert_eq!(result.summary, expected);
         assert_eq!(result.usage.cache_read_tokens, 400);
         assert_eq!(serde_json::to_vec(&parent)?, before);
         f.registry
@@ -93,8 +117,10 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
         let control = branch["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap();
-        assert!(control.contains("call_tool({name:'submit_summary',arguments:{summary:'text'}})"));
-        assert!(control.contains("never call it directly, through call_tool or through js"));
+        assert!(control.contains(
+            "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text."
+        ));
+        assert!(control.contains("Numbers of these messages:\n0 user\n1 assistant: js\n2 result"));
         assert!(!branch["tools"].to_string().contains("submit_summary"));
         assert_eq!(&rows[2].1, main);
     }
@@ -129,10 +155,6 @@ async fn native_wrong_or_malformed_delivery_is_refused_once_before_correct_retur
         delivery(
             "call_tool",
             json!({"name":"submit_summary","arguments":{"summary":42}}),
-        ),
-        delivery(
-            "call_tool",
-            json!({"name":"submit_summary","arguments":{"summary":"memory","extra":true}}),
         ),
         delivery(
             "call_tool",

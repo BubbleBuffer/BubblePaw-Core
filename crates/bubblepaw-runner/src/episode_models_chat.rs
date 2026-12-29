@@ -20,6 +20,25 @@ pub(super) fn empty_summary_retry(session: &str) -> Message {
     }
 }
 
+/// Host control for a reply that omitted the user's still-applies list.
+pub(super) fn missing_list_retry(session: &str) -> Message {
+    Message {
+        id: String::new(),
+        session_id: session.into(),
+        role: Role::User,
+        origin: Some(MessageOrigin::Generated),
+        content: bubblepaw_core::text_blocks(
+            "Your reply has no === STILL APPLIES === part. Send the complete text again, with that part.",
+        ),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        provider_state: None,
+        is_error: false,
+        created_at: String::new(),
+        ..Default::default()
+    }
+}
+
 impl HttpEpisodeModels {
     pub(super) async fn chat(
         &self,

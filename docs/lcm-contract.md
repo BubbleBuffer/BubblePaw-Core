@@ -97,9 +97,14 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   (`SummaryInput`), whereas explicit `fork` returns the error.
 - Every summary request lists the turns the span touches (number, message range, whether
   it started earlier or still runs, the start of its request) and the rules known so far.
-- Native Chat parents declaring `call_tool` retain their declarations unchanged and
-  ask for `call_tool({name:"submit_summary",arguments:{summary:"text"}})`. Plain text
-  remains accepted. Forks refuse `submit_result` without executing any tools.
+- Summary forks ask for the memory as plain text without tool calls and include a
+  short `Numbers of these messages:` list, so the model cites messages by number,
+  never by a position or an id. Native Chat parents keep their declarations
+  unchanged; a branch-local `submit_summary` `call_tool` return is still
+  understood, including extra string arguments carrying `=== STILL APPLIES ===`
+  or `=== ARCHIVE`, while forks refuse `submit_result` without executing any
+  tools. A delivered summary without `=== STILL APPLIES ===` when the user typed
+  in the span is retried once for the complete text with that part.
 - `tool_evidence_tokens = 0` keeps complete canonical tool arguments and results in
   span-only input; positive values budget bounded excerpts.
 

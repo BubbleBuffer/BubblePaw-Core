@@ -1,4 +1,4 @@
-use super::{integer, optional_id};
+use super::{integer, optional_id, present};
 use anyhow::{Context, Result, bail, ensure};
 use bubblepaw_core::{ContextChapter, ContextEpisode, ContextSubjectChapter};
 use serde_json::Value;
@@ -36,9 +36,10 @@ fn parsed_ordinal(text: &str) -> Result<Option<usize>> {
 }
 
 fn episode_choice(input: &Value) -> Result<Option<EpisodeChoice>> {
-    let Some(value) = input.get("episode") else {
+    if !present(input, "episode") {
         return Ok(None);
-    };
+    }
+    let value = input.get("episode").unwrap();
     match value {
         Value::Number(number) => {
             let ordinal = number
@@ -48,10 +49,6 @@ fn episode_choice(input: &Value) -> Result<Option<EpisodeChoice>> {
             Ok(Some(EpisodeChoice::Ordinal(ordinal)))
         }
         Value::String(text) => {
-            ensure!(
-                !text.is_empty(),
-                "episode must be a nonempty episode number or ID"
-            );
             if let Some(rest) = text.strip_prefix('E').or_else(|| text.strip_prefix('e'))
                 && let Some(ordinal) = parsed_ordinal(rest)?
             {

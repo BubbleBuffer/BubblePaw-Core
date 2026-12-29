@@ -126,7 +126,7 @@ pub(super) fn input() -> SummaryInput {
         session_id: "source-session".into(),
         span_text: "BOUNDED_INPUT_SENTINEL".into(),
         first: 0,
-        last: 1,
+        last: 2,
         users: "(none)".into(),
         episode: 1,
         episode_tokens: 2000,

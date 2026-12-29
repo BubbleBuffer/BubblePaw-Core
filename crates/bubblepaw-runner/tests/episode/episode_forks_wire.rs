@@ -133,7 +133,7 @@ async fn main_then_fork(
                 session_id: session,
                 span_text: "unused".into(),
                 first: 0,
-                last: 1,
+                last: 4,
                 users: "(none)".into(),
                 episode: 1,
                 episode_tokens: 2000,
@@ -237,13 +237,9 @@ async fn messages_fork_keeps_signed_thinking_prefix_and_marks_the_cut() -> Resul
     assert_eq!(blocks[0]["cache_control"], json!({"type":"ephemeral"}));
     let ctrl = blocks[1]["text"].as_str().unwrap();
     assert!(ctrl.starts_with("<harness>\nSPAN MEMORY BRANCH"));
-    for pos in [
-        r#""wire_positions":["1.0","1.1"]"#,
-        r#""wire_positions":["3.0","3.1","3.2"]"#,
-        r#""wire_positions":["4.0"]"#,
-    ] {
-        assert!(ctrl.contains(pos));
-    }
+    assert!(ctrl.contains(
+        "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
+    ));
     assert!(
         blocks[2]["text"]
             .as_str()
@@ -307,13 +303,9 @@ async fn responses_and_codex_forks_keep_reasoning_prefix_instructions_and_cache_
     );
     let ctrl = fi[mi.len()]["content"][0]["text"].as_str().unwrap();
     assert!(ctrl.starts_with("<harness>\nSPAN MEMORY BRANCH"));
-    for pos in [
-        r#""wire_positions":[1,2]"#,
-        r#""wire_positions":[4,5,6]"#,
-        r#""wire_positions":[7]"#,
-    ] {
-        assert!(ctrl.contains(pos));
-    }
+    assert!(ctrl.contains(
+        "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
+    ));
 
     let (cbase, crows) = serve("/responses", events).await?;
     let dir = tempfile::tempdir()?;
