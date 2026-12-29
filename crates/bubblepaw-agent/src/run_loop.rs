@@ -216,6 +216,13 @@ impl RunLoop {
                 let mut steering_batch = Vec::<Message>::new();
                 let mut context_notices = Vec::<String>::new();
                 let mut preparation_mode = overflow.mode();
+                let (mut pressure_tokens, mut pressure_bytes) = match preparation_mode {
+                    PrepareMode::Pressure {
+                        additional_tokens,
+                        additional_bytes,
+                    } => (additional_tokens, additional_bytes),
+                    _ => (0, 0),
+                };
                 let mut rejected_frontier = None;
                 let prepared = async {
                     loop {
@@ -235,6 +242,7 @@ impl RunLoop {
                         _ = cancellation.cancelled() => Err(anyhow!("Cancelled during context preparation")),
                         result = self.request_context.prepare(&run.session_id, request, request_provider.clone(), preparation_mode, cancellation.clone()) => result,
                     }?;
+                    preparation_mode = PrepareMode::Request;
                     // Preparation may have made physical auxiliary calls even
                     // when a late batch requires a fresh request projection.
                     if let Some(value) = prepared.usage.take() {
@@ -281,13 +289,11 @@ impl RunLoop {
                                 return Err(budget.error);
                             }
                             rejected_frontier = Some(frontier);
-                            let (tokens, bytes) = match preparation_mode {
-                                PrepareMode::Pressure { additional_tokens, additional_bytes } => (additional_tokens, additional_bytes),
-                                _ => (0, 0),
-                            };
+                            pressure_tokens = pressure_tokens.max(budget.additional_tokens);
+                            pressure_bytes = pressure_bytes.max(budget.additional_bytes);
                             preparation_mode = PrepareMode::Pressure {
-                                additional_tokens: tokens.max(budget.additional_tokens),
-                                additional_bytes: bytes.max(budget.additional_bytes),
+                                additional_tokens: pressure_tokens,
+                                additional_bytes: pressure_bytes,
                             };
                             if let (Some(observer), Some(scope)) = (&self.observation, &request_scope) {
                                 observer.emit(scope.clone(), "context_budget_pressure", serde_json::json!({
