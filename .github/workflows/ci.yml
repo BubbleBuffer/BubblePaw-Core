@@ -217,6 +217,9 @@ jobs:
         run: bun install --frozen-lockfile
       - name: typecheck
         run: bun run typecheck
+      - name: context viewer tests
+        working-directory: .
+        run: node --test tools/context-view/timeline.test.mjs
       - name: test
         if: ${{ !cancelled() }}
         run: bun test
