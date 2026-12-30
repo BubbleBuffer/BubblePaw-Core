@@ -1,5 +1,5 @@
-//! Admission is repeated after appending recovery controls so a retry cannot
-//! exceed the captured fork's byte or physical context budgets.
+//! A fork must fit the captured byte and physical context budgets with its task
+//! appended.
 use super::*;
 
 pub(super) struct ForkSize {
@@ -9,10 +9,10 @@ pub(super) struct ForkSize {
     pub window: Option<usize>,
 }
 
-/// `room_needed` is set for a fork that goes past its span or asks for working
-/// notes. It starts where the chat is already due for a summary, so with a known
-/// window it needs only the room its own reply takes, not the main turn's reserve,
-/// and an output limit larger than what is left is cut to it.
+/// `room_needed` is set for the note fork, which goes past its span. It starts
+/// where the chat is already due for a summary, so with a known window it needs
+/// only the room its own reply takes, not the main turn's reserve, and an output
+/// limit larger than what is left is cut to it.
 pub(super) fn admit_fork(
     models: &HttpEpisodeModels,
     fork: &EpisodeFork,

@@ -137,8 +137,6 @@ pub(super) fn input() -> SummaryInput {
         leaving_text: String::new(),
         archive_tokens: 700,
         archive: String::new(),
-        fork_end: 2,
-        notes: false,
     }
 }
 pub(super) fn fork(registry: Arc<ProviderRegistry>, request: ModelRequest) -> EpisodeFork {

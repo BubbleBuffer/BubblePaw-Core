@@ -17,10 +17,10 @@ system prompt -> one <harness kind="lcm_memory"> user message -> recent raw mess
 - One summary is written per compaction, numbered as an episode. It holds a title, the
   episode with message numbers at its key facts, and the list `STILL APPLIES`: the user's
   standing rules, work left for later and stated facts, in the user's words with message
-  numbers. The list so far is part of every request; `unchanged` keeps it.
-- When the recent episodes no longer fit, the oldest leave together and the same request
-  folds them into the `ARCHIVE`, one index of all earlier episodes grouped by subject,
-  each line naming its episode and messages. Otherwise the index is not rewritten.
+  numbers. `unchanged` keeps the list so far.
+- When the recent episodes no longer fit, the oldest leave together and are folded into
+  the `ARCHIVE`, one index of all earlier episodes grouped by subject, each line naming
+  its episode and messages. Otherwise the index is not rewritten.
 - The memory message is rendered by code from the stored summaries: the newest index, the
   recent episodes in full, the newest list, and the user's messages of a request that is
   still running, word for word. Only above an eighth of the usable window, `min(window,
@@ -78,59 +78,63 @@ once each and in this order; nothing before them changes:
    how to open a task's messages when `history_read` and `history_search` are
    available. An empty list sends nothing. The host supplies the text through
    `LcmContext::with_task_list`; the runner host and the SDK's `HostBuilder` do.
-3. `open_work`: the notes on the open work that the summary brought back, under the
-   line `Open work at message N (a newer user message takes precedence):` and closed
-   with the instruction to carry on, which says that there is room left and that
-   further summaries happen by themselves.
-4. `resume`: without notes, that instruction alone, after an automatic compaction
-   while the latest turn is still open. A new question gets no such line.
+3. `open_work`: the note on the open work, under the line
+   `Open work at message N (a newer user message takes precedence):` and closed with the
+   instruction to carry on: older messages were folded into memory, the context window is
+   fresh, further summaries happen automatically, and every remaining part of the request
+   is to be finished.
+4. `resume`: without a note, that instruction alone, after an automatic compaction while
+   the latest turn is still open. A new question gets no such line.
 
-A manual compaction queues the inventory, the list and the notes for the next request.
-One that applies nothing sends no list and no notes.
+A manual compaction queues the inventory and the list for the next request and asks for
+no note. One that applies nothing sends no list and no note.
 
 ## Fork and span-only input
 
 Full-prefix forks are supported by the Chat, Messages and Responses adapters and by
 extensions declaring `summary_fork` (such as `extensions/claude-code`).
 `context.lcm.summary_input` is `auto` (default), `fork`, or `episode`:
-- `auto` resolves per compaction from the captured main route: providers that
-  support summary forks append one host-generated user message, the summary
-  request, to the captured main prefix, carried on to the last complete message of
-  the chat; any other provider falls back to bounded span-only input. The request is
-  sent as plain text, without a `<harness>` wrapper. The episode, the numbers, what
-  the user typed and the list still cover the span only.
-- While the latest turn is still open (it has an assistant or tool message and does
-  not end with a reply without tool calls), that request also asks where
-  the open work stands, `=== OPEN WORK ===`, instead of the line saying that the last
-  request still runs. A fork at the end still has the model's reasoning, which the
-  applied summary makes unusable. The notes stay in the stored episode summary, but
-  not in the archive or `<harness kind="lcm_memory">`. A reply without them is
-  accepted as it is.
-- The fork at the end, or one that asks for notes, is admitted when the window still
-  holds twice the token targets the request states; the main turn's output reserve is
-  not asked for again.
-- If the fork at the end is impossible (`fork_impossible`) or the provider reports a
-  context overflow, the summary is asked from the prefix cut at the span end, without
-  notes. The steps below start from there.
-- If a fork over a large span exceeds the window/byte budget, `LcmContext` shrinks
-  the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
-  under `auto`, any fork that still fails falls back once to span-only input
-  (`SummaryInput`), whereas explicit `fork` returns the error.
-- Every summary request shows what the user typed in the span, the list so far, whether
-  the last request still runs, and, when episodes leave, the index so far.
-- Both ways of summarizing use one request text (`summary_prompt.txt`), which asks
-  for a progress report; only its first paragraph differs. A summary fork also
-  includes a short `Numbers of these messages:` list, so the model cites messages
-  by number. Native Chat parents keep their declarations
-  unchanged; a branch-local `submit_summary` `call_tool` return is still
-  understood, including extra string arguments carrying `=== STILL APPLIES ===`
-  or `=== ARCHIVE`, while forks refuse `submit_result` without executing any
-  tools.
-- A fork's reply counts when a line starts with `# `, followed by
-  `=== STILL APPLIES ===` when the user typed in the span; text before that line is
-  dropped. Any other text fails as `no_report`, so `auto` falls back to span-only
-  input. A span-only reply also loses the text before its `# ` line, and one
-  without such a line is kept whole.
+- `auto` resolves per compaction from the captured main route: a provider that supports
+  summary forks is asked through forks of the chat; any other provider falls back to the
+  fresh request over bounded span-only input. `episode` always sends the fresh request.
+
+The fresh request asks for the report, the list and, when episodes leave, the index in
+one reply. A compaction that forks sends up to three small requests instead
+(`summary_prompt.txt` holds all their texts):
+
+1. **Report.** A fork of the captured main prefix, cut right after the last message of
+   the span, plus one host-generated user message asking for a short plain-text report
+   that starts with a `# ` title and calls no tool. The message is sent as plain text,
+   without a `<harness>` wrapper. The reply counts when it starts with `# ` (a code
+   fence around it is removed) and calls no tool. Anything else is a failed fork.
+2. **List and index.** A fresh request without tools and without the chat, sent only if
+   the user typed in the span or episodes leave the context. It holds only the parts
+   that can change: for the list, the list so far, the typed messages in full and the
+   report; for the index, the index so far and the leaving episodes in full. It uses the
+   summary role's models and the retry rules of the fresh request. A reply that lacks an
+   asked part, or leaves it empty, counts as a failed request, so the stored list and
+   index are never replaced by nothing. If the request still fails, the summary fails
+   like a failed fresh summary. When nothing can change, no request is sent and the
+   stored list and index stay.
+3. **Note.** Once the summary is complete, a fork at the end of the chat asks for a short
+   plain-text note on the open work: what to edit next, what is verified, what remains
+   and the next step. It is sent only while the latest turn is still open (it has an
+   assistant or tool message and does not end with a reply without tool calls), the
+   compaction is not manual and `summary_input` is not `episode`. A fork at the end still
+   has the model's reasoning, which the applied summary makes unusable. It is one
+   request: on an error, a tool call or an empty reply the summary applies without a
+   note. The note is not stored in the episode; it is the `open_work` reminder.
+
+- The note fork is admitted when the window still holds twice the target its text states;
+  the main turn's output reserve is not asked for again.
+- A report fork that gets an unusable reply follows the summary role's repeats and the
+  fork's routes. If it exceeds the window/byte budget over a large span, `LcmContext`
+  shrinks the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned
+  span); under `auto`, any fork that still fails falls back once to the fresh request
+  over span-only input (`SummaryInput`), whereas explicit `fork` returns the error.
+- Forks keep the parent's tool declarations unchanged and execute no tool.
+- A span-only reply loses the text before its `# ` line, and one without such a line is
+  kept whole.
 - `tool_evidence_tokens = 0` keeps complete canonical tool arguments and results in
   span-only input; positive values budget bounded excerpts.
 

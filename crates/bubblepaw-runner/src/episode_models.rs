@@ -1,6 +1,7 @@
 //! Episode model adapters. Credentials and HTTP payloads never enter the archive or trace.
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use bubblepaw_context::lcm_archive::memory_reply;
 use bubblepaw_core::{
     BranchView, CancellationToken, Message, MessageOrigin, ModelRequest, RequestKind, Role, Usage,
 };
@@ -24,7 +25,7 @@ mod chat_requests;
 mod fork_requests;
 #[path = "episode_models_output.rs"]
 mod output;
-use fork_requests::summarize_fork_attempt;
+use fork_requests::{note_fork_attempt, summarize_fork_attempt};
 
 #[derive(Clone)]
 pub struct EpisodeModelConfig {
@@ -296,6 +297,44 @@ impl EpisodeModels for HttpEpisodeModels {
     ) -> Result<SummaryResult> {
         self.run_fork_routes(&input.session_id, &input, fork).await
     }
+    async fn complete_report(
+        &self,
+        input: SummaryInput,
+        mut report: SummaryResult,
+    ) -> Result<SummaryResult> {
+        if !input.memory_can_change() {
+            report
+                .summary
+                .push_str("\n\n=== STILL APPLIES ===\nunchanged");
+            return Ok(report);
+        }
+        let list_asked = input.typed_users().is_some();
+        let index_asked = !input.leaving.trim().is_empty();
+        let (system, user) = crate::lcm::render_memory_prompt(&input, &report.summary);
+        let response = self
+            .chat(
+                "summary",
+                &input.session_id,
+                system,
+                user,
+                Some(bubblepaw_core::ContextState::SIDE_CALL_EPISODE_INPUT),
+                &|text| memory_reply(text, list_asked, index_asked).is_some(),
+            )
+            .await?;
+        let blocks =
+            memory_reply(&response.text, list_asked, index_asked).expect("the reply was accepted");
+        report.summary.push_str("\n\n");
+        report.summary.push_str(&blocks);
+        report.usage.add(&response.usage);
+        Ok(report)
+    }
+    async fn note_fork(
+        &self,
+        input: SummaryInput,
+        fork: EpisodeFork,
+    ) -> Result<Option<(String, Usage)>> {
+        note_fork_attempt(self, &input, &fork).await.map(Some)
+    }
     fn record_fork_context(&self, session: &str, request: &ModelRequest, cold: &[usize]) {
         self.context_route.record_fork(session, request, cold);
     }
@@ -304,7 +343,7 @@ impl EpisodeModels for HttpEpisodeModels {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
                 "session_id":input.session_id}));
         }
-        let system = fork_requests::summary_instructions(&input, None);
+        let system = crate::lcm::render_summary_prompt(&input);
         let user = format!("SPAN TO SUMMARIZE:\n{}\n\n{SUMMARY_CLOSE}", input.span_text);
         let response = self
             .chat(
@@ -313,6 +352,7 @@ impl EpisodeModels for HttpEpisodeModels {
                 system,
                 user,
                 Some(bubblepaw_core::ContextState::SIDE_CALL_EPISODE_INPUT),
+                &|_| true,
             )
             .await?;
         // The last resort: a reply without a report is kept as it is.

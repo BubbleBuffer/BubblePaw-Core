@@ -18,6 +18,8 @@ pub struct SummaryInput {
     pub span_text: String,
     pub first: usize,
     pub last: usize,
+    /// The typed messages of the span with their numbers: previews for the
+    /// one-piece request, whole for the request that follows a forked report.
     pub users: String,
     pub episode: usize,
     pub episode_tokens: usize,
@@ -25,14 +27,24 @@ pub struct SummaryInput {
     pub list: String,
     pub running: bool,
     pub leaving: String,
-    /// Leaving episodes the model does not see in its own context.
+    /// The leaving episodes in full.
     pub leaving_text: String,
     pub archive_tokens: usize,
     pub archive: String,
-    /// Number of the last message a fork of the chat sees: `last` or later.
-    pub fork_end: usize,
-    /// Ask where the open work stands, which only such a fork can give.
-    pub notes: bool,
+}
+
+impl SummaryInput {
+    /// The typed messages of the span, if there are any.
+    pub fn typed_users(&self) -> Option<&str> {
+        let users = self.users.trim();
+        (!users.is_empty() && users != "(none)").then_some(users)
+    }
+
+    /// Whether the list or the index can change: the user typed in the span, or
+    /// episodes leave the context now.
+    pub fn memory_can_change(&self) -> bool {
+        self.typed_users().is_some() || !self.leaving.trim().is_empty()
+    }
 }
 
 #[derive(Clone)]
@@ -67,6 +79,27 @@ pub trait EpisodeModels: Send + Sync {
 
     fn has_history_tools(&self, _session: &str) -> bool {
         true
+    }
+
+    /// Completes a forked report with the list and the index, in a request of its
+    /// own when they can change. The default is for adapters whose fork summary
+    /// already carries them.
+    async fn complete_report(
+        &self,
+        _input: SummaryInput,
+        report: SummaryResult,
+    ) -> Result<SummaryResult> {
+        Ok(report)
+    }
+
+    /// A short note on the open work and what it cost, from a fork at the end of
+    /// the chat.
+    async fn note_fork(
+        &self,
+        _input: SummaryInput,
+        _fork: EpisodeFork,
+    ) -> Result<Option<(String, Usage)>> {
+        Ok(None)
     }
 
     async fn summarize_fork(

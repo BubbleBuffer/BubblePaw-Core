@@ -213,8 +213,6 @@ fn summary(session: &str) -> SummaryInput {
         leaving_text: String::new(),
         archive_tokens: 700,
         archive: String::new(),
-        fork_end: 1,
-        notes: false,
     }
 }
 fn prefix(request: &ModelRequest, len: usize) -> Result<Vec<u8>> {
@@ -248,9 +246,7 @@ async fn summary_fork_sends_the_parent_prefix_with_its_cache_tiers() -> Result<(
     assert!(
         sent[0].messages.len() == 4
             && sent[0].messages[3].role == Role::User
-            && sent[0].messages[3]
-                .text()
-                .starts_with("This chat has grown long")
+            && sent[0].messages[3].text().starts_with("Before messages ")
             && sent[0].cache_tiers == Some(PARENT_TIERS)
     );
     let built = f.built()?;
@@ -284,47 +280,16 @@ async fn fresh_side_calls_declare_why_they_are_not_forks() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_tool_call_is_refused_once_then_the_fork_is_retried() -> Result<()> {
+async fn a_returned_tool_call_fails_the_fork_without_a_second_request() -> Result<()> {
     let f = fixture()?;
     let parent = parent();
     f.parent(&parent);
     *f.provider.tool_calls.lock().unwrap() = 1;
-    let result = f
+    let error = f
         .models
         .summarize_fork(summary(&f.session), f.fork(&parent, "m3"))
-        .await?;
-    assert_eq!(result.usage.input_tokens, 24);
-    let sent = f.requests();
-    assert!(
-        sent.len() == 2
-            && sent[1].messages[..4] == sent[0].messages[..4]
-            && sent[1].tools.len() == parent.tools.len()
-    );
-    let ref_msg = &sent[1].messages[4..];
-    assert!(
-        ref_msg.len() == 2
-            && ref_msg[0].role == Role::Assistant
-            && ref_msg[0].tool_calls[0].id == "call-0"
-    );
-    assert!(
-        ref_msg[1].role == Role::Tool
-            && ref_msg[1].tool_call_id.as_deref() == Some("call-0")
-            && ref_msg[1].is_error
-    );
-    assert!(
-        ref_msg[1].text()
-            == "No tools in this task, and nothing was saved. Answer with the complete text."
-            && sent[1].cache_tiers == Some(PARENT_TIERS)
-    );
-
-    let f2 = fixture()?;
-    f2.parent(&parent);
-    *f2.provider.tool_calls.lock().unwrap() = 2;
-    let error = f2
-        .models
-        .summarize_fork(summary(&f2.session), f2.fork(&parent, "m3"))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("tool_call_returned") && f2.requests().len() == 2);
+    assert!(error.to_string().contains("tool_call_returned") && f.requests().len() == 1);
     Ok(())
 }

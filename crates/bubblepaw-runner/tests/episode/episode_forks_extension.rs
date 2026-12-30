@@ -117,8 +117,6 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
                 leaving_text: String::new(),
                 archive_tokens: 700,
                 archive: String::new(),
-                fork_end: 4,
-                notes: false,
             },
             EpisodeFork {
                 request,
@@ -166,10 +164,7 @@ async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_fork
     let control = last["content"].as_str().unwrap();
     assert!(
         last["role"] == "user"
-            && control.starts_with("This chat has grown long, so messages 0-4")
-            && control.contains(
-                "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
-            )
+            && control.starts_with("Before messages 0-4 ")
             && !control.contains("FUTURE")
     );
 

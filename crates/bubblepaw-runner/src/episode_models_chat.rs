@@ -21,6 +21,8 @@ pub(super) fn empty_summary_retry(session: &str) -> Message {
 }
 
 impl HttpEpisodeModels {
+    /// One side request on the summary role. A reply that `accept` rejects counts
+    /// as invalid output, with the same retries.
     pub(super) async fn chat(
         &self,
         kind: &str,
@@ -28,6 +30,7 @@ impl HttpEpisodeModels {
         system: String,
         user: String,
         reason: Option<&str>,
+        accept: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<ChatResult> {
         let (roles, registry) = self.current_models();
         let role = &roles.summary;
@@ -138,6 +141,19 @@ impl HttpEpisodeModels {
                                     &result.text,
                                     output_attempt,
                                 )
+                                .and_then(|()| {
+                                    if accept(&result.text) {
+                                        return Ok(());
+                                    }
+                                    Err(self.output_failure(
+                                        kind,
+                                        session,
+                                        &result.model,
+                                        ("part_missing", None),
+                                        output_attempt,
+                                        usage.clone(),
+                                    ))
+                                })
                             } else {
                                 Err(self.output_failure(
                                     kind,

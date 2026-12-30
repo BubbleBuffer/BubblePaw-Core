@@ -13,20 +13,22 @@ struct PressureWire {
     main_calls: AtomicUsize,
 }
 
+/// The task of a report fork or of a note fork.
+fn asks_fork(text: &str) -> bool {
+    text.starts_with("Before messages ") || text.starts_with("Before the older part of this chat")
+}
+
 async fn pressure_reply(
     State(wire): State<Arc<PressureWire>>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
     let messages = body["messages"].as_array().unwrap();
-    let summary = messages.iter().any(|message| {
-        message["content"]
-            .as_str()
-            .is_some_and(|text| text.starts_with("This chat has grown long"))
-    });
+    let summary = messages
+        .iter()
+        .any(|message| message["content"].as_str().is_some_and(asks_fork));
     wire.requests.lock().unwrap().push(body);
     Json(if summary {
-        native::submit(
-            "submit_summary",
+        reply(
             "# Delegated evidence\nThe delegated task produced exact evidence; implementation remains pending.\nOpen: complete the delegated task",
         )
     } else {
@@ -170,10 +172,11 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
         messages.iter().find(|message| message.id == evidence.id),
         Some(evidence)
     );
-    assert!(!messages.iter().any(
-        |message| message.text().contains("This chat has grown long")
-            || message.text().contains("submit_summary")
-    ));
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.text().contains("folded out of context"))
+    );
     let requests = wire.requests.lock().unwrap();
     assert!(
         requests
@@ -187,22 +190,22 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
                 tools
                     .iter()
                     .any(|tool| tool["function"]["name"] == "submit_result")
-            }) && !body["messages"].as_array().unwrap().iter().any(|message| {
-                message["content"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("This chat has grown long"))
-            })
+            }) && !body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["content"].as_str().is_some_and(asks_fork))
         })
         .collect();
     assert_eq!(mains.len(), 2);
     let summaries: Vec<_> = requests
         .iter()
         .filter(|body| {
-            body["messages"].as_array().unwrap().iter().any(|message| {
-                message["content"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("This chat has grown long"))
-            })
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["content"].as_str().is_some_and(asks_fork))
         })
         .collect();
     assert!(!summaries.is_empty());
@@ -211,9 +214,7 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
         let declarations = branch["tools"].to_string();
         assert!(declarations.contains("call_tool"));
         assert!(declarations.contains("submit_result"));
-        assert!(
-            !declarations.contains("submit_summary") && !declarations.contains("submit_chapter")
-        );
+        assert!(!declarations.contains("submit_summary"));
     }
     assert!(
         mains[1]["messages"].to_string().len() < mains[0]["messages"].to_string().len() + 10_000

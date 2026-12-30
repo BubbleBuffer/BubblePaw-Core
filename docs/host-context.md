@@ -19,8 +19,8 @@ its per-request context goes. The cache rules behind this are in
 | Runtime inventory | tail reminder `runtime_inventory` | written by the runner's `SummarizingContext` through `ContextWriter::remind`, and `remind_fresh` once after an LCM apply |
 | Task list after a compaction | tail reminder `todo`, after the runtime inventory | `remind_fresh` once per LCM apply, manual or automatic; an empty list sends none (see [LCM contract](lcm-contract.md#after-a-compaction)) |
 | Missing or stale task list in a root chat | tail reminder `todo_reminder:<count start>`, after the tool results | `Tool::take_reminders` of the runner's `todo` tool (see [session API](session-api.md#todo-and-questions-built-2026-10-15)) |
-| Notes of the summary on the open work | tail reminder `open_work`, after the task list | `remind_fresh` once per LCM apply, manual or automatic; only if the summary brought notes back (see [LCM contract](lcm-contract.md#after-a-compaction)) |
-| Instruction to carry on after an automatic compaction | tail reminder `resume`, after the task list | `remind_fresh` once per LCM apply without such notes while the latest turn is still open; a manual compaction sends none, because the user's next message follows it |
+| Note on the open work, written at compaction | tail reminder `open_work`, after the task list | `remind_fresh` once per LCM apply that is not manual; only if the compaction got a note (see [LCM contract](lcm-contract.md#after-a-compaction)) |
+| Instruction to carry on after an automatic compaction | tail reminder `resume`, after the task list | `remind_fresh` once per LCM apply without such a note while the latest turn is still open; a manual compaction sends none, because the user's next message follows it |
 
 The runner's root prompt always ends with a short runtime-notes block, even when
 `agent.system_prompt` replaces the instruction body. It tells the model that

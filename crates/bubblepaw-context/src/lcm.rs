@@ -13,14 +13,17 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
 
-pub use crate::lcm_prompt::{SUMMARY_PROMPT, render_summary_prompt};
+pub use crate::lcm_prompt::{
+    SUMMARY_PROMPT, render_memory_prompt, render_note_prompt, render_report_prompt,
+    render_summary_prompt,
+};
 
 pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. It is shortened and covers only what came before the messages below, which are newer. It keeps the gist and pointers like [E3, messages 40-52], not every exact error, command, number or earlier version. When you need something about earlier work that is not stated here exactly, or two notes differ, open the episode or messages with history_read, or find them with history_search, before you answer or act on it. A file in the workspace does not tell you what the user said.";
 
 /// The last thing the model reads after an applied compaction. It says that there is
 /// room left: models tend to take a summary in the middle of large work as a sign
 /// that they are running out of it, and stop at a partial result.
-pub const RESUME_AFTER_COMPACTION: &str = "Older messages were folded into memory. You have a fresh context window ahead, and further summaries happen automatically if needed. Keep going until what the user asked for is finished; do not stop early just because the work is large.";
+pub const RESUME_AFTER_COMPACTION: &str = "Older messages were folded into memory. You have a fresh context window ahead, and further summaries happen automatically if needed. Keep going through every remaining part until the whole request is finished; do not stop at a partial checkpoint unless the user asked for one.";
 
 /// Input policy for span summary calls.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

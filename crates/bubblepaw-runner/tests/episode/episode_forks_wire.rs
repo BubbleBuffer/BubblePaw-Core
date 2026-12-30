@@ -144,8 +144,6 @@ async fn main_then_fork(
                 leaving_text: String::new(),
                 archive_tokens: 700,
                 archive: String::new(),
-                fork_end: 4,
-                notes: false,
             },
             EpisodeFork {
                 request,
@@ -239,10 +237,7 @@ async fn messages_fork_keeps_signed_thinking_prefix_and_marks_the_cut() -> Resul
     );
     assert_eq!(blocks[0]["cache_control"], json!({"type":"ephemeral"}));
     let ctrl = blocks[1]["text"].as_str().unwrap();
-    assert!(ctrl.starts_with("This chat has grown long"));
-    assert!(ctrl.contains(
-        "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
-    ));
+    assert!(ctrl.starts_with("Before messages 0-4 "));
     Ok(())
 }
 
@@ -299,10 +294,7 @@ async fn responses_and_codex_forks_keep_reasoning_prefix_instructions_and_cache_
         fi.len() == mi.len() + 1 && &fi[..mi.len()] == mi && fi[4]["encrypted_content"] == "ENC2"
     );
     let ctrl = fi[mi.len()]["content"][0]["text"].as_str().unwrap();
-    assert!(ctrl.starts_with("This chat has grown long"));
-    assert!(ctrl.contains(
-        "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
-    ));
+    assert!(ctrl.starts_with("Before messages 0-4 "));
 
     let (cbase, crows) = serve("/responses", events).await?;
     let dir = tempfile::tempdir()?;

@@ -117,8 +117,6 @@ async fn fork_keeps_reasoning_of_an_open_tool_loop_in_the_shared_prefix() -> Res
                 leaving_text: String::new(),
                 archive_tokens: 700,
                 archive: String::new(),
-                fork_end: 1,
-                notes: false,
             },
             EpisodeFork {
                 request,

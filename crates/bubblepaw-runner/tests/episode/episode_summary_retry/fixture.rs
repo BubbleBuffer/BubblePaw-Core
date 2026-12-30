@@ -110,8 +110,6 @@ pub(super) fn summary() -> SummaryInput {
         leaving_text: String::new(),
         archive_tokens: 700,
         archive: String::new(),
-        fork_end: 1,
-        notes: false,
     }
 }
 pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {

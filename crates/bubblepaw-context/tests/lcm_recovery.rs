@@ -119,9 +119,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let store = Store::in_memory()?;
     let provider = MockProvider::new(Some(100_000), true);
     let s1 = store.create_session("shrink succeeds")?;
-    // The fork from the end of the chat goes first, then the one at the cut.
     let models1 = RecordingModels::with_outcomes([
-        ScriptOutcome::ForkImpossible,
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::Ok("Shrunk Fork"),
     ]);
@@ -164,17 +162,16 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let prepared1 = prepare_main(&ctx1, provider.clone(), &s1.id, captured_req)
         .await?
         .1;
-    assert_eq!(models1.fork_calls(), 3);
+    assert_eq!(models1.fork_calls(), 2);
     assert_eq!(models1.span_calls(), 0);
     assert!(prepared1.request.messages[0].text().contains("Shrunk Fork"));
     let eps1 = store.context_episodes(&s1.id)?;
     assert_eq!(eps1.len(), 1);
     assert_eq!(eps1[0].last_message_id, "m9");
 
-    // Case B: all fork attempts overflow under Auto -> falls back to span-only summary.
+    // Case B: both fork attempts overflow under Auto -> falls back to span-only summary.
     let s2 = store.create_session("auto fallback")?;
     let models2 = RecordingModels::with_outcomes([
-        ScriptOutcome::ForkImpossible,
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::Ok("Span Fallback"),
@@ -215,7 +212,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     ctx2.observe_request(&s2.id, &req2, provider.clone());
     ctx2.observe_response(&s2.id, &ModelResponse::default());
     let prepared2 = prepare_main(&ctx2, provider.clone(), &s2.id, req2).await?.1;
-    assert_eq!(models2.fork_calls(), 3);
+    assert_eq!(models2.fork_calls(), 2);
     assert_eq!(models2.span_calls(), 1);
     assert!(
         prepared2.request.messages[0]
@@ -223,10 +220,9 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
             .contains("Span Fallback")
     );
 
-    // Case C: explicit Fork does NOT fall back to span-only when all fork attempts overflow.
+    // Case C: explicit Fork does NOT fall back to span-only when both fork attempts overflow.
     let s3 = store.create_session("explicit fork error")?;
     let models3 = RecordingModels::with_outcomes([
-        ScriptOutcome::ForkImpossible,
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::ForkImpossible,
         ScriptOutcome::Ok("Must Not Run"),
@@ -269,7 +265,7 @@ async fn fork_overflow_shrinks_once_then_falls_back_under_auto_and_errors_under_
     let continued = prepare_main(&ctx3, provider, &s3.id, req3).await?.1;
     assert!(continued.notice.is_some());
     assert!(store.context_episodes(&s3.id)?.is_empty());
-    assert_eq!(models3.fork_calls(), 3);
+    assert_eq!(models3.fork_calls(), 2);
     assert_eq!(models3.span_calls(), 0);
     Ok(())
 }

@@ -154,10 +154,11 @@ impl LcmContext {
             leaving: leaving.clone(),
             sizes,
             focus,
+            manual,
             config: &config,
             cancellation: &cancellation,
         };
-        let (final_cut, summary, notes_at) = match self.summarize_span(&span_request).await {
+        let (final_cut, summary, note) = match self.summarize_span(&span_request).await {
             Ok(done) => done,
             Err(error) if manual || cancellation.is_cancelled() => return Err(error),
             Err(error) => {
@@ -341,7 +342,7 @@ impl LcmContext {
         self.captures.lock().unwrap().remove(session);
         self.keep_continuation(
             session,
-            notes_at.zip(parsed.working_notes),
+            note,
             !manual && self.notes.is_some() && has_open_work(&snapshot.metadata),
         );
         if surface_rebind.is_some() {

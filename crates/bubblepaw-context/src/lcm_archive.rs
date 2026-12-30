@@ -8,8 +8,6 @@ pub struct Parsed {
     pub episode: String,
     pub archive: Option<(usize, String)>,
     pub list: Option<String>,
-    /// Notes on the open work: kept with the summary, never part of memory.
-    pub working_notes: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemorySizes {
@@ -67,7 +65,6 @@ fn is_unchanged(text: &str) -> bool {
 enum Marker {
     Archive(usize),
     List,
-    Notes,
 }
 
 fn marker(line: &str) -> Option<Marker> {
@@ -80,9 +77,6 @@ fn marker(line: &str) -> Option<Marker> {
     let lower = cleaned.to_ascii_lowercase();
     if lower == "still applies" {
         return Some(Marker::List);
-    }
-    if lower == "open work" {
-        return Some(Marker::Notes);
     }
     if lower == "archive" {
         return Some(Marker::Archive(0));
@@ -107,7 +101,8 @@ fn marker(line: &str) -> Option<Marker> {
     Some(Marker::Archive(digits.parse().unwrap_or(0)))
 }
 
-fn strip_fence(text: &str) -> &str {
+/// The text without a code fence around all of it.
+pub fn strip_fence(text: &str) -> &str {
     let trimmed = text.trim();
     let Some(first_end) = trimmed.find('\n') else {
         return trimmed;
@@ -125,6 +120,37 @@ fn strip_fence(text: &str) -> &str {
         Some(inner) => inner.trim(),
         None => trimmed,
     }
+}
+
+/// The blocks of a reply about the list and the index: what was asked for, without
+/// a preface or a part nobody asked for. `None` when an asked part is missing or
+/// empty, so that it never replaces what is stored with nothing.
+pub fn memory_reply(text: &str, list_asked: bool, index_asked: bool) -> Option<String> {
+    let (mut index, mut list, mut part) = (Vec::new(), Vec::new(), None);
+    for line in strip_fence(text).lines() {
+        match (marker(line), &part) {
+            (Some(found), _) => part = Some(found),
+            (None, Some(Marker::Archive(_))) => index.push(line),
+            (None, Some(Marker::List)) => list.push(line),
+            (None, None) => {}
+        }
+    }
+    let filled = |lines: Vec<&str>| {
+        let text = lines.join("\n").trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    };
+    let mut blocks = String::new();
+    if index_asked {
+        // Unlike the list, the index has no `unchanged`: episodes were leaving.
+        let index = filled(index).filter(|index| !is_unchanged(index))?;
+        blocks = format!("=== ARCHIVE ===\n{index}\n\n");
+    }
+    let list = if list_asked {
+        filled(list)?
+    } else {
+        "unchanged".to_owned()
+    };
+    Some(format!("{blocks}=== STILL APPLIES ===\n{list}"))
 }
 
 fn split_title(body: &str, stored_title: &str) -> (String, String) {
@@ -217,21 +243,16 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
     let mut body_lines = Vec::new();
     let mut archive: Option<(usize, Vec<&str>)> = None;
     let mut list_lines = Vec::new();
-    let mut notes_lines = Vec::new();
     let mut list_seen = false;
     let mut marked = false;
     enum Part {
         Body,
         Archive,
         List,
-        Notes,
     }
     let mut part = Part::Body;
     for line in text.lines() {
-        // Before the list, "Open work" is a heading of the report or the archive.
-        if let Some(found) = marker(line)
-            && (list_seen || !matches!(found, Marker::Notes))
-        {
+        if let Some(found) = marker(line) {
             marked = true;
             match found {
                 Marker::Archive(through) => {
@@ -244,7 +265,6 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
                     list_seen = true;
                     part = Part::List;
                 }
-                Marker::Notes => part = Part::Notes,
             }
             continue;
         }
@@ -256,7 +276,6 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
                 }
             }
             Part::List => list_lines.push(line),
-            Part::Notes => notes_lines.push(line),
         }
     }
     if !marked {
@@ -265,7 +284,6 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
             episode: text.trim().to_owned(),
             archive: None,
             list: rules_part(text),
-            working_notes: None,
         };
     }
     let (title, episode) = split_title(body_lines.join("\n").trim(), stored_title);
@@ -279,13 +297,11 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
     } else {
         None
     };
-    let notes = notes_lines.join("\n").trim().to_owned();
     Parsed {
         title,
         episode,
         archive,
         list,
-        working_notes: (!notes.is_empty()).then_some(notes),
     }
 }
 pub fn stored_summary(parsed: &Parsed, archive_through: Option<usize>) -> String {
@@ -313,9 +329,6 @@ pub fn stored_summary(parsed: &Parsed, archive_through: Option<usize>) -> String
         }
     }
     text.push_str(&format!("\n\n=== STILL APPLIES ===\n{list}"));
-    if let Some(notes) = &parsed.working_notes {
-        text.push_str(&format!("\n\n=== OPEN WORK ===\n{notes}"));
-    }
     text
 }
 pub fn current_archive<E: EpisodeSummary>(episodes: &[E]) -> Option<(usize, String)> {
