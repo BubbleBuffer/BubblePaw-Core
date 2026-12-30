@@ -725,7 +725,6 @@ export class ClaudeCodeProvider {
 		const mirror = this.mirrors.get(request.session_id ?? "");
 		if (!mirror || mirror.needsRebuild || (mirror.model && mirror.model !== request.model)) throw new ProviderError("transient", "no mirrored session to fork");
 		const { at, pending } = forkCut(readRecords(mirror, this.opts.claudeDir), prefix, new Set(request.tools.map((t) => t.name)));
-		const input = forkPrompt(pending, prompt);
 		const live = new Live("", request.model, request.tools.map((t) => t.name), null, options);
 		const mcpServers = request.tools.length ? { [MCP_SERVER_NAME]: createToolServer(MCP_SERVER_NAME, request.tools, live.lot) } : undefined;
 		const queryOpts: any = {
@@ -738,11 +737,7 @@ export class ClaudeCodeProvider {
 		delete queryOpts.allowDangerouslySkipPermissions;
 		let handle: ReturnType<QueryFn>;
 		try {
-			if (typeof input !== "string") {
-				live.promptStream = makePromptStream();
-				void live.promptStream.push(userMessage(input)).catch(() => {});
-			}
-			handle = this.query({ prompt: live.promptStream?.stream ?? prompt, options: queryOpts });
+			handle = this.query({ prompt: forkPrompt(pending, prompt), options: queryOpts });
 		} catch (error) {
 			throw classifyThrown(error);
 		}

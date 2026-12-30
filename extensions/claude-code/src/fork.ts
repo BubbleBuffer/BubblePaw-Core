@@ -18,6 +18,7 @@ import { getSessionPath } from "cc-session-io";
 import { readFileSync } from "node:fs";
 import { bubblepawToolName, sanitizeToolId, systemAsUserText } from "./convert.js";
 import { isEphemeral, type Mirror } from "./mirror.js";
+import { userMessage } from "./prompt-stream.js";
 import { ProviderError, type Message, type ModelRequest } from "./types.js";
 
 /** What the fork resumes from: the stable messages up to the cut, and the one
@@ -64,7 +65,9 @@ export function readRecords(mirror: Mirror, claudeDir?: string): any[] {
 }
 
 /** The fork's one user message: what the session file does not hold yet, then
- *  the summary request. A string where there is nothing to carry. */
+ *  the summary request. A string where there is nothing to carry, else a prompt
+ *  stream of that one message (tool results need content blocks; the SDK keeps
+ *  the CLI's input open until the run ends). */
 export function forkPrompt(pending: readonly Message[], prompt: string) {
 	if (pending.length === 0) return prompt;
 	const cache = new Map<string, string>();
@@ -73,7 +76,10 @@ export function forkPrompt(pending: readonly Message[], prompt: string) {
 			? { type: "tool_result" as const, tool_use_id: sanitizeToolId(m.tool_call_id ?? "", cache), content: m.content ?? "", is_error: Boolean(m.is_error) }
 			: { type: "text" as const, text: m.role === "system" ? systemAsUserText(m.content) : m.content || "[empty]" },
 	);
-	return [...held, { type: "text" as const, text: prompt }];
+	const content = [...held, { type: "text" as const, text: prompt }];
+	return (async function* () {
+		yield userMessage(content);
+	})();
 }
 
 /** A cut this session file can never be forked at, as opposed to one not written yet. */
