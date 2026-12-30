@@ -43,15 +43,19 @@ pub(super) async fn summarize_fork_attempt(
         .messages
         .iter()
         .position(|message| message.id == fork.last_message_id);
-    let (Some(first), Some(last)) = (first, last) else {
+    let end = request
+        .messages
+        .iter()
+        .position(|message| message.id == fork.end_message_id);
+    let (Some(first), Some(last), Some(end)) = (first, last, end) else {
         return Err(unavailable("source_range_missing"));
     };
-    if first > last {
+    if first > last || last > end {
         return Err(unavailable("source_range_invalid"));
     }
-    // Never let a concurrent main continuation leak future events into an
-    // earlier episode, even when a caller supplies a later capture.
-    request.messages.truncate(last + 1);
+    // Never let a concurrent main continuation leak into the fork past its end,
+    // even when a caller supplies a later capture.
+    request.messages.truncate(end + 1);
     let fork_point = request.messages.len();
     if !BranchView::of(fork.provider.as_ref(), &request, &|_| 0)
         .mapping

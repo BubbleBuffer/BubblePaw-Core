@@ -1,9 +1,15 @@
 //! Single-pass compaction, failure suppression, and atomic episode/view commit.
 use super::summarize::SpanRequest;
 use super::*;
-use crate::{history_snapshot::HistorySnapshot, lcm, lcm_archive, lcm_tokens::text_tokens};
+use crate::{
+    history_snapshot::HistorySnapshot,
+    lcm::{self, RESUME_AFTER_COMPACTION},
+    lcm_archive,
+    lcm_tokens::text_tokens,
+};
 use bubblepaw_core::{
     CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
+    ContextWriter,
 };
 
 impl LcmContext {
@@ -151,7 +157,7 @@ impl LcmContext {
             config: &config,
             cancellation: &cancellation,
         };
-        let (final_cut, summary) = match self.summarize_span(&span_request).await {
+        let (final_cut, summary, notes_at) = match self.summarize_span(&span_request).await {
             Ok(done) => done,
             Err(error) if manual || cancellation.is_cancelled() => return Err(error),
             Err(error) => {
@@ -333,6 +339,7 @@ impl LcmContext {
             surface_rebind.as_ref(),
         )?;
         self.captures.lock().unwrap().remove(session);
+        self.keep_working_notes(session, notes_at.zip(parsed.working_notes));
         if surface_rebind.is_some() {
             self.surface_rebinds.lock().unwrap().insert(session.into());
         }
@@ -349,5 +356,36 @@ impl LcmContext {
             )),
             usage: None,
         })
+    }
+
+    /// Hold the notes of the summary just applied for the next request's tail.
+    fn keep_working_notes(&self, session: &str, notes: Option<(usize, String)>) {
+        let mut held = self.working_notes.lock().unwrap();
+        match notes {
+            Some((at, notes)) => held.insert(
+                session.into(),
+                format!(
+                    "Working notes at message {at} (a newer user message takes precedence):\n{notes}\n\nContinue with the next step."
+                ),
+            ),
+            None => held.remove(session),
+        };
+    }
+
+    /// What the model reads last after an applied compaction: its working notes,
+    /// or else, after an automatic one, the plain instruction to go on.
+    pub(super) fn write_continuation(
+        &self,
+        session: &str,
+        writer: &ContextWriter<'_>,
+        resume: bool,
+    ) {
+        // Its own kind: inside the inventory it would change that text,
+        // and the plain inventory would be sent again a step later.
+        match self.working_notes.lock().unwrap().get(session) {
+            Some(notes) => writer.remind_fresh("working_notes", notes),
+            None if resume => writer.remind_fresh("resume", RESUME_AFTER_COMPACTION),
+            None => {}
+        }
     }
 }

@@ -103,6 +103,7 @@ async fn untraced_summary_fork_appends_to_the_root_turn_in_the_serving_log() -> 
     let fork = EpisodeFork {
         first_message_id: root.messages[0].id.clone(),
         last_message_id: root.messages.last().unwrap().id.clone(),
+        end_message_id: root.messages.last().unwrap().id.clone(),
         request: root,
         provider: provider.clone(),
         max_request_bytes: 1_000_000,
@@ -128,6 +129,8 @@ async fn untraced_summary_fork_appends_to_the_root_turn_in_the_serving_log() -> 
                 leaving_text: String::new(),
                 archive_tokens: 700,
                 archive: String::new(),
+                fork_end: 1,
+                notes: false,
             },
             fork,
         )

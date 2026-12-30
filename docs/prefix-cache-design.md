@@ -358,8 +358,10 @@ the prefix with markers removed and check the parent's last block is marked.
 
 Call sites:
 
-- **Summary fork** sends one user message, the summary request, after the cut
-  prefix instead of a tail reminder, and passes the real tiers. (The Claude Code
+- **Summary fork** sends one user message, the summary request, after the forked
+  prefix instead of a tail reminder, and passes the real tiers. The prefix runs to
+  the last complete message of the chat, or ends at the span end when that is too
+  large (see [LCM contract](lcm-contract.md#fork-and-span-only-input)). (The Claude Code
   extension puts results its session does not hold yet into that same message.) That message has
   Generated origin,
   so it does not close the captured request's open tool loop: under the default

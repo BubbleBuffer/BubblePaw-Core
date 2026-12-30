@@ -8,6 +8,8 @@ pub struct Parsed {
     pub episode: String,
     pub archive: Option<(usize, String)>,
     pub list: Option<String>,
+    /// Notes on the open work: kept with the summary, never part of memory.
+    pub working_notes: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemorySizes {
@@ -65,6 +67,7 @@ fn is_unchanged(text: &str) -> bool {
 enum Marker {
     Archive(usize),
     List,
+    Notes,
 }
 
 fn marker(line: &str) -> Option<Marker> {
@@ -77,6 +80,9 @@ fn marker(line: &str) -> Option<Marker> {
     let lower = cleaned.to_ascii_lowercase();
     if lower == "still applies" {
         return Some(Marker::List);
+    }
+    if lower == "working notes" {
+        return Some(Marker::Notes);
     }
     if lower == "archive" {
         return Some(Marker::Archive(0));
@@ -211,12 +217,14 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
     let mut body_lines = Vec::new();
     let mut archive: Option<(usize, Vec<&str>)> = None;
     let mut list_lines = Vec::new();
+    let mut notes_lines = Vec::new();
     let mut list_seen = false;
     let mut marked = false;
     enum Part {
         Body,
         Archive,
         List,
+        Notes,
     }
     let mut part = Part::Body;
     for line in text.lines() {
@@ -233,6 +241,7 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
                     list_seen = true;
                     part = Part::List;
                 }
+                Marker::Notes => part = Part::Notes,
             }
             continue;
         }
@@ -244,6 +253,7 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
                 }
             }
             Part::List => list_lines.push(line),
+            Part::Notes => notes_lines.push(line),
         }
     }
     if !marked {
@@ -252,6 +262,7 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
             episode: text.trim().to_owned(),
             archive: None,
             list: rules_part(text),
+            working_notes: None,
         };
     }
     let (title, episode) = split_title(body_lines.join("\n").trim(), stored_title);
@@ -265,11 +276,13 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
     } else {
         None
     };
+    let notes = notes_lines.join("\n").trim().to_owned();
     Parsed {
         title,
         episode,
         archive,
         list,
+        working_notes: (!notes.is_empty()).then_some(notes),
     }
 }
 pub fn stored_summary(parsed: &Parsed, archive_through: Option<usize>) -> String {
@@ -297,6 +310,9 @@ pub fn stored_summary(parsed: &Parsed, archive_through: Option<usize>) -> String
         }
     }
     text.push_str(&format!("\n\n=== STILL APPLIES ===\n{list}"));
+    if let Some(notes) = &parsed.working_notes {
+        text.push_str(&format!("\n\n=== WORKING NOTES ===\n{notes}"));
+    }
     text
 }
 pub fn current_archive<E: EpisodeSummary>(episodes: &[E]) -> Option<(usize, String)> {

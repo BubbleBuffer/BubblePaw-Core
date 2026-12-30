@@ -29,6 +29,10 @@ pub struct SummaryInput {
     pub leaving_text: String,
     pub archive_tokens: usize,
     pub archive: String,
+    /// Number of the last message a fork of the chat sees: `last` or later.
+    pub fork_end: usize,
+    /// Ask for working notes on the open work, which only such a fork can give.
+    pub notes: bool,
 }
 
 #[derive(Clone)]
@@ -36,6 +40,8 @@ pub struct EpisodeFork {
     pub request: ModelRequest,
     pub first_message_id: String,
     pub last_message_id: String,
+    /// The last message the fork sees: `last_message_id` or a later one.
+    pub end_message_id: String,
     /// The immutable provider generation used to prepare the captured request.
     pub provider: Arc<dyn Provider>,
     pub max_request_bytes: usize,

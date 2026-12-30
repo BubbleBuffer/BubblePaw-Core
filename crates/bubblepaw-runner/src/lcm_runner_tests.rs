@@ -24,6 +24,8 @@ mod bound_provider_tests;
 mod legacy_tests;
 #[path = "summarization_live_tests.rs"]
 mod live_tests;
+#[path = "summarization/working_notes_tests.rs"]
+mod working_notes_tests;
 
 struct BranchMock {
     captured: Arc<Mutex<Vec<ModelRequest>>>,
@@ -234,7 +236,7 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
     let request = sent[0].messages.last().expect("appended summary request");
     assert!(request.role == Role::User && request.origin == Some(MessageOrigin::Generated));
     let control = request.text();
-    assert!(control.starts_with("This chat has grown long, so messages 0-"));
+    assert!(control.starts_with("This chat has grown long. After this reply, messages 0-"));
     assert!(!control.contains("TASK ANCHOR"));
     assert!(!control.contains("PREVIOUS EPISODE"));
 

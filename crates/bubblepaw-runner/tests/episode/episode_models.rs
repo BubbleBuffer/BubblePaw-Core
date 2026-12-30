@@ -141,6 +141,8 @@ fn summary() -> SummaryInput {
         leaving_text: String::new(),
         archive_tokens: 700,
         archive: String::new(),
+        fork_end: 3,
+        notes: false,
     }
 }
 fn open_trace(dir: &Path) -> (std::path::PathBuf, JsonlTrace) {

@@ -5,11 +5,13 @@ use crate::{
     history_snapshot::HistorySnapshot,
     lcm::{self, EpisodeSummaryInput, SummaryConfig},
     lcm_archive::{self, MemorySizes},
-    lcm_memory::{MemoryEpisode, render_episode, running_span},
+    lcm_memory::{MemoryEpisode, has_open_work, render_episode, running_span},
     lcm_render::render_span_range,
     lcm_tokens::text_tokens,
 };
-use bubblepaw_core::{CancellationToken, ContextEpisode, ProviderError, RequestKind};
+use bubblepaw_core::{
+    CancellationToken, ContextEpisode, ProviderError, ProviderErrorKind, RequestKind,
+};
 use std::{ops::RangeInclusive, time::Duration};
 
 pub(super) struct SpanRequest<'a> {
@@ -72,6 +74,8 @@ impl SpanRequest<'_> {
             leaving_text,
             archive_tokens: self.sizes.archive,
             archive,
+            fork_end: last,
+            notes: false,
         })
     }
 
@@ -173,19 +177,51 @@ impl LcmContext {
         Ok(summary)
     }
 
+    /// One summary from a fork that sees the chat up to message `end`.
+    async fn summarize_forked(
+        &self,
+        req: &SpanRequest<'_>,
+        cut: usize,
+        end: usize,
+        notes: bool,
+        (fork, cold): (EpisodeFork, Vec<usize>),
+    ) -> Result<SummaryResult> {
+        let mut input = req.build_input(cut, String::new(), Some(&fork.request))?;
+        input.fork_end = end;
+        input.notes = notes;
+        self.models
+            .record_fork_context(req.session, &fork.request, &cold);
+        self.counted_summary(
+            req.session,
+            req.config.timeout,
+            req.cancellation,
+            self.models.summarize_fork(input, fork),
+        )
+        .await
+    }
+
+    /// The cut, its summary, and the message number of the working notes if the
+    /// summary was asked for them.
     pub(super) async fn summarize_span(
         &self,
         req: &SpanRequest<'_>,
-    ) -> Result<(usize, SummaryResult)> {
+    ) -> Result<(usize, SummaryResult, Option<usize>)> {
         let span_tokens: usize = req.counts[req.prev_end..req.initial_cut].iter().sum();
         let policy = req.config.lcm.summary_input;
         if policy == EpisodeSummaryInput::Episode {
             let summary = self.summarize_span_only(req, req.initial_cut).await?;
-            return Ok((req.initial_cut, summary));
+            return Ok((req.initial_cut, summary, None));
         }
         let first_id = &req.snapshot.metadata[req.prev_end].id;
         let last_id = &req.snapshot.metadata[req.initial_cut - 1].id;
-        let fork = self.build_fork(req.session, req.snapshot, first_id, last_id, req.config)?;
+        let fork = self.build_fork(
+            req.session,
+            req.snapshot,
+            first_id,
+            last_id,
+            last_id,
+            req.config,
+        )?;
         let (fork, cold) = match fork {
             Some((fork, _))
                 if policy == EpisodeSummaryInput::Auto
@@ -194,14 +230,14 @@ impl LcmContext {
                 self.models
                     .record_fork_fallback(req.session, "unsupported_protocol");
                 let summary = self.summarize_span_only(req, req.initial_cut).await?;
-                return Ok((req.initial_cut, summary));
+                return Ok((req.initial_cut, summary, None));
             }
             Some(found) => found,
             None if policy == EpisodeSummaryInput::Auto => {
                 self.models
                     .record_fork_fallback(req.session, "capture_missing_or_source_incompatible");
                 let summary = self.summarize_span_only(req, req.initial_cut).await?;
-                return Ok((req.initial_cut, summary));
+                return Ok((req.initial_cut, summary, None));
             }
             None => {
                 self.models
@@ -211,26 +247,55 @@ impl LcmContext {
                 );
             }
         };
-        let fork_input = req.build_input(req.initial_cut, String::new(), Some(&fork.request))?;
-        self.models
-            .record_fork_context(req.session, &fork.request, &cold);
-        let attempt = self
-            .counted_summary(
+        let impossible =
+            |error: &anyhow::Error| ProviderError::of(error).is_some_and(|err| err.fork_impossible);
+        // Step 0: fork at the end of the chat. There the model still has its reasoning,
+        // and it can note down where the open work stands.
+        let history = &req.snapshot.metadata;
+        let end = lcm::complete_prefix_end(history, history.len()).max(req.initial_cut);
+        let notes = has_open_work(history);
+        let mut failed = None;
+        if (end > req.initial_cut || notes)
+            && let Some(at_end) = self.build_fork(
                 req.session,
-                req.config.timeout,
-                req.cancellation,
-                self.models.summarize_fork(fork_input, fork.clone()),
-            )
-            .await;
+                req.snapshot,
+                first_id,
+                last_id,
+                &history[end - 1].id,
+                req.config,
+            )?
+        {
+            match self
+                .summarize_forked(req, req.initial_cut, end - 1, notes, at_end)
+                .await
+            {
+                Ok(summary) => {
+                    validate_summary(&summary)?;
+                    return Ok((req.initial_cut, summary, notes.then_some(end - 1)));
+                }
+                // Too large to send with the newer messages: the fork at the cut may fit.
+                Err(error)
+                    if impossible(&error)
+                        || ProviderError::of(&error)
+                            .is_some_and(|err| err.kind == ProviderErrorKind::Context) => {}
+                Err(error) => failed = Some(error),
+            }
+        }
+        let attempt = match failed {
+            Some(error) => Err(error),
+            None => {
+                let at_cut = (fork.clone(), cold);
+                self.summarize_forked(req, req.initial_cut, req.initial_cut - 1, false, at_cut)
+                    .await
+            }
+        };
         let mut error = match attempt {
             Ok(summary) => {
                 validate_summary(&summary)?;
-                return Ok((req.initial_cut, summary));
+                return Ok((req.initial_cut, summary, None));
             }
             Err(error) => error,
         };
-        let impossible =
-            |error: &anyhow::Error| ProviderError::of(error).is_some_and(|err| err.fork_impossible);
         // Step 1: when the fork is too large, step `cut` backward once to fit the forked
         // prefix if >= 25% of span remains.
         let fork_window = match (
@@ -263,30 +328,22 @@ impl LcmContext {
                 req.initial_cut,
                 max_span_tokens,
             )
-            && let Some((shrunk_fork, shrunk_cold)) = self.build_fork(
+            && let Some(shrunk) = self.build_fork(
                 req.session,
                 req.snapshot,
                 first_id,
                 &req.snapshot.metadata[shrunk_cut - 1].id,
+                &req.snapshot.metadata[shrunk_cut - 1].id,
                 req.config,
             )?
         {
-            let shrunk_input =
-                req.build_input(shrunk_cut, String::new(), Some(&shrunk_fork.request))?;
-            self.models
-                .record_fork_context(req.session, &shrunk_fork.request, &shrunk_cold);
             match self
-                .counted_summary(
-                    req.session,
-                    req.config.timeout,
-                    req.cancellation,
-                    self.models.summarize_fork(shrunk_input, shrunk_fork),
-                )
+                .summarize_forked(req, shrunk_cut, shrunk_cut - 1, false, shrunk)
                 .await
             {
                 Ok(summary) => {
                     validate_summary(&summary)?;
-                    return Ok((shrunk_cut, summary));
+                    return Ok((shrunk_cut, summary, None));
                 }
                 Err(next_error) => error = next_error,
             }
@@ -301,7 +358,7 @@ impl LcmContext {
             };
             self.models.record_fork_fallback(req.session, reason);
             let summary = self.summarize_span_only(req, req.initial_cut).await?;
-            return Ok((req.initial_cut, summary));
+            return Ok((req.initial_cut, summary, None));
         }
         Err(error)
     }

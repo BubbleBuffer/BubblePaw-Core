@@ -6,25 +6,40 @@ use std::sync::OnceLock;
 
 pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
 
-fn prompt_template() -> &'static [String; 6] {
-    static TEMPLATE: OnceLock<[String; 6]> = OnceLock::new();
+/// The base text, then the parts after `@@ name` lines in the order below.
+fn prompt_template() -> &'static [String; 10] {
+    static TEMPLATE: OnceLock<[String; 10]> = OnceLock::new();
     TEMPLATE.get_or_init(|| {
         // A Windows checkout can hold CRLF line ends.
         let prompt = SUMMARY_PROMPT.replace("\r\n", "\n");
-        let (base, rest) = prompt.split_once("@@ chat\n").unwrap();
-        let (chat, rest) = rest.split_once("@@ fresh\n").unwrap();
-        let (fresh, rest) = rest.split_once("@@ running\n").unwrap();
-        let (running, rest) = rest.split_once("@@ archive_task\n").unwrap();
-        let (task, form) = rest.split_once("@@ archive_form\n").unwrap();
-        [
-            base,
-            chat.trim_end_matches('\n'),
-            fresh.trim_end_matches('\n'),
-            running.trim_end_matches('\n'),
-            task.trim_end_matches('\n'),
-            form,
+        let mut rest = prompt.as_str();
+        let mut parts: [String; 10] = Default::default();
+        for (index, name) in [
+            "chat",
+            "chat_tail",
+            "fresh",
+            "running",
+            "archive_task",
+            "archive_form",
+            "notes_intro",
+            "notes_task",
+            "notes_form",
         ]
-        .map(str::to_owned)
+        .iter()
+        .enumerate()
+        {
+            let (part, after) = rest.split_once(&format!("@@ {name}\n")).unwrap();
+            parts[index] = part.to_owned();
+            rest = after;
+        }
+        parts[9] = rest.to_owned();
+        // The base text and the archive form keep their line ends.
+        for (index, part) in parts.iter_mut().enumerate() {
+            if index != 0 && index != 6 {
+                part.truncate(part.trim_end_matches('\n').len());
+            }
+        }
+        parts
     })
 }
 
@@ -53,7 +68,18 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 /// with the numbered overview of the span or an empty string; a fresh
 /// conversation gives none.
 pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -> String {
-    let [base, chat_tpl, fresh_tpl, running_tpl, task_tpl, form_tpl] = prompt_template();
+    let [
+        base,
+        chat_tpl,
+        tail_tpl,
+        fresh_tpl,
+        running_tpl,
+        task_tpl,
+        form_tpl,
+        intro_tpl,
+        notes_tpl,
+        notes_form_tpl,
+    ] = prompt_template();
     let first = input.first.to_string();
     let last = input.last.to_string();
     let episode = input.episode.to_string();
@@ -63,19 +89,30 @@ pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -
         Some(numbers) if !numbers.is_empty() => format!("\n\n{numbers}"),
         _ => String::new(),
     };
+    let fork_end = input.fork_end.to_string();
+    let tail_first = (input.last + 1).to_string();
+    let notes_intro = if input.notes {
+        fill(intro_tpl, &[("{fork_end}", &fork_end)])
+    } else {
+        String::new()
+    };
     let opening = fill(
-        if chat_numbers.is_some() {
-            chat_tpl
-        } else {
-            fresh_tpl
+        match chat_numbers {
+            Some(_) if input.fork_end > input.last => tail_tpl,
+            Some(_) => chat_tpl,
+            None => fresh_tpl,
         },
         &[
             ("{first}", &first),
             ("{last}", &last),
+            ("{tail_first}", &tail_first),
+            ("{fork_end}", &fork_end),
+            ("{notes_intro}", &notes_intro),
             ("{numbers}", &numbers),
         ],
     );
-    let running = if input.running {
+    // The working notes record where the open request stands.
+    let running = if input.running && !input.notes {
         fill(running_tpl, &[("{last}", &last)])
     } else {
         String::new()
@@ -110,6 +147,21 @@ pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -
         String::new()
     };
     let archive_form = if has_archive { form_tpl } else { "" };
+    let (notes_task, notes_form) = if input.notes {
+        let notes_num = if has_archive { "4" } else { "3" };
+        let task = fill(
+            notes_tpl,
+            &[
+                ("{notes_num}", notes_num),
+                ("{fork_end}", &fork_end),
+                ("{notes_tokens}", &list_tokens),
+            ],
+        );
+        let form = fill(notes_form_tpl, &[("{fork_end}", &fork_end)]);
+        (format!("\n{task}"), format!("\n{form}"))
+    } else {
+        Default::default()
+    };
     let users = if input.users.trim().is_empty() {
         "(none)"
     } else {
@@ -132,6 +184,8 @@ pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -
             ("{running}", &running),
             ("{archive_task}", &archive_task),
             ("{archive_form}", archive_form),
+            ("{notes_task}", &notes_task),
+            ("{notes_form}", &notes_form),
         ],
     );
     if let Some(focus) = input

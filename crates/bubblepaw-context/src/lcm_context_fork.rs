@@ -106,6 +106,7 @@ impl LcmContext {
         snapshot: &HistorySnapshot,
         first: &str,
         last: &str,
+        end: &str,
         config: &SummaryConfig,
     ) -> Result<Option<(EpisodeFork, Vec<usize>)>> {
         let Some(saved) = self.captures.lock().unwrap().get(session).cloned() else {
@@ -120,8 +121,9 @@ impl LcmContext {
             saved
         };
         let first_index = snapshot.position(first)?;
-        let last_index = snapshot.position(last)?;
-        if first_index > last_index
+        let end_index = snapshot.position(end)?;
+        if first_index > snapshot.position(last)?
+            || snapshot.position(last)? > end_index
             || saved
                 .frontier
                 .is_some_and(|frontier| frontier >= snapshot.seq(first_index))
@@ -141,15 +143,15 @@ impl LcmContext {
             .position(|message| {
                 positions
                     .get(message.id.as_str())
-                    .is_some_and(|index| *index > last_index)
+                    .is_some_and(|index| *index > end_index)
             })
             .unwrap_or(request.messages.len());
-        let end = request
+        let through_end = request
             .messages
             .iter()
-            .position(|message| message.id == last)
+            .position(|message| message.id == end)
             .map_or(request.messages.len(), |index| index + 1);
-        request.messages.truncate(future.min(end));
+        request.messages.truncate(future.min(through_end));
         let Some(captured_end) = request
             .messages
             .iter()
@@ -177,7 +179,7 @@ impl LcmContext {
         let mut exact = true;
         snapshot.walk(
             first_index,
-            (captured_end + 1).min(last_index + 1),
+            (captured_end + 1).min(end_index + 1),
             |index, message| {
                 let message = message.without_details();
                 exact &= source.get(&index).is_some_and(|saved| **saved == message);
@@ -187,7 +189,7 @@ impl LcmContext {
         if !exact {
             return Ok(None);
         }
-        snapshot.walk(captured_end + 1, last_index + 1, |_, message| {
+        snapshot.walk(captured_end + 1, end_index + 1, |_, message| {
             request.messages.push(message.without_details());
             Ok(())
         })?;
@@ -206,6 +208,7 @@ impl LcmContext {
                 request,
                 first_message_id: first.into(),
                 last_message_id: last.into(),
+                end_message_id: end.into(),
                 provider: saved.provider.clone(),
                 max_request_bytes: config.max_request_bytes,
                 context_window: config.context_window,

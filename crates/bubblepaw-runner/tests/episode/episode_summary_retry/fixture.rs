@@ -110,6 +110,8 @@ pub(super) fn summary() -> SummaryInput {
         leaving_text: String::new(),
         archive_tokens: 700,
         archive: String::new(),
+        fork_end: 1,
+        notes: false,
     }
 }
 pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {
@@ -147,6 +149,7 @@ pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {
         },
         first_message_id: "source-u".into(),
         last_message_id: "source-a".into(),
+        end_message_id: "source-a".into(),
         provider,
         max_request_bytes: 1024 * 1024,
         context_window: Some(200_000),

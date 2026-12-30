@@ -78,10 +78,14 @@ once each and in this order; nothing before them changes:
    how to open a task's messages when `history_read` and `history_search` are
    available. An empty list sends nothing. The host supplies the text through
    `LcmContext::with_task_list`; the runner host and the SDK's `HostBuilder` do.
-3. `resume`: the instruction to carry on, after an automatic compaction only.
+3. `working_notes`: the notes the summary brought back, under the line
+   `Working notes at message N (a newer user message takes precedence):` and closed
+   with `Continue with the next step.`
+4. `resume`: without notes, the instruction to carry on, after an automatic
+   compaction only.
 
-A manual compaction queues the inventory and the list for the next request. One that
-applies nothing sends no list.
+A manual compaction queues the inventory, the list and the notes for the next request.
+One that applies nothing sends no list and no notes.
 
 ## Fork and span-only input
 
@@ -90,9 +94,20 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
 `context.lcm.summary_input` is `auto` (default), `fork`, or `episode`:
 - `auto` resolves per compaction from the captured main route: providers that
   support summary forks append one host-generated user message, the summary
-  request, to the captured main prefix cut at the span end; any other provider
-  falls back to bounded span-only input. The request is sent as plain text, without
-  a `<harness>` wrapper.
+  request, to the captured main prefix, carried on to the last complete message of
+  the chat; any other provider falls back to bounded span-only input. The request is
+  sent as plain text, without a `<harness>` wrapper. The episode, the numbers, what
+  the user typed and the list still cover the span only.
+- While the latest turn is still open (it has an assistant or tool message and does
+  not end with a reply without tool calls), that request also asks for working notes
+  on the open work, `=== WORKING NOTES ===`, instead of the line saying that the last
+  request still runs. A fork at the end still has the model's reasoning, which the
+  applied summary makes unusable. The notes stay in the stored episode summary, but
+  not in the archive or `<harness kind="lcm_memory">`. A reply without them is
+  accepted as it is.
+- If the fork at the end is impossible (`fork_impossible`) or the provider reports a
+  context overflow, the summary is asked from the prefix cut at the span end, without
+  notes. The steps below start from there.
 - If a fork over a large span exceeds the window/byte budget, `LcmContext` shrinks
   the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
   under `auto`, any fork that still fails falls back once to span-only input

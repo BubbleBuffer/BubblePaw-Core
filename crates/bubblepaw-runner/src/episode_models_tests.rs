@@ -47,6 +47,8 @@ fn summary_prompt_substitutes_episode_values_and_optional_blocks() {
         leaving_text: "## Episode 1 (messages 0-9): Auth".into(),
         archive_tokens: 750,
         archive: "### Auth\n- old rule [E1, messages 2-3]".into(),
+        fork_end: 20,
+        notes: false,
     };
     let rendered = fork_requests::summary_instructions(&input, None);
     for expected in [
@@ -104,6 +106,8 @@ fn summary_prompt_omits_archive_and_running_blocks_when_not_needed() {
         leaving_text: String::new(),
         archive_tokens: 1050,
         archive: String::new(),
+        fork_end: 1,
+        notes: false,
     };
     let rendered = fork_requests::summary_instructions(&input, None);
     assert!(rendered.contains("What the user typed in this part"));

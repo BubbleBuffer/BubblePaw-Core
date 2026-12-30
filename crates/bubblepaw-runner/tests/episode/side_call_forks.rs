@@ -152,6 +152,7 @@ impl Fixture {
             request: request.clone(),
             first_message_id: "m2".into(),
             last_message_id: last.into(),
+            end_message_id: last.into(),
             provider: self.provider.clone(),
             max_request_bytes: 1_000_000,
             context_window: Some(1_000_000),
@@ -212,6 +213,8 @@ fn summary(session: &str) -> SummaryInput {
         leaving_text: String::new(),
         archive_tokens: 700,
         archive: String::new(),
+        fork_end: 1,
+        notes: false,
     }
 }
 fn prefix(request: &ModelRequest, len: usize) -> Result<Vec<u8>> {
