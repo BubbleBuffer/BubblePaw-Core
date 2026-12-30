@@ -388,6 +388,8 @@ impl LcmContext {
             }
         }
         if applied && let Some(list) = &self.task_list {
+            // The whole list follows; a waiting reminder would print it twice.
+            writer.discard_pending_reminders(&["todo_reminder:"]);
             match list(session, self.models.has_history_tools(session)) {
                 Ok(Some(text)) => writer.remind_fresh("todo", &text),
                 Ok(None) => {}

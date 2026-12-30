@@ -19,7 +19,7 @@ pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. It i
 
 /// Follows the runtime inventory after an applied compaction, so the last thing
 /// the model reads is to go on and not a status line that invites a recap.
-pub const RESUME_AFTER_COMPACTION: &str = "The conversation was just summarized to save space. That is not the end of the task, and the messages after the summary are newer than it. Carry on with the user's latest request from where you were until it is finished. Do not stop to recap.";
+pub const RESUME_AFTER_COMPACTION: &str = "Messages after the summary are newer than it. Continue the open task from the last tool result.";
 
 /// Input policy for span summary calls.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

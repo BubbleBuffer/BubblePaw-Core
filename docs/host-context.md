@@ -17,7 +17,7 @@ its per-request context goes. The cache rules behind this are in
 | Live facts that change between requests (current project, processes) | tail reminder | `ContextWriter::remind(kind, text)` |
 | Instructions that depend on the applied view | end of the cold tier, as a user-role harness block | `ContextWriter::cold_note(kind, text)` |
 | Runtime inventory | tail reminder `runtime_inventory` | written by the runner's `SummarizingContext` through `ContextWriter::remind`, and `remind_fresh` once after an LCM apply |
-| Current task list after a compaction | tail reminder `todo`, after the runtime inventory | `remind_fresh` once per LCM apply, manual or automatic; an empty list sends none (see [LCM contract](lcm-contract.md#after-a-compaction)) |
+| Task list after a compaction | tail reminder `todo`, after the runtime inventory | `remind_fresh` once per LCM apply, manual or automatic; an empty list sends none (see [LCM contract](lcm-contract.md#after-a-compaction)) |
 | Missing or stale task list in a root chat | tail reminder `todo_reminder:<count start>`, after the tool results | `Tool::take_reminders` of the runner's `todo` tool (see [session API](session-api.md#todo-and-questions-built-2026-10-15)) |
 | Instruction to carry on after an automatic compaction | tail reminder `resume`, after the task list | `remind_fresh` once per LCM apply; a manual compaction sends none, because the user's next message follows it |
 
