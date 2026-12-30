@@ -43,13 +43,9 @@ impl ForkDelivery {
         let mut text = summary.to_owned();
         let mut extra_parts = Vec::new();
         let has_marker = |value: &str| {
-            [
-                "=== STILL APPLIES ===",
-                "=== ARCHIVE",
-                "=== OPEN WORK ===",
-            ]
-            .iter()
-            .any(|marker| value.contains(marker))
+            ["=== STILL APPLIES ===", "=== ARCHIVE", "=== OPEN WORK ==="]
+                .iter()
+                .any(|marker| value.contains(marker))
         };
         for (name, value) in arguments {
             if name != "summary"
