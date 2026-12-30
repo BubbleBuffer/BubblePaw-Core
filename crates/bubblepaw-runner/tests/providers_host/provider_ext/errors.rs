@@ -35,6 +35,15 @@ async fn extension_errors_hide_raw_text_stderr_and_redact_secrets() {
         typed.message,
         "extension request failed: Bad --foo [redacted] Bearer [redacted] ANTHROPIC_API_KEY=[redacted]"
     );
+    let cmd =
+        "raw-error transient|no consistent fork cut: a user turn is missing Bearer bearer-secret";
+    let err = call_err(&fp, ext_step("direct-model", cmd, "e1", None)).await;
+    let typed = ProviderError::of(&err).unwrap();
+    assert_eq!(typed.kind, ProviderErrorKind::Transient);
+    assert_eq!(
+        typed.message,
+        "extension request failed transiently: no consistent fork cut: a user turn is missing Bearer [redacted]"
+    );
     let empty = call_err(
         &fp,
         ext_step("direct-model", "raw-error fatal|", "e1", None),

@@ -359,7 +359,8 @@ the prefix with markers removed and check the parent's last block is marked.
 Call sites:
 
 - **Summary fork** sends one user message, the summary request, after the cut
-  prefix instead of a tail reminder, and passes the real tiers. That message has
+  prefix instead of a tail reminder, and passes the real tiers. (The Claude Code
+  extension puts results its session does not hold yet into that same message.) That message has
   Generated origin,
   so it does not close the captured request's open tool loop: under the default
   `tool_loop` reasoning replay the fork replays the same loop reasoning as the
