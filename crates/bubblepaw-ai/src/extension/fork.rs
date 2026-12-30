@@ -5,11 +5,11 @@ use crate::{Message, MessageOrigin, ModelRequest, Role, is_ephemeral};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-/// The fork request as the extension gets it. The host's controls (the branch
-/// instruction, then the return control) follow the last message of the captured
-/// conversation, the last one with an id. Claude Code has no system-role tail,
-/// so they travel as one user message, in that order, and the request names the
-/// conversation the fork branches (the host clears it on every fork request).
+/// The fork request as the extension gets it. The host's controls follow the
+/// last message of the captured conversation, the last one with an id. Claude
+/// Code has no system-role tail, so they travel as one user message, in order,
+/// and the request names the conversation the fork branches (the host clears it
+/// on every fork request).
 pub(super) fn request(mut request: ModelRequest) -> Result<ModelRequest> {
     let cut = request
         .messages

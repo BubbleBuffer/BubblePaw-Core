@@ -243,14 +243,11 @@ async fn summary_fork_sends_the_parent_prefix_with_its_cache_tiers() -> Result<(
             && prefix(&sent[0], 3)? == prefix(&parent, 3)?
     );
     assert!(
-        sent[0].messages.len() == 5
+        sent[0].messages.len() == 4
             && sent[0].messages[3].role == Role::User
-            && sent[0].messages[3].text().starts_with("<harness>\n")
-    );
-    assert!(
-        sent[0].messages[4]
-            .text()
-            .contains("SUMMARY RETURN CONTROL")
+            && sent[0].messages[3]
+                .text()
+                .starts_with("This chat has grown long")
             && sent[0].cache_tiers == Some(PARENT_TIERS)
     );
     let built = f.built()?;
@@ -297,10 +294,10 @@ async fn a_tool_call_is_refused_once_then_the_fork_is_retried() -> Result<()> {
     let sent = f.requests();
     assert!(
         sent.len() == 2
-            && sent[1].messages[..5] == sent[0].messages[..5]
+            && sent[1].messages[..4] == sent[0].messages[..4]
             && sent[1].tools.len() == parent.tools.len()
     );
-    let ref_msg = &sent[1].messages[5..];
+    let ref_msg = &sent[1].messages[4..];
     assert!(
         ref_msg.len() == 2
             && ref_msg[0].role == Role::Assistant

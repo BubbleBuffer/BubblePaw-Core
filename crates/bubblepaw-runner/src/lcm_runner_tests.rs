@@ -4,6 +4,7 @@ use crate::lcm::{
     EpisodeSummaryInput, HISTORY_RETRIEVAL_INSTRUCTION, LcmConfig, SummaryConfig, id, now,
 };
 use crate::lcm_context::{LcmContext, built_after_prepare, has_inventory, prepare_main};
+use crate::model_roles::ModelRoles;
 use crate::provider::ProviderRegistry;
 use crate::runtime_note::RuntimeNotes;
 use crate::tools::register_history_tools;
@@ -26,6 +27,8 @@ mod live_tests;
 
 struct BranchMock {
     captured: Arc<Mutex<Vec<ModelRequest>>>,
+    /// The fork's reply; the fresh conversation then answers with a report.
+    fork: Option<&'static str>,
 }
 
 #[async_trait]
@@ -61,7 +64,7 @@ impl Branch for BranchMock {
     ) -> Result<ModelResponse> {
         self.captured.lock().unwrap().push(request);
         Ok(ModelResponse {
-            text: "# Auth Milestone\nStanding facts: JWT secret rotated.\nOpen: none\n\n=== STILL APPLIES ===\nunchanged".into(),
+            text: self.fork.unwrap_or("# Auth Milestone\nStanding facts: JWT secret rotated.\nOpen: none\n\n=== STILL APPLIES ===\nunchanged").into(),
             model: Some("test-model".into()),
             usage: Some(Usage {
                 input_tokens: 321,
@@ -101,7 +104,7 @@ impl Provider for BranchMock {
         _cancellation: CancellationToken,
     ) -> Result<ModelResponse> {
         Ok(ModelResponse {
-            text: "ok".into(),
+            text: self.fork.map_or("ok", |_| "# Fresh\nSpan only.").into(),
             ..Default::default()
         })
     }
@@ -164,6 +167,7 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
     let captured = Arc::new(Mutex::new(Vec::new()));
     let provider: Arc<dyn Provider> = Arc::new(BranchMock {
         captured: captured.clone(),
+        fork: None,
     });
     let registry = Arc::new(ProviderRegistry::new("mock", provider.clone()));
     let models = Arc::new(HttpEpisodeModels::from_registry(
@@ -227,15 +231,12 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
 
     let sent = captured.lock().unwrap();
     assert_eq!(sent.len(), 1);
-    let system_control = sent[0]
-        .messages
-        .iter()
-        .find(|m| m.text().contains("SPAN MEMORY BRANCH"))
-        .expect("appended system control")
-        .text();
-    assert!(system_control.contains("SPAN MEMORY BRANCH"));
-    assert!(!system_control.contains("TASK ANCHOR"));
-    assert!(!system_control.contains("PREVIOUS EPISODE"));
+    let request = sent[0].messages.last().expect("appended summary request");
+    assert!(request.role == Role::User && request.origin == Some(MessageOrigin::Generated));
+    let control = request.text();
+    assert!(control.starts_with("This chat has grown long, so messages 0-"));
+    assert!(!control.contains("TASK ANCHOR"));
+    assert!(!control.contains("PREVIOUS EPISODE"));
 
     let episodes = store.context_episodes(&session.id)?;
     assert_eq!(episodes.len(), 1);
@@ -246,11 +247,73 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
 }
 
 #[tokio::test]
+async fn a_fork_reply_without_a_report_falls_back_to_the_fresh_conversation() -> Result<()> {
+    const BARE: &str = "# Report\nSecret rotated.";
+    const PREFACED: &str =
+        "My notes stay with me.\n# Report\nSecret rotated.\n\n=== STILL APPLIES ===\nunchanged";
+    let typed = MessageOrigin::Typed;
+    for (reply, origin, title) in [
+        ("My notes stay with me.", typed, "Fresh"),
+        (PREFACED, typed, "Report"),
+        (BARE, typed, "Fresh"),
+        (BARE, MessageOrigin::ChildTask, "Report"),
+    ] {
+        let store = Store::in_memory()?;
+        let session = store.create_session("fork report")?.id;
+        let provider: Arc<dyn Provider> = Arc::new(BranchMock {
+            captured: Arc::default(),
+            fork: Some(reply),
+        });
+        let registry = Arc::new(ProviderRegistry::new("mock", provider.clone()));
+        let cfg = EpisodeModelConfig {
+            roles: ModelRoles::for_models("mock/test-model".into()),
+            ..Default::default()
+        };
+        let models = Arc::new(HttpEpisodeModels::from_registry(cfg, registry, None)?);
+        let config = SummaryConfig {
+            lcm: LcmConfig {
+                raw_tail_tokens: 120,
+                output_reserve_tokens: 1_000,
+                ..Default::default()
+            },
+            context_window: Some(100_000),
+            threshold_cap: 1_500,
+            ..Default::default()
+        };
+        let ctx = LcmContext::new(store.clone(), provider.clone(), models, config, None)?;
+        let body = "evidence ".repeat(260);
+        let history = vec![
+            msg(&session, "m0", Role::User, Some(origin), "rotate secret"),
+            msg(&session, "m1", Role::Assistant, None, &body),
+            msg(&session, "m2", Role::Assistant, None, &body),
+            msg(&session, "m3", Role::User, Some(typed), "tail request"),
+        ];
+        store.append_batch(&history)?;
+        let req = ModelRequest {
+            model: "mock/test-model".into(),
+            session_id: session.clone(),
+            messages: history,
+            ..Default::default()
+        };
+        ctx.observe_request(&session, &req, provider.clone());
+        ctx.observe_response(&session, &ModelResponse::default());
+        prepare_main(&ctx, provider, &session, req).await?;
+
+        let episodes = store.context_episodes(&session)?;
+        assert_eq!(episodes.len(), 1, "{reply}");
+        assert_eq!(episodes[0].title, title, "{reply}");
+        assert!(!episodes[0].summary.contains("notes stay"), "{reply}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn history_read_reads_original_messages_for_lcm_episode() -> Result<()> {
     let store = Store::in_memory()?;
     let session = store.create_session("history read lcm")?;
     let provider: Arc<dyn Provider> = Arc::new(BranchMock {
         captured: Arc::default(),
+        fork: None,
     });
     let registry = Arc::new(ProviderRegistry::new("mock", provider.clone()));
     let models = Arc::new(

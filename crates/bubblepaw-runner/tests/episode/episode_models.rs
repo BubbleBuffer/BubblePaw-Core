@@ -170,7 +170,7 @@ async fn summary_sends_reasoning_context_and_record_trace() {
     ));
     let system = &reqs[0].system_prompt;
     assert!(system.contains("Messages 0-3 are leaving the live context"));
-    assert!(system.contains("Write episode 1, at most about 2000 tokens"));
+    assert!(system.contains("Progress report 1, at most about 2000 tokens"));
     assert!(system.contains("- (message 0) Fix it"));
     assert!(system.contains("=== STILL APPLIES ==="));
     assert!(!system.contains("3. Episodes"));

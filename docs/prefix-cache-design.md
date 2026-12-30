@@ -358,9 +358,9 @@ the prefix with markers removed and check the parent's last block is marked.
 
 Call sites:
 
-- **Summary fork** keeps its measured control (a system branch control and a
-  user return control after the cut prefix) instead of a tail reminder, and now
-  passes the real tiers. The return control is a Generated-origin user message,
+- **Summary fork** sends one user message, the summary request, after the cut
+  prefix instead of a tail reminder, and passes the real tiers. That message has
+  Generated origin,
   so it does not close the captured request's open tool loop: under the default
   `tool_loop` reasoning replay the fork replays the same loop reasoning as the
   main request and the wire prefix stays byte-identical.
@@ -633,8 +633,8 @@ input. Pre-dispatch cold pressure candidates are labeled separately.
 The builder trims any future canonical messages, verifies the selected source
 remains exact, and appends committed messages through the selected end when the
 capture is older. The selector maps only the selected episode's source/call IDs, including original
-message origins and `is_typed_user` classification. The branch instructions and
-return/continuation controls are explicitly excluded from historical events and
+message origins and `is_typed_user` classification. The summary request and
+continuation controls are explicitly excluded from historical events and
 human requests. Earlier history stays present as context. New background summaries cannot change
 the main serving prefix. Idle hidden-child cleanup waits for its final background
 drain asynchronously before releasing the capture, preserving resumed captures.

@@ -1,6 +1,6 @@
 //! Summary forks on a provider extension: only an extension that declares
 //! `summary_fork` is forked, as a `summary_fork` request holding the main
-//! conversation up to the cut plus one user message carrying both controls.
+//! conversation up to the cut plus one user message with the summary request.
 use anyhow::Result;
 use bubblepaw_core::{
     CancellationToken, Message, ModelRequest, Provider, Role, Store, ToolCall, ToolDefinition,
@@ -161,14 +161,9 @@ async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_fork
     assert!(ids(branch) == expected && branch["session_id"] == main["session_id"]);
     let last = branch["messages"].as_array().unwrap().last().unwrap();
     let control = last["content"].as_str().unwrap();
-    let (first, second) = (
-        control.find("SPAN MEMORY BRANCH").unwrap(),
-        control.find("HOST SUMMARY RETURN CONTROL").unwrap(),
-    );
     assert!(
         last["role"] == "user"
-            && first < second
-            && control.contains("Cite messages by number, never by a position or an id.")
+            && control.starts_with("This chat has grown long, so messages 0-4")
             && control.contains(
                 "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
             )

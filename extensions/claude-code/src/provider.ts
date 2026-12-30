@@ -642,7 +642,7 @@ export class ClaudeCodeProvider {
 		const options: any = {
 			...queryOptions({ cwd: this.cwd, model: request.model, systemPrompt: "", env: this.opts.env }),
 			...mapped.native,
-			systemPrompt: request.system_prompt,
+			systemPrompt: request.system_prompt && `${request.system_prompt}\n\n${ENVIRONMENT_NOTE}`,
 			persistSession: false,
 			maxTurns: 1,
 			stderr: (data: string) => logStderr(data, this.opts.env, (line) => this.log(line)),

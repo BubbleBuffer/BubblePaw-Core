@@ -9,6 +9,7 @@ pub mod lcm;
 pub mod lcm_archive;
 pub mod lcm_context;
 pub mod lcm_memory;
+mod lcm_prompt;
 pub mod lcm_render;
 pub mod lcm_tokens;
 

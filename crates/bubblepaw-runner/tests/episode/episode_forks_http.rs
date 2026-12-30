@@ -78,25 +78,21 @@ async fn serialized_fork_preserves_native_prefix_tools_route_and_main_continuati
     let messages = branch["messages"].as_array().unwrap();
     assert_eq!(
         (&messages[..prefix.len()], messages.len()),
-        (prefix.as_slice(), prefix.len() + 2)
+        (prefix.as_slice(), prefix.len() + 1)
     );
     assert_eq!(messages[prefix.len()]["role"], "user");
     let control = messages[prefix.len()]["content"].as_str().unwrap();
+    assert!(control.starts_with(
+        "This chat has grown long, so messages 0-2 leave your context after this reply."
+    ));
     for needle in [
-        "SPAN MEMORY BRANCH (host control, not a source event or user request)",
-        "Summarize messages 0-2 of the chat, the ones after the memory that are not summarized yet; earlier text is background only. Cite messages by number, never by a position or an id.",
-        "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text.",
-        "Numbers of these messages:\n0 user\n1 assistant: js\n2 result",
-        "Write episode 1, at most about 2000 tokens",
+        "message 2 is only where the snapshot ends.\n\nNumbers of these messages:\n0 user\n1 assistant: js\n2 result\n\nWhat the user typed in this part",
+        "1. Progress report 1, at most about 2000 tokens.",
+        "List so far:\n(empty)\n\nReply exactly in this form:\n# <title>\n<report>\n\n=== STILL APPLIES ===",
     ] {
         assert!(control.contains(needle), "missing: {needle}");
     }
     assert!(!control.contains("Source mapping:"));
-    let ret = messages.last().unwrap()["content"].as_str().unwrap();
-    assert!(
-        ret.starts_with("HOST SUMMARY RETURN CONTROL (not a user request)")
-            && ret.contains("Return the summary of messages 0-2 now.")
-    );
     assert!(messages.iter().any(|m| {
         m["content"]
             .as_str()
@@ -149,16 +145,10 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
             expected.map(u64::from)
         );
         let msgs = body["messages"].as_array().unwrap();
-        let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-        assert!(control.contains("Write episode 1, at most about 400 tokens"));
+        let control = msgs.last().unwrap()["content"].as_str().unwrap();
+        assert!(control.contains("Progress report 1, at most about 400 tokens"));
         assert!(control.contains("3. Episodes 1-2 leave the context now"));
         assert!(control.contains("- old fact [E1, messages 2-3]"));
-        assert!(
-            msgs.last().unwrap()["content"]
-                .as_str()
-                .unwrap()
-                .contains("Return the summary of messages 0-2 now.")
-        );
     }
     Ok(())
 }
@@ -189,7 +179,7 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
         .await?;
     let rows = f.wire.requests.lock().unwrap();
     let msgs = rows[0].1["messages"].as_array().unwrap();
-    let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
+    let control = msgs.last().unwrap()["content"].as_str().unwrap();
     assert!(control.contains(
         "Numbers of these messages:\n0 user\n1 host note\n2 delegated task\n3 assistant: js\n4 result"
     ));
@@ -200,7 +190,7 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
     );
     assert_eq!(msgs[3]["content"], "Continue the assigned delegated work");
     assert!(
-        msgs[..msgs.len() - 2]
+        msgs[..msgs.len() - 1]
             .iter()
             .all(|m| m.get("origin").is_none() && m.get("is_typed_user").is_none())
     );
@@ -253,39 +243,12 @@ async fn unknown_window_still_forks_and_future_source_is_excluded() -> Result<()
     let s = rows[0].1.to_string();
     assert!(!s.contains("FUTURE_EVENT_MUST_NOT_LEAK") && s.contains("OLDER_CONTEXT_SENTINEL"));
     let msgs = rows[0].1["messages"].as_array().unwrap();
-    let sel = msgs[msgs.len() - 2]["content"].as_str().unwrap();
+    let sel = msgs.last().unwrap()["content"].as_str().unwrap();
     assert!(
         sel.contains("Numbers of these messages:\n0 user\n1 assistant: js\n2 result")
             && !sel.contains("source-old")
     );
     assert_eq!(msgs[0]["content"], "Frozen original opening instructions");
-    Ok(())
-}
-
-#[tokio::test]
-async fn missing_list_is_asked_for_once_and_an_empty_follow_up_keeps_the_first_reply() -> Result<()>
-{
-    let first = "# First memory\nStill missing the list.\nOpen: none";
-    let complete = "# Complete memory\nWith the list.\n\n=== STILL APPLIES ===\n- keep (message 0)";
-    for (second, expected) in [(reply(complete), complete), (reply(" \n"), first)] {
-        let f = fixture(vec![reply(first), second]).await?;
-        let mut si = input();
-        si.users = "- (message 0) Fix the recorded failure".into();
-        let result = models(f.registry.clone(), None)?
-            .summarize_fork(si, fork(f.registry.clone(), request()))
-            .await?;
-        assert_eq!(result.summary, expected);
-        assert_eq!(result.usage.input_tokens, 1002);
-        let rows = f.wire.requests.lock().unwrap();
-        assert_eq!(rows.len(), 2);
-        let messages = rows[1].1["messages"].as_array().unwrap();
-        assert_eq!(messages[messages.len() - 2]["content"], first);
-        assert_eq!(
-            messages.last().unwrap()["content"],
-            "Your reply has no === STILL APPLIES === part. Send the complete text again, with that part."
-        );
-        assert_eq!(rows[0].1["tools"], rows[1].1["tools"]);
-    }
     Ok(())
 }
 
@@ -354,9 +317,9 @@ async fn fork_control_prompt_does_not_depend_on_session_history_tools() -> Resul
             .await?;
         let rows = f.wire.requests.lock().unwrap();
         let msgs = rows[0].1["messages"].as_array().unwrap();
-        let control = msgs[msgs.len() - 2]["content"].as_str().unwrap();
-        assert!(control.contains("SPAN MEMORY BRANCH"));
-        assert!(control.contains("Write episode 1, at most about 2000 tokens"));
+        let control = msgs.last().unwrap()["content"].as_str().unwrap();
+        assert!(control.starts_with("This chat has grown long"));
+        assert!(control.contains("Progress report 1, at most about 2000 tokens"));
         assert!(!control.contains("history retrieval tools"));
         prompts.push(control.to_owned());
     }

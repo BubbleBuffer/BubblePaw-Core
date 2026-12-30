@@ -304,7 +304,7 @@ impl EpisodeModels for HttpEpisodeModels {
             trace.runtime_info(json!({"event":"episode_summary_input", "mode":"episode",
                 "session_id":input.session_id}));
         }
-        let system = fork_requests::summary_instructions(&input);
+        let system = fork_requests::summary_instructions(&input, None);
         let user = format!("SPAN TO SUMMARIZE:\n{}\n\n{SUMMARY_CLOSE}", input.span_text);
         let response = self
             .chat(
@@ -315,11 +315,16 @@ impl EpisodeModels for HttpEpisodeModels {
                 Some(bubblepaw_core::ContextState::SIDE_CALL_EPISODE_INPUT),
             )
             .await?;
-        self.validate_summary_output("summary", &input.session_id, &response, &response.text)?;
-        let (title, _) = summary_parts(&response.text, None);
+        // The last resort: a reply without a report is kept as it is.
+        let text = match fork_requests::report_start(&response.text) {
+            Some(at) => response.text[at..].to_owned(),
+            None => response.text.clone(),
+        };
+        self.validate_summary_output("summary", &input.session_id, &response, &text)?;
+        let (title, _) = summary_parts(&text, None);
         Ok(SummaryResult {
             title,
-            summary: response.text,
+            summary: text,
             model: response.model,
             usage: response.usage,
             reasoning: response.reasoning,

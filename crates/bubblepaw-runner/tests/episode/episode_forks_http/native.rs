@@ -114,12 +114,6 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
             serde_json::to_vec(&branch["messages"].as_array().unwrap()[..prefix.len()])?,
             serde_json::to_vec(prefix)?
         );
-        let control = branch["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap();
-        assert!(control.contains(
-            "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text."
-        ));
         let numbers = branch["messages"][prefix.len()]["content"]
             .as_str()
             .unwrap();
@@ -308,7 +302,7 @@ async fn native_and_js_plain_text_accept_legacy_schema_without_publishing_it() -
 async fn synthetic_delivery_still_rejects_protocol_only_memory() -> Result<()> {
     let f = fixture(vec![submit(
         "submit_summary",
-        "<tool_call>execute</tool_call>",
+        "# Memory\n<tool_call>execute</tool_call>",
     )])
     .await?;
     let error = models(f.registry.clone(), None)?

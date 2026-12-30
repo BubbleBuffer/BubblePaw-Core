@@ -140,6 +140,6 @@ async fn fork_keeps_reasoning_of_an_open_tool_loop_in_the_shared_prefix() -> Res
         main.iter()
             .any(|m| m["reasoning_content"] == "Loop thought")
     );
-    assert!(branch.len() == main.len() + 2 && &branch[..main.len()] == main.as_slice());
+    assert!(branch.len() == main.len() + 1 && &branch[..main.len()] == main.as_slice());
     Ok(())
 }
