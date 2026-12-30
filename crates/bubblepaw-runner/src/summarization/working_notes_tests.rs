@@ -7,7 +7,8 @@ use bubblepaw_core::{
 };
 
 const PLAIN: &str = "# Auth\nSecret rotated.\n\n=== STILL APPLIES ===\nunchanged";
-const NOTES: &str = "# Auth\nSecret rotated.\n\n=== STILL APPLIES ===\nunchanged\n\n=== OPEN WORK ===\nVerify with check-7 next.";
+// Its report has a heading named like the notes.
+const NOTES: &str = "# Auth\nSecret rotated.\n\n## Open work\nThe audit.\n\n=== STILL APPLIES ===\nunchanged\n\n=== OPEN WORK ===\nVerify with check-7 next.";
 
 struct Notetaker {
     mock: BranchMock,
