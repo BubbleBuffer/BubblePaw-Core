@@ -5,11 +5,11 @@ use crate::{
     history_snapshot::HistorySnapshot,
     lcm::{self, RESUME_AFTER_COMPACTION},
     lcm_archive,
+    lcm_memory::has_open_work,
     lcm_tokens::text_tokens,
 };
 use bubblepaw_core::{
     CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
-    ContextWriter,
 };
 
 impl LcmContext {
@@ -339,7 +339,11 @@ impl LcmContext {
             surface_rebind.as_ref(),
         )?;
         self.captures.lock().unwrap().remove(session);
-        self.keep_working_notes(session, notes_at.zip(parsed.working_notes));
+        self.keep_continuation(
+            session,
+            notes_at.zip(parsed.working_notes),
+            !manual && self.notes.is_some() && has_open_work(&snapshot.metadata),
+        );
         if surface_rebind.is_some() {
             self.surface_rebinds.lock().unwrap().insert(session.into());
         }
@@ -358,34 +362,24 @@ impl LcmContext {
         })
     }
 
-    /// Hold the notes of the summary just applied for the next request's tail.
-    fn keep_working_notes(&self, session: &str, notes: Option<(usize, String)>) {
-        let mut held = self.working_notes.lock().unwrap();
-        match notes {
-            Some((at, notes)) => held.insert(
-                session.into(),
+    /// Hold what the model reads last after this summary: where its open work stands,
+    /// or else, after an automatic summary in the middle of work, the plain
+    /// instruction to go on. A new question gets neither.
+    fn keep_continuation(&self, session: &str, open_work: Option<(usize, String)>, resume: bool) {
+        let continuation = match open_work {
+            Some((at, notes)) => Some((
+                "open_work",
                 format!(
-                    "Working notes at message {at} (a newer user message takes precedence):\n{notes}\n\n{RESUME_AFTER_COMPACTION}"
+                    "Open work at message {at} (a newer user message takes precedence):\n{notes}\n\n{RESUME_AFTER_COMPACTION}"
                 ),
-            ),
+            )),
+            None if resume => Some(("resume", RESUME_AFTER_COMPACTION.to_owned())),
+            None => None,
+        };
+        let mut held = self.continuations.lock().unwrap();
+        match continuation {
+            Some(continuation) => held.insert(session.into(), continuation),
             None => held.remove(session),
         };
-    }
-
-    /// What the model reads last after an applied compaction: its working notes,
-    /// or else, after an automatic one, the plain instruction to go on.
-    pub(super) fn write_continuation(
-        &self,
-        session: &str,
-        writer: &ContextWriter<'_>,
-        resume: bool,
-    ) {
-        // Its own kind: inside the inventory it would change that text,
-        // and the plain inventory would be sent again a step later.
-        match self.working_notes.lock().unwrap().get(session) {
-            Some(notes) => writer.remind_fresh("working_notes", notes),
-            None if resume => writer.remind_fresh("resume", RESUME_AFTER_COMPACTION),
-            None => {}
-        }
     }
 }

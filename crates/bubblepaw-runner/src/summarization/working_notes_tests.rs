@@ -7,7 +7,7 @@ use bubblepaw_core::{
 };
 
 const PLAIN: &str = "# Auth\nSecret rotated.\n\n=== STILL APPLIES ===\nunchanged";
-const NOTES: &str = "# Auth\nSecret rotated.\n\n=== STILL APPLIES ===\nunchanged\n\n=== WORKING NOTES ===\nVerify with check-7 next.";
+const NOTES: &str = "# Auth\nSecret rotated.\n\n=== STILL APPLIES ===\nunchanged\n\n=== OPEN WORK ===\nVerify with check-7 next.";
 
 struct Notetaker {
     mock: BranchMock,
@@ -237,14 +237,14 @@ async fn working_notes_from_the_end_of_the_chat_reach_the_tail_once() -> Result<
         assert_eq!(fork_end(&forks[0]), "m4");
         let asked = forks[0].messages.last().unwrap().text();
         assert!(asked.starts_with("This chat has grown long. After this reply, messages 0-2 leave your context and messages 3-4 stay verbatim."), "{asked}");
-        assert!(asked.contains("=== WORKING NOTES ==="), "{asked}");
+        assert!(asked.contains("=== OPEN WORK ==="), "{asked}");
     }
     let episodes = chat.store.context_episodes(&chat.session)?;
     assert_eq!(episodes[0].last_message_id, "m2");
     assert!(episodes[0].summary.contains("check-7"));
     let tail = built.messages.last().unwrap().text().into_owned();
     let list = tail.find("the whole list").expect("task list");
-    let notes = tail.find(&format!("<harness kind=\"working_notes\">Working notes at message 4 (a newer user message takes precedence):\nVerify with check-7 next.\n\n{RESUME_AFTER_COMPACTION}</harness>"));
+    let notes = tail.find(&format!("<harness kind=\"open_work\">Open work at message 4 (a newer user message takes precedence):\nVerify with check-7 next.\n\n{RESUME_AFTER_COMPACTION}</harness>"));
     assert!(notes.is_some_and(|notes| list < notes), "{tail}");
     assert_eq!(holding(&built, "check-7"), 1);
     assert_eq!(holding(&built, RESUME_AFTER_COMPACTION), 1);
@@ -284,7 +284,7 @@ async fn a_chat_at_the_default_trigger_gets_notes_if_the_summary_has_room() -> R
         // Past the cut, the output limit is cut to the room left.
         let limit = forks[0].max_output_tokens.expect("output limit");
         assert_eq!(limit < 20_000, end == "m4", "{limit}");
-        let noted = holding(&built, "<harness kind=\"working_notes\">");
+        let noted = holding(&built, "<harness kind=\"open_work\">");
         assert_eq!(noted, usize::from(end == "m4"));
     }
     Ok(())
@@ -302,11 +302,11 @@ async fn without_notes_the_tail_ends_with_the_plain_instruction_to_go_on() -> Re
         let forks = chat.forks.lock().unwrap();
         assert_eq!(forks.iter().map(fork_end).collect::<Vec<_>>(), ends);
         let asked = forks.last().unwrap().messages.last().unwrap().text();
-        assert_eq!(asked.contains("WORKING NOTES"), !refuse_first, "{asked}");
+        assert_eq!(asked.contains("OPEN WORK"), !refuse_first, "{asked}");
         assert_eq!(holding(&built, "old list note"), 0);
         assert_eq!(holding(&built, "the whole list"), 1);
         assert_eq!(holding(&built, RESUME_AFTER_COMPACTION), 1);
-        assert_eq!(holding(&built, "working_notes"), 0);
+        assert_eq!(holding(&built, "open_work"), 0);
     }
     Ok(())
 }

@@ -46,7 +46,7 @@ impl ForkDelivery {
             [
                 "=== STILL APPLIES ===",
                 "=== ARCHIVE",
-                "=== WORKING NOTES ===",
+                "=== OPEN WORK ===",
             ]
             .iter()
             .any(|marker| value.contains(marker))

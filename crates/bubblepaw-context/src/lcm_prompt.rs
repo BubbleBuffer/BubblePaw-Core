@@ -111,7 +111,7 @@ pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -
             ("{numbers}", &numbers),
         ],
     );
-    // The working notes record where the open request stands.
+    // The open-work notes record where the open request stands.
     let running = if input.running && !input.notes {
         fill(running_tpl, &[("{last}", &last)])
     } else {

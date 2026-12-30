@@ -81,7 +81,7 @@ fn marker(line: &str) -> Option<Marker> {
     if lower == "still applies" {
         return Some(Marker::List);
     }
-    if lower == "working notes" {
+    if lower == "open work" {
         return Some(Marker::Notes);
     }
     if lower == "archive" {
@@ -228,7 +228,10 @@ pub fn parse(text: &str, stored_title: &str) -> Parsed {
     }
     let mut part = Part::Body;
     for line in text.lines() {
-        if let Some(found) = marker(line) {
+        // Before the list, "Open work" is a heading of the report or the archive.
+        if let Some(found) = marker(line)
+            && (list_seen || !matches!(found, Marker::Notes))
+        {
             marked = true;
             match found {
                 Marker::Archive(through) => {
@@ -311,7 +314,7 @@ pub fn stored_summary(parsed: &Parsed, archive_through: Option<usize>) -> String
     }
     text.push_str(&format!("\n\n=== STILL APPLIES ===\n{list}"));
     if let Some(notes) = &parsed.working_notes {
-        text.push_str(&format!("\n\n=== WORKING NOTES ===\n{notes}"));
+        text.push_str(&format!("\n\n=== OPEN WORK ===\n{notes}"));
     }
     text
 }

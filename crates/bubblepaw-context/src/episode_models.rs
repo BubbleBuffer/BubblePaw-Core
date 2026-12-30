@@ -31,7 +31,7 @@ pub struct SummaryInput {
     pub archive: String,
     /// Number of the last message a fork of the chat sees: `last` or later.
     pub fork_end: usize,
-    /// Ask for working notes on the open work, which only such a fork can give.
+    /// Ask where the open work stands, which only such a fork can give.
     pub notes: bool,
 }
 

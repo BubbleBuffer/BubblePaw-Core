@@ -20,7 +20,7 @@ pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. It i
 /// The last thing the model reads after an applied compaction. It says that there is
 /// room left: models tend to take a summary in the middle of large work as a sign
 /// that they are running out of it, and stop at a partial result.
-pub const RESUME_AFTER_COMPACTION: &str = "Older messages were folded into memory automatically. You have a fresh context window ahead, and further summaries happen automatically if needed. Keep going through every remaining part until the whole request is finished; do not stop at a partial checkpoint.";
+pub const RESUME_AFTER_COMPACTION: &str = "Older messages were folded into memory. You have a fresh context window ahead, and further summaries happen automatically if needed. Keep going until what the user asked for is finished; do not stop early just because the work is large.";
 
 /// Input policy for span summary calls.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

@@ -200,7 +200,7 @@ impl LcmContext {
         .await
     }
 
-    /// The cut, its summary, and the message number of the working notes if the
+    /// The cut, its summary, and the message number of the open-work notes if the
     /// summary was asked for them.
     pub(super) async fn summarize_span(
         &self,

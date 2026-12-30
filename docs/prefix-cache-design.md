@@ -616,7 +616,7 @@ into a hard thinking-plus-answer output cap. With no explicit role override,
 the original main output setting (including no limit) is retained. Admission
 reserves that actual allowance, or configured `context.lcm.output_reserve_tokens`
 when no hard output limit exists. A fork that goes past the span end or asks for
-working notes starts where that reserve is already used up, so with a known window it
+notes on the open work starts where that reserve is already used up, so with a known window it
 needs only twice the token targets its request states, and an output limit larger
 than the room left is sent as that room.
 

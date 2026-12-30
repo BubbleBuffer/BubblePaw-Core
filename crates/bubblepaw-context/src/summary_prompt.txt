@@ -39,15 +39,15 @@ The index so far:
 <the whole index>
 
 @@ notes_intro
- Also write brief working notes for the open work at message {fork_end}.
+ Also write down where the open work stands at message {fork_end}.
 @@ notes_task
 
-{notes_num}. Working notes as of message {fork_end}, at most about {notes_tokens} tokens, so you can continue the open work right after this reply without losing your place:
-- The approach or design settled on, the key decisions and why, and any constraints they depend on.
-- What is done or verified, what is still unfinished, and any open problem or blocker.
-- What comes next: the concrete next step to take right away.
-State settled conclusions and exact names, paths, or values needed to act — not private reasoning. Do not repeat the progress report above.
+{notes_num}. Where the open work stands at message {fork_end}, at most about {notes_tokens} tokens, to go on from right after this reply:
+- The design settled on: the files, interfaces, exact names and values, and the constraints it must meet.
+- What is done and tested, what remains, and any open problem.
+- The concrete next step.
+Do not repeat the progress report above.
 @@ notes_form
 
-=== WORKING NOTES ===
-<concise working notes as of message {fork_end}>
+=== OPEN WORK ===
+<where the work stands at message {fork_end}>

@@ -78,12 +78,12 @@ once each and in this order; nothing before them changes:
    how to open a task's messages when `history_read` and `history_search` are
    available. An empty list sends nothing. The host supplies the text through
    `LcmContext::with_task_list`; the runner host and the SDK's `HostBuilder` do.
-3. `working_notes`: the notes the summary brought back, under the line
-   `Working notes at message N (a newer user message takes precedence):` and closed
+3. `open_work`: the notes on the open work that the summary brought back, under the
+   line `Open work at message N (a newer user message takes precedence):` and closed
    with the instruction to carry on, which says that there is room left and that
    further summaries happen by themselves.
 4. `resume`: without notes, that instruction alone, after an automatic compaction
-   only.
+   while the latest turn is still open. A new question gets no such line.
 
 A manual compaction queues the inventory, the list and the notes for the next request.
 One that applies nothing sends no list and no notes.
@@ -100,8 +100,8 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   sent as plain text, without a `<harness>` wrapper. The episode, the numbers, what
   the user typed and the list still cover the span only.
 - While the latest turn is still open (it has an assistant or tool message and does
-  not end with a reply without tool calls), that request also asks for working notes
-  on the open work, `=== WORKING NOTES ===`, instead of the line saying that the last
+  not end with a reply without tool calls), that request also asks where
+  the open work stands, `=== OPEN WORK ===`, instead of the line saying that the last
   request still runs. A fork at the end still has the model's reasoning, which the
   applied summary makes unusable. The notes stay in the stored episode summary, but
   not in the archive or `<harness kind="lcm_memory">`. A reply without them is
