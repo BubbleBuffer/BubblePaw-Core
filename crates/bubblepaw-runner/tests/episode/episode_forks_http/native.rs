@@ -302,7 +302,7 @@ async fn native_and_js_plain_text_accept_legacy_schema_without_publishing_it() -
 async fn synthetic_delivery_still_rejects_protocol_only_memory() -> Result<()> {
     let f = fixture(vec![submit(
         "submit_summary",
-        "<tool_call>execute</tool_call>",
+        "# Memory\n<tool_call>execute</tool_call>",
     )])
     .await?;
     let error = models(f.registry.clone(), None)?
