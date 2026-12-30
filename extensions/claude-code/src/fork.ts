@@ -19,7 +19,7 @@ import { isEphemeral, type Mirror } from "./mirror.js";
 import { ProviderError, type Message, type ModelRequest } from "./types.js";
 
 /** What the fork resumes from: the stable messages up to the cut, and the one
- *  user message (the branch instruction and return control) asked there. */
+ *  user message (the summary request) asked there. */
 export function forkParts(request: ModelRequest): { prefix: Message[]; prompt: string } {
 	const last = request.messages.at(-1);
 	if (last?.role !== "user" || !last.content) throw new ProviderError("fatal", "a summary fork request must end in one user message");

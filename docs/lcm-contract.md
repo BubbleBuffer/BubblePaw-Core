@@ -89,23 +89,29 @@ Full-prefix forks are supported by the Chat, Messages and Responses adapters and
 extensions declaring `summary_fork` (such as `extensions/claude-code`).
 `context.lcm.summary_input` is `auto` (default), `fork`, or `episode`:
 - `auto` resolves per compaction from the captured main route: providers that
-  support summary forks append a `SPAN MEMORY BRANCH` system control and
-  `HOST SUMMARY RETURN CONTROL` user message to the captured main prefix cut at
-  the span end; any other provider falls back to bounded span-only input.
+  support summary forks append one host-generated user message, the summary
+  request, to the captured main prefix cut at the span end; any other provider
+  falls back to bounded span-only input. The request is sent as plain text, without
+  a `<harness>` wrapper.
 - If a fork over a large span exceeds the window/byte budget, `LcmContext` shrinks
   the cut once via `shrink_cut_for_fork` (preserving at least 25% of the planned span);
   under `auto`, any fork that still fails falls back once to span-only input
   (`SummaryInput`), whereas explicit `fork` returns the error.
 - Every summary request shows what the user typed in the span, the list so far, whether
   the last request still runs, and, when episodes leave, the index so far.
-- Summary forks ask for the memory as plain text without tool calls and include a
-  short `Numbers of these messages:` list, so the model cites messages by number,
-  never by a position or an id. Native Chat parents keep their declarations
+- Both ways of summarizing use one request text (`summary_prompt.txt`), which asks
+  for a progress report; only its first paragraph differs. A summary fork also
+  includes a short `Numbers of these messages:` list, so the model cites messages
+  by number. Native Chat parents keep their declarations
   unchanged; a branch-local `submit_summary` `call_tool` return is still
   understood, including extra string arguments carrying `=== STILL APPLIES ===`
   or `=== ARCHIVE`, while forks refuse `submit_result` without executing any
-  tools. A delivered summary without `=== STILL APPLIES ===` when the user typed
-  in the span is retried once for the complete text with that part.
+  tools.
+- A fork's reply counts when a line starts with `# `, followed by
+  `=== STILL APPLIES ===` when the user typed in the span; text before that line is
+  dropped. Any other text fails as `no_report`, so `auto` falls back to span-only
+  input. A span-only reply also loses the text before its `# ` line, and one
+  without such a line is kept whole.
 - `tool_evidence_tokens = 0` keeps complete canonical tool arguments and results in
   span-only input; positive values budget bounded excerpts.
 

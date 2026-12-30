@@ -80,7 +80,7 @@ describe("a summary fork on the step engine", () => {
 		provider.mirrors.set("s", mirror);
 		return { provider, fake, mirror, before: { ...mirror } };
 	}
-	const control = "SPAN MEMORY BRANCH ...\n\nHOST SUMMARY RETURN CONTROL ...";
+	const control = "This chat has grown long, so messages 0-2 leave your context after this reply.";
 	const fork = (messages: any[]) => request([...messages, user(control)], "e1", { history: undefined });
 
 	test("resumes a fork of the parent cut after the episode, as one user message, and leaves the mirror alone", async () => {

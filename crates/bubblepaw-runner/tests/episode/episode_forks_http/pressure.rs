@@ -21,7 +21,7 @@ async fn pressure_reply(
     let summary = messages.iter().any(|message| {
         message["content"]
             .as_str()
-            .is_some_and(|text| text.starts_with("<harness>\nSPAN MEMORY BRANCH"))
+            .is_some_and(|text| text.starts_with("This chat has grown long"))
     });
     wire.requests.lock().unwrap().push(body);
     Json(if summary {
@@ -170,12 +170,10 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
         messages.iter().find(|message| message.id == evidence.id),
         Some(evidence)
     );
-    assert!(
-        !messages
-            .iter()
-            .any(|message| message.text().contains("SPAN MEMORY BRANCH")
-                || message.text().contains("submit_summary"))
-    );
+    assert!(!messages.iter().any(
+        |message| message.text().contains("This chat has grown long")
+            || message.text().contains("submit_summary")
+    ));
     let requests = wire.requests.lock().unwrap();
     assert!(
         requests
@@ -192,7 +190,7 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
             }) && !body["messages"].as_array().unwrap().iter().any(|message| {
                 message["content"]
                     .as_str()
-                    .is_some_and(|text| text.starts_with("<harness>\nSPAN MEMORY BRANCH"))
+                    .is_some_and(|text| text.starts_with("This chat has grown long"))
             })
         })
         .collect();
@@ -203,7 +201,7 @@ async fn delegated_native_result_tool_run_crosses_pressure_and_completes_after_a
             body["messages"].as_array().unwrap().iter().any(|message| {
                 message["content"]
                     .as_str()
-                    .is_some_and(|text| text.starts_with("<harness>\nSPAN MEMORY BRANCH"))
+                    .is_some_and(|text| text.starts_with("This chat has grown long"))
             })
         })
         .collect();

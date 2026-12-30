@@ -48,14 +48,14 @@ fn summary_prompt_substitutes_episode_values_and_optional_blocks() {
         archive_tokens: 750,
         archive: "### Auth\n- old rule [E1, messages 2-3]".into(),
     };
-    let rendered = fork_requests::summary_instructions(&input);
+    let rendered = fork_requests::summary_instructions(&input, None);
     for expected in [
         "Messages 10-20 are leaving the live context",
         "- (message 10) Fix auth",
-        "Write episode 3, at most about 1500 tokens",
+        "Progress report 3, at most about 1500 tokens",
         "The request at message 20 is still being worked on",
         "at most about 300 tokens",
-        "The list so far:\n- never push",
+        "List so far:\n- never push",
         "3. Episodes 1-2 leave the context now",
         "at most about 750 tokens",
         "The index so far:\n### Auth\n- old rule [E1, messages 2-3]",
@@ -67,6 +67,8 @@ fn summary_prompt_substitutes_episode_values_and_optional_blocks() {
         assert!(rendered.contains(expected), "missing {expected}");
     }
     for placeholder in [
+        "{opening}",
+        "{numbers}",
         "{first}",
         "{last}",
         "{users}",
@@ -103,10 +105,10 @@ fn summary_prompt_omits_archive_and_running_blocks_when_not_needed() {
         archive_tokens: 1050,
         archive: String::new(),
     };
-    let rendered = fork_requests::summary_instructions(&input);
+    let rendered = fork_requests::summary_instructions(&input, None);
     assert!(rendered.contains("What the user typed in this part"));
     assert!(rendered.contains("\n(none)\n"));
-    assert!(rendered.contains("The list so far:\n(empty)\n"));
+    assert!(rendered.contains("List so far:\n(empty)\n"));
     assert!(!rendered.contains("still being worked on"));
     assert!(!rendered.contains("leave the context now"));
     assert!(!rendered.contains("=== ARCHIVE ==="));

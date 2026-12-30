@@ -70,7 +70,7 @@ async fn invalid_free_reply_retries_paid_with_full_fork_shape_and_preserves_main
     let f = fixture(vec![
         reply("main warm"),
         reply("\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"poll\">{\"handle\":\"process:pending\"}</｜DSML｜ invoke>\n</｜DSML｜ calls>"),
-        reply("Failure remains [source-t]. Open: repair."),
+        reply("# Repair\nFailure remains [source-t]. Open: repair."),
         reply("main continues"),
     ])
     .await?;
@@ -87,7 +87,10 @@ async fn invalid_free_reply_retries_paid_with_full_fork_shape_and_preserves_main
     let res = models(reg.clone(), None)?
         .summarize_fork(input(), fork(reg.clone(), original.clone()))
         .await?;
-    assert_eq!(res.summary, "Failure remains [source-t]. Open: repair.");
+    assert_eq!(
+        res.summary,
+        "# Repair\nFailure remains [source-t]. Open: repair."
+    );
     assert_eq!(
         (
             res.usage.input_tokens,
@@ -121,7 +124,7 @@ async fn invalid_free_reply_retries_paid_with_full_fork_shape_and_preserves_main
 async fn paid_route_recomputes_its_own_native_source_mapping() -> Result<()> {
     let f = fixture(vec![
         reply("<tool_call>invalid</tool_call>"),
-        reply("Recorded [source-a]. Open: none."),
+        reply("# Paid\nRecorded [source-a]. Open: none."),
     ])
     .await?;
     let prov = f.registry.route("opencode/flash").1;
@@ -141,7 +144,7 @@ async fn paid_route_recomputes_its_own_native_source_mapping() -> Result<()> {
     assert_eq!(rows.len(), 2);
     for idx in 0..2 {
         let msgs = rows[idx].1["messages"].as_array().unwrap();
-        let ctrl = msgs[msgs.len() - 2]["content"].as_str().unwrap();
+        let ctrl = msgs.last().unwrap()["content"].as_str().unwrap();
         assert!(
             ctrl.contains("Numbers of these messages:\n0 user\n1 assistant: js\n2 result")
                 && rows[idx].1.to_string().contains("MIDDLE_EXACT_FAILURE")

@@ -71,45 +71,22 @@ pub(super) async fn summarize_fork_attempt(
     } else {
         String::new()
     };
-    let mut control = format!(
-        "SPAN MEMORY BRANCH (host control, not a source event or user request). Write span memory; do not continue the workspace task.\nSummarize messages {}-{} of the chat, the ones after the memory that are not summarized yet; earlier text is background only. Cite messages by number, never by a position or an id.\n{}",
-        prompt.first,
-        prompt.last,
-        delivery.instruction()
-    );
-    if !numbers.is_empty() {
-        control.push('\n');
-        control.push_str(&numbers);
-    }
-    control.push_str("\n\n");
-    control.push_str(&summary_instructions(prompt));
-    let return_control = format!(
-        "HOST SUMMARY RETURN CONTROL (not a user request). Return the summary of messages {}-{} now. {}",
-        prompt.first,
-        prompt.last,
-        delivery.instruction()
-    );
-    // The return control is host-generated, not a typed request: a Generated
-    // user message keeps the captured open tool loop open, so providers that
-    // replay reasoning per loop send the same prefix as the main request.
-    for (role, origin, content) in [
-        (Role::System, None, control),
-        (Role::User, Some(MessageOrigin::Generated), return_control),
-    ] {
-        request.messages.push(Message {
-            id: String::new(),
-            session_id: session_id.to_owned(),
-            role,
-            origin,
-            content: bubblepaw_core::text_blocks(content),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            provider_state: None,
-            is_error: false,
-            created_at: String::new(),
-            ..Default::default()
-        });
-    }
+    // One host-generated user message: not a typed request, so it keeps the
+    // captured open tool loop open (providers that replay reasoning per loop send
+    // the same prefix as the main request), and it goes out unwrapped.
+    request.messages.push(Message {
+        id: String::new(),
+        session_id: session_id.to_owned(),
+        role: Role::User,
+        origin: Some(MessageOrigin::Generated),
+        content: bubblepaw_core::text_blocks(summary_instructions(prompt, Some(&numbers))),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        provider_state: None,
+        is_error: false,
+        created_at: String::new(),
+        ..Default::default()
+    });
     // The summary target is prose guidance, not a hard combined thinking/text
     // ceiling. Preserve the main allowance unless the summary role sets one.
     let (roles, _) = models.current_models();
@@ -145,8 +122,8 @@ pub(super) async fn summarize_fork_attempt(
         .into_iter()
         .filter(|index| *index < fork_point)
         .collect::<Vec<_>>();
-    // The summary control stays as measured: system plus return control after
-    // the parent prefix, with the parent's cold and previous-tail breakpoints.
+    // The summary request follows the parent prefix, with the parent's cold and
+    // previous-tail breakpoints.
     let (response, usage) = dispatch_fork(
         models,
         fork,
@@ -216,8 +193,9 @@ pub(super) struct ForkCall<'a> {
 /// Send a fork of the parent prefix. The fork keeps the parent's tools so the
 /// prefix stays byte-identical; a tool call is answered with an error result that
 /// asks for plain text and retried once, and a second tool call fails as
-/// `tool_call_returned`. A missing text answer, or a summary missing the list
-/// when the user typed in the span, has one recovery retry.
+/// `tool_call_returned`. A missing text answer has one recovery retry. Text
+/// without a report (`report_start`, and the list after it when the user typed in the
+/// span) fails as `no_report`; text before the report is dropped.
 /// Usage covers every attempt; each attempt is measured against the prompt cache.
 pub(super) async fn dispatch_fork(
     models: &HttpEpisodeModels,
@@ -241,7 +219,6 @@ pub(super) async fn dispatch_fork(
     let mut usage = Usage::default();
     let mut tool_retry_used = false;
     let mut empty_retry_used = false;
-    let mut missing_list_first: Option<ModelResponse> = None;
     loop {
         let sent =
             models
@@ -310,14 +287,22 @@ pub(super) async fn dispatch_fork(
         let delivered = response
             .as_mut()
             .is_ok_and(|response| delivery.extract(response));
+        // An empty answer is left to the retry and the `empty_output` check.
+        let reported = response.as_mut().is_ok_and(|response| {
+            if !delivered || response.text.trim().is_empty() {
+                return true;
+            }
+            let Some(at) = report_start(&response.text) else {
+                return false;
+            };
+            response.text.drain(..at);
+            !require_list || response.text.contains("=== STILL APPLIES ===")
+        });
         let accepted = delivered
-            && response.as_ref().is_ok_and(|response| {
-                response.tool_calls.is_empty()
-                    && valid(&response.text)
-                    && (empty_retry_used
-                        || !require_list
-                        || response.text.contains("=== STILL APPLIES ==="))
-            });
+            && reported
+            && response
+                .as_ref()
+                .is_ok_and(|response| response.tool_calls.is_empty() && valid(&response.text));
         trace_call(
             models.trace.as_ref(),
             kind,
@@ -328,33 +313,24 @@ pub(super) async fn dispatch_fork(
             cache_outcome.as_ref().map(|outcome| outcome.metrics()),
         );
         let response = response.map_err(|error| with_episode_usage(error, usage.clone()))?;
-        if delivered && let Some(first) = missing_list_first.take() {
-            if response.text.trim().is_empty() {
-                return Ok((first, usage));
+        if delivered {
+            if !reported {
+                return Err(models.output_failure(
+                    kind,
+                    session,
+                    model,
+                    ("no_report", None),
+                    attempt,
+                    usage,
+                ));
             }
-            return Ok((response, usage));
-        } else if delivered {
-            if response.text.trim().is_empty() {
-                if empty_retry_used {
-                    return Ok((response, usage));
-                }
-                empty_retry_used = true;
-                request
-                    .messages
-                    .push(super::chat_requests::empty_summary_retry(session));
-            } else if require_list
-                && !response.text.contains("=== STILL APPLIES ===")
-                && !empty_retry_used
-            {
-                empty_retry_used = true;
-                request.messages.push(assistant_reply(session, &response));
-                request
-                    .messages
-                    .push(super::chat_requests::missing_list_retry(session));
-                missing_list_first = Some(response);
-            } else {
+            if !response.text.trim().is_empty() || empty_retry_used {
                 return Ok((response, usage));
             }
+            empty_retry_used = true;
+            request
+                .messages
+                .push(super::chat_requests::empty_summary_retry(session));
         } else if tool_retry_used {
             return Err(models.output_failure(
                 kind,
@@ -370,22 +346,6 @@ pub(super) async fn dispatch_fork(
         }
         admission::admit_fork(models, fork, session, &request)
             .map_err(|error| with_episode_usage(error, usage.clone()))?;
-    }
-}
-
-fn assistant_reply(session: &str, response: &ModelResponse) -> Message {
-    Message {
-        id: String::new(),
-        session_id: session.to_owned(),
-        role: Role::Assistant,
-        origin: None,
-        content: bubblepaw_core::reply_blocks(&response.thinking, &response.text),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        provider_state: response.provider_state.clone(),
-        is_error: false,
-        created_at: String::new(),
-        ..Default::default()
     }
 }
 
@@ -420,6 +380,18 @@ fn refuse_tool_calls(request: &mut ModelRequest, session: &str, response: ModelR
         });
     }
 }
-pub(super) fn summary_instructions(input: &SummaryInput) -> String {
-    crate::lcm::render_summary_prompt(input)
+/// Where the report begins: at the first line that starts with `# `.
+pub(super) fn report_start(text: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("# ") {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
+pub(super) fn summary_instructions(input: &SummaryInput, chat_numbers: Option<&str>) -> String {
+    crate::lcm::render_summary_prompt(input, chat_numbers)
 }

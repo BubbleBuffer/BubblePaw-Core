@@ -114,12 +114,6 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
             serde_json::to_vec(&branch["messages"].as_array().unwrap()[..prefix.len()])?,
             serde_json::to_vec(prefix)?
         );
-        let control = branch["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap();
-        assert!(control.contains(
-            "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text."
-        ));
         let numbers = branch["messages"][prefix.len()]["content"]
             .as_str()
             .unwrap();

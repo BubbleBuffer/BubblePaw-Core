@@ -126,24 +126,13 @@ async fn fork_reads_the_cache(
     report("main call 2", model, second.usage.as_ref());
     let cut = main.messages.len();
     let mut fork = main;
-    let instruction = "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text.";
     let mut control = message(
         "",
-        Role::System,
-        &format!(
-            "SPAN MEMORY BRANCH (host control, not a source event or user request). Write span memory; do not continue the workspace task.\nSummarize messages 0-2 of the chat, the ones after the memory that are not summarized yet; earlier text is background only. Cite messages by number, never by a position or an id.\n{instruction}\nNumbers of these messages:\n0 user\n1 assistant: add\n2 result"
-        ),
-    );
-    control.origin = None;
-    let mut ret = message(
-        "",
         Role::User,
-        &format!(
-            "HOST SUMMARY RETURN CONTROL (not a user request). Return the summary of messages 0-2 now. {instruction}"
-        ),
+        "This chat has grown long, so messages 0-2 leave your context after this reply. Write a progress report on the work in them, as plain text without tool calls.",
     );
-    ret.origin = Some(MessageOrigin::Generated);
-    fork.messages.extend([control, ret]);
+    control.origin = Some(MessageOrigin::Generated);
+    fork.messages.push(control);
     fork.session_id.clear();
     fork.cache_tiers = Some(CacheTiers {
         cold_end: None,

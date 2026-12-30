@@ -71,7 +71,7 @@ impl Provider for Script {
         _: CancellationToken,
     ) -> Result<ModelResponse> {
         self.0.lock().unwrap().push(request);
-        Ok(reply("Acknowledged."))
+        Ok(reply("# Acknowledged\nRecorded."))
     }
 }
 

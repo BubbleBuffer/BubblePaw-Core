@@ -16,11 +16,6 @@ impl ForkDelivery {
         }
     }
 
-    pub fn instruction(self) -> String {
-        "No tools run in this branch. Do not call any tool, not even submit_result, call_tool or js: answer with the summary itself, as plain text."
-            .into()
-    }
-
     /// Consume exactly one branch-local delivery call. Everything else stays a
     /// tool call and follows the ordinary refusal/retry path, without execution.
     pub fn extract(self, response: &mut ModelResponse) -> bool {
