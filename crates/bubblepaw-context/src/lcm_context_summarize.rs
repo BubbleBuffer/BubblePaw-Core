@@ -171,13 +171,13 @@ impl LcmContext {
         Ok(summary)
     }
 
-    /// The report of a fork cut at the span end, with the input it was asked from.
+    /// The report of a fork cut at the span end, with what it was asked from.
     async fn summarize_forked(
         &self,
         req: &SpanRequest<'_>,
         cut: usize,
         (fork, cold): (EpisodeFork, Vec<usize>),
-    ) -> Result<(SummaryInput, SummaryResult)> {
+    ) -> Result<((SummaryInput, EpisodeFork), SummaryResult)> {
         // The request for the list takes the typed messages whole.
         let input = req.build_input(cut, String::new(), None)?;
         self.models
@@ -187,10 +187,10 @@ impl LcmContext {
                 req.session,
                 req.config.timeout,
                 req.cancellation,
-                self.models.summarize_fork(input.clone(), fork),
+                self.models.summarize_fork(input.clone(), fork.clone()),
             )
             .await?;
-        Ok((input, report))
+        Ok(((input, fork), report))
     }
 
     /// The cut, its summary, and the note on the open work with the number of the
@@ -199,10 +199,10 @@ impl LcmContext {
         &self,
         req: &SpanRequest<'_>,
     ) -> Result<(usize, SummaryResult, Option<(usize, String)>)> {
-        let (cut, input, mut summary) = self.report_span(req).await?;
+        let (cut, forked, mut summary) = self.report_span(req).await?;
         // The list and the index follow a forked report in requests of their own,
         // whose failure fails the summary like that of a fresh one.
-        if let Some(input) = input {
+        if let Some((input, fork)) = forked {
             // Each of them has the time of one request.
             let requests = [Record::Index, Record::List]
                 .into_iter()
@@ -213,7 +213,7 @@ impl LcmContext {
                     req.session,
                     req.config.timeout * requests.max(1) as u32,
                     req.cancellation,
-                    self.models.complete_report(input, summary),
+                    self.models.complete_report(input, fork, summary),
                 )
                 .await?;
         }
@@ -285,12 +285,13 @@ impl LcmContext {
         .await
     }
 
-    /// The cut and its summary. A forked report comes with its input, because the
-    /// list and the index are still to be added; a fresh summary holds them.
+    /// The cut and its summary. A forked report comes with what it was asked from,
+    /// because the list and the index are still to be added; a fresh summary holds
+    /// them.
     async fn report_span(
         &self,
         req: &SpanRequest<'_>,
-    ) -> Result<(usize, Option<SummaryInput>, SummaryResult)> {
+    ) -> Result<(usize, Option<(SummaryInput, EpisodeFork)>, SummaryResult)> {
         let span_tokens: usize = req.counts[req.prev_end..req.initial_cut].iter().sum();
         let policy = req.config.lcm.summary_input;
         if policy == EpisodeSummaryInput::Episode {

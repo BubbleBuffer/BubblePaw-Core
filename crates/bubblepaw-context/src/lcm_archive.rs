@@ -101,6 +101,18 @@ fn marker(line: &str) -> Option<Marker> {
     Some(Marker::Archive(digits.parse().unwrap_or(0)))
 }
 
+/// `text` with every line quoted that would read as the start of a stored section.
+pub fn quote_markers(text: &str) -> String {
+    let lines: Vec<_> = text
+        .lines()
+        .map(|line| match marker(line) {
+            Some(_) => format!("> {line}"),
+            None => line.to_owned(),
+        })
+        .collect();
+    lines.join("\n")
+}
+
 /// The text without a code fence around all of it.
 pub fn strip_fence(text: &str) -> &str {
     let trimmed = text.trim();

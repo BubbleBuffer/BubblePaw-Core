@@ -86,11 +86,12 @@ pub trait EpisodeModels: Send + Sync {
     }
 
     /// Completes a forked report with the list and the index, each in a request of
-    /// its own when it can change. The default is for adapters whose fork summary
+    /// its own when it can change. `fork` is the one that wrote the report. The default is for adapters whose fork summary
     /// already carries them.
     async fn complete_report(
         &self,
         _input: SummaryInput,
+        _fork: EpisodeFork,
         report: SummaryResult,
     ) -> Result<SummaryResult> {
         Ok(report)

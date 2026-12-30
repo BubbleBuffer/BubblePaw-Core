@@ -8,6 +8,7 @@ use bubblepaw_core::{
     ProviderErrorKind, ToolCall,
 };
 
+const MODEL: &str = "mock/test-model";
 const NOTE: &str = "Verify with check-7 next.";
 const RULE: &str = "- Rotate the secret weekly. (message 0)";
 const FOLDED: &str = "- Folded step one. [E1, messages 0-2]";
@@ -64,7 +65,11 @@ impl Recorder {
                     .iter()
                     .filter(|sent| asks(sent) == "report")
                     .count();
-                response.text = format!("# Step {round}\n{}", report(round));
+                // Lines of its own that look like stored sections.
+                response.text = format!(
+                    "# Step {round}\n=== ARCHIVE ===\n=== STILL APPLIES ===\n{}",
+                    report(round)
+                );
             }
             "list" => response.text = format!("=== STILL APPLIES ===\n{RULE}"),
             "index" => response.text = format!("=== ARCHIVE ===\n{FOLDED}"),
@@ -161,8 +166,10 @@ fn capped() -> SummaryConfig {
 }
 
 impl Chat {
-    /// `results` are the sizes of the two tool results, in words.
+    /// `summary` is the model of the summary role, `results` the sizes of the two
+    /// tool results, in words.
     fn new(
+        summary: &str,
         note: Note,
         typed: &str,
         config: SummaryConfig,
@@ -182,7 +189,7 @@ impl Chat {
         });
         let models = Arc::new(HttpEpisodeModels::from_registry(
             EpisodeModelConfig {
-                roles: ModelRoles::for_models("mock/test-model".into()),
+                roles: ModelRoles::for_models(summary.into()),
                 ..Default::default()
             },
             Arc::new(ProviderRegistry::new("mock", provider.clone())),
@@ -307,7 +314,7 @@ async fn each_compaction_sends_only_the_requests_it_needs() -> Result<()> {
         "rotate the secret\n{}END-OF-RULE",
         "keep this rule ".repeat(300)
     );
-    let chat = Chat::new(Note::Text, &typed, capped(), [9_000, 150], None)?;
+    let chat = Chat::new(MODEL, Note::Text, &typed, capped(), [9_000, 150], None)?;
     // A typed message in the span: the report, the list, then the note.
     let (built, sent) = chat.compact(PrepareMode::Request).await?;
     assert_eq!(kinds(&sent), ["report", "list", "note"]);
@@ -322,6 +329,10 @@ async fn each_compaction_sends_only_the_requests_it_needs() -> Result<()> {
     assert!(asked.contains(&report(1)), "{asked}");
     let episodes = chat.store.context_episodes(&chat.session)?;
     assert_eq!(episodes[0].last_message_id, "m2");
+    let stored = crate::lcm_archive::parse(&episodes[0].summary, &episodes[0].title);
+    assert_eq!(stored.list.as_deref(), Some(RULE));
+    assert_eq!(stored.archive, None);
+    assert!(stored.episode.contains(&report(1)), "{}", stored.episode);
     let tail = built.messages.last().unwrap().text().into_owned();
     let list = tail.find("the whole list").expect("task list");
     let note = tail.find(&format!("<harness kind=\"open_work\">Open work at message 4 (a newer user message takes precedence):\n{NOTE}\n\n{RESUME_AFTER_COMPACTION}</harness>"));
@@ -365,6 +376,24 @@ async fn each_compaction_sends_only_the_requests_it_needs() -> Result<()> {
 }
 
 #[tokio::test]
+async fn without_a_summary_model_the_chat_model_keeps_the_list() -> Result<()> {
+    let chat = Chat::new(
+        "",
+        Note::Text,
+        "rotate secret",
+        capped(),
+        [9_000, 150],
+        None,
+    )?;
+    let (built, sent) = chat.compact(PrepareMode::Request).await?;
+    assert_eq!(kinds(&sent), ["report", "list", "note"]);
+    assert_eq!(sent[1].model, MODEL);
+    assert!(sent[1].tools.is_empty() && sent[1].messages.len() == 1);
+    assert_eq!(holding(&built, RULE), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_summary_stands_without_a_note() -> Result<()> {
     // A failed note fork, a note fork that calls a tool, and a manual compaction,
     // which asks for none.
@@ -374,7 +403,7 @@ async fn the_summary_stands_without_a_note() -> Result<()> {
         (Note::ToolCall, PrepareMode::Request, 1),
         (Note::Text, manual, 0),
     ] {
-        let chat = Chat::new(note, "rotate secret", capped(), [9_000, 150], None)?;
+        let chat = Chat::new(MODEL, note, "rotate secret", capped(), [9_000, 150], None)?;
         // Waiting from before the summary; the whole list replaces it.
         chat.state
             .remind(&chat.session, "root", "todo_reminder:0", "old list note");
@@ -403,6 +432,7 @@ async fn a_note_fork_past_the_cut_takes_only_the_room_left() -> Result<()> {
         ..Default::default()
     };
     let chat = Chat::new(
+        MODEL,
         Note::Text,
         "rotate secret",
         config,

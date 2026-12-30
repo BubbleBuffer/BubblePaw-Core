@@ -22,15 +22,16 @@ pub(super) fn empty_summary_retry(session: &str) -> Message {
 
 impl HttpEpisodeModels {
     /// One side request on the summary role. A reply that `accept` rejects counts
-    /// as invalid output, with the same retries.
+    /// as invalid output, with the same retries. When the role has no available
+    /// model, the model of `captured` answers, through that fork's provider.
     pub(super) async fn chat(
         &self,
         kind: &str,
         session: &str,
-        system: String,
-        user: String,
+        (system, user): (String, String),
         reason: Option<&str>,
         accept: &(dyn Fn(&str) -> bool + Sync),
+        captured: Option<&EpisodeFork>,
     ) -> Result<ChatResult> {
         let (roles, registry) = self.current_models();
         let role = &roles.summary;
@@ -48,12 +49,14 @@ impl HttpEpisodeModels {
                 candidates.push(main);
             }
         }
+        candidates.retain(|candidate| registry.llm_available(candidate));
+        let captured = captured.filter(|_| candidates.is_empty());
+        if let Some(fork) = captured {
+            candidates.push(fork.request.model.clone());
+        }
         let mut total = Usage::default();
         let mut last_error = None;
         for candidate in &candidates {
-            if !registry.llm_available(candidate) {
-                continue;
-            }
             'output_attempts: for output_attempt in 1..=role.repeats.unwrap_or(1) {
                 let model = registry.route(candidate).2;
                 let request = ModelRequest {
@@ -88,14 +91,24 @@ impl HttpEpisodeModels {
                     let sent =
                         self.context_route
                             .build_side(request.clone(), session, kind, reason);
-                    let response = registry
-                        .generate_auxiliary(
-                            sent,
-                            CancellationToken::new(),
-                            false,
-                            self.config.retry_base_delay,
-                        )
-                        .await;
+                    let cancellation = CancellationToken::new();
+                    let response = match captured {
+                        Some(fork) => {
+                            fork.provider
+                                .generate(sent, Arc::new(|_| {}), cancellation)
+                                .await
+                        }
+                        None => {
+                            registry
+                                .generate_auxiliary(
+                                    sent,
+                                    cancellation,
+                                    false,
+                                    self.config.retry_base_delay,
+                                )
+                                .await
+                        }
+                    };
                     if let Ok(response) = &response {
                         self.context_route
                             .finish_response(session, kind, &model, response);

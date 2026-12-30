@@ -112,10 +112,12 @@ one reply. A compaction that forks sends up to four small requests instead
    so far, the typed messages in full and the report. The index is asked only if episodes
    leave the context: its request holds the index so far and the leaving episodes in full,
    each under the source its lines name. Both use the summary role's models and the retry
-   rules of the fresh request. A reply that lacks its part, or leaves it empty, counts as
-   a failed request, so the stored list and index are never replaced by nothing. If a
-   request still fails, the summary fails like a failed fresh summary. A record that is
-   not asked about stays as stored.
+   rules of the fresh request; when the role has no available model, they go to the
+   chat's model through the provider of the report fork. A reply that lacks its part, or
+   leaves it empty, counts as a failed request, so the stored list and index are never
+   replaced by nothing. If a request still fails, the summary fails like a failed fresh
+   summary. A record that is not asked about stays as stored. Report lines
+   that would read as the start of a stored section are stored quoted.
 3. **Note.** Once the summary is complete, a fork at the end of the chat asks for a short
    plain-text note on the open work: what to edit next, what is verified, what remains
    and the next step. It is sent only while the latest turn is still open (it has an
