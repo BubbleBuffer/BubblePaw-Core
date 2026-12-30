@@ -18,17 +18,18 @@ import { replayContent, replayInput } from "./replay-state.js";
 export const MCP_SERVER_NAME = "bubblepaw";
 export const MCP_TOOL_PREFIX = `mcp__${MCP_SERVER_NAME}__`;
 
-/** The name Claude Code sees for a served tool. */
-export function sdkToolName(name: string): string {
-	return `${MCP_TOOL_PREFIX}${name}`;
+/** Tools carry their BubblePaw name in Claude Code too (CC_CHILD_ENV turns its
+ *  prefix off), so the names in the system prompt are the ones the model can call.
+ *  Chats from before that hold prefixed names; this takes the prefix off. */
+export function plainToolName(name: string): string {
+	return name.startsWith(MCP_TOOL_PREFIX) ? name.slice(MCP_TOOL_PREFIX.length) : name;
 }
 
-/** A served tool name back to the BubblePaw name, or undefined for anything we do
- *  not serve (pcb's piToolNameFor: with `tools: []` any other name is the model
- *  hallucinating a builtin, which Claude Code rejects and retries itself). */
+/** The served tool a call names, or undefined for anything we do not serve (pcb's
+ *  piToolNameFor: with `tools: []` any other name is the model hallucinating a
+ *  builtin, which Claude Code rejects and retries itself). */
 export function bubblepawToolName(sdkName: string, served: ReadonlySet<string>): string | undefined {
-	if (!sdkName.startsWith(MCP_TOOL_PREFIX)) return undefined;
-	const name = sdkName.slice(MCP_TOOL_PREFIX.length);
+	const name = plainToolName(sdkName);
 	return served.has(name) ? name : undefined;
 }
 
@@ -96,7 +97,7 @@ export function convertMessages(messages: readonly Message[], model?: string): {
 			if (native) {
 				for (const block of blocks) if (block.type === "tool_use") {
 					block.id = sanitizeToolId(block.id, sanitizedIds);
-					if (!block.name.startsWith(MCP_TOOL_PREFIX)) block.name = sdkToolName(block.name);
+					block.name = plainToolName(block.name);
 				}
 			} else {
 				if (msg.content) blocks.push({ type: "text", text: msg.content });
@@ -104,7 +105,7 @@ export function convertMessages(messages: readonly Message[], model?: string): {
 					blocks.push({
 						type: "tool_use",
 						id: sanitizeToolId(call.id, sanitizedIds),
-						name: sdkToolName(call.name),
+						name: call.name,
 						input: replayInput(call.arguments),
 					});
 				}

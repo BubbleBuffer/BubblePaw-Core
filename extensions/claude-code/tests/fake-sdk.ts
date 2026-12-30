@@ -128,7 +128,7 @@ export function fakeQuery(scripts: FakeScript[]) {
 				const blocks: any[] = structuredClone(turn.blocks ?? []);
 				if (!turn.blocks) {
 					if (turn.text) blocks.push({ type: "text", text: turn.text });
-					for (const tool of turn.tools ?? []) blocks.push({ type: "tool_use", id: tool.id, name: `mcp__bubblepaw__${tool.name}`, input: tool.input });
+					for (const tool of turn.tools ?? []) blocks.push({ type: "tool_use", id: tool.id, name: tool.name, input: tool.input });
 				}
 				if (turn.nonStreaming) {
 					yield { type: "assistant", session_id: script.sessionId, message: { id, model, content: blocks, ...(usage ? { usage } : {}) } };
