@@ -329,7 +329,7 @@ async fn each_compaction_sends_only_the_requests_it_needs() -> Result<()> {
     assert!(asked.contains(&report(1)), "{asked}");
     let episodes = chat.store.context_episodes(&chat.session)?;
     assert_eq!(episodes[0].last_message_id, "m2");
-    let stored = crate::lcm_archive::parse(&episodes[0].summary, &episodes[0].title);
+    let stored = bubblepaw_context::lcm_archive::parse(&episodes[0].summary, &episodes[0].title);
     assert_eq!(stored.list.as_deref(), Some(RULE));
     assert_eq!(stored.archive, None);
     assert!(stored.episode.contains(&report(1)), "{}", stored.episode);
