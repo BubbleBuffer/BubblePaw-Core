@@ -14,7 +14,7 @@ use std::{collections::HashSet, path::Path, time::Duration};
 pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
 
 pub use crate::lcm_prompt::{
-    SUMMARY_PROMPT, render_memory_prompt, render_note_prompt, render_report_prompt,
+    SUMMARY_PROMPT, render_note_prompt, render_record_prompt, render_report_prompt,
     render_summary_prompt,
 };
 

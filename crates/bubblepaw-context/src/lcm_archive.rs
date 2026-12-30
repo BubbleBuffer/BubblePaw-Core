@@ -122,35 +122,43 @@ pub fn strip_fence(text: &str) -> &str {
     }
 }
 
-/// The blocks of a reply about the list and the index: what was asked for, without
-/// a preface or a part nobody asked for. `None` when an asked part is missing or
-/// empty, so that it never replaces what is stored with nothing.
-pub fn memory_reply(text: &str, list_asked: bool, index_asked: bool) -> Option<String> {
-    let (mut index, mut list, mut part) = (Vec::new(), Vec::new(), None);
+/// What the summary keeps up to date beside the episodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    /// The index of the episodes that left the context.
+    Index,
+    /// What the user said that still applies.
+    List,
+}
+
+/// The block of a reply to the request for `record`, without a preface or another
+/// part. `None` when the part is missing or empty, so that it never replaces what
+/// is stored with nothing.
+pub fn record_reply(text: &str, record: Record) -> Option<String> {
+    let (mut lines, mut part) = (Vec::new(), None);
     for line in strip_fence(text).lines() {
-        match (marker(line), &part) {
-            (Some(found), _) => part = Some(found),
-            (None, Some(Marker::Archive(_))) => index.push(line),
-            (None, Some(Marker::List)) => list.push(line),
-            (None, None) => {}
+        match marker(line) {
+            Some(found) => part = Some(found),
+            None => {
+                let wanted = match record {
+                    Record::Index => matches!(part, Some(Marker::Archive(_))),
+                    Record::List => matches!(part, Some(Marker::List)),
+                };
+                if wanted {
+                    lines.push(line);
+                }
+            }
         }
     }
-    let filled = |lines: Vec<&str>| {
-        let text = lines.join("\n").trim().to_owned();
-        (!text.is_empty()).then_some(text)
-    };
-    let mut blocks = String::new();
-    if index_asked {
-        // Unlike the list, the index has no `unchanged`: episodes were leaving.
-        let index = filled(index).filter(|index| !is_unchanged(index))?;
-        blocks = format!("=== ARCHIVE ===\n{index}\n\n");
+    let body = lines.join("\n").trim().to_owned();
+    // Unlike the list, the index has no `unchanged`: episodes were leaving.
+    if body.is_empty() || record == Record::Index && is_unchanged(&body) {
+        return None;
     }
-    let list = if list_asked {
-        filled(list)?
-    } else {
-        "unchanged".to_owned()
-    };
-    Some(format!("{blocks}=== STILL APPLIES ===\n{list}"))
+    Some(match record {
+        Record::Index => format!("=== ARCHIVE ===\n{body}"),
+        Record::List => format!("=== STILL APPLIES ===\n{body}"),
+    })
 }
 
 fn split_title(body: &str, stored_title: &str) -> (String, String) {

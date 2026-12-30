@@ -1,4 +1,5 @@
 //! Summary model trait, request/response types, and output validation.
+use crate::lcm_archive::Record;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use bubblepaw_core::{ModelRequest, Provider, Usage};
@@ -40,10 +41,13 @@ impl SummaryInput {
         (!users.is_empty() && users != "(none)").then_some(users)
     }
 
-    /// Whether the list or the index can change: the user typed in the span, or
-    /// episodes leave the context now.
-    pub fn memory_can_change(&self) -> bool {
-        self.typed_users().is_some() || !self.leaving.trim().is_empty()
+    /// Whether `record` can change: the list after typed messages in the span,
+    /// the index when episodes leave the context now.
+    pub fn can_change(&self, record: Record) -> bool {
+        match record {
+            Record::List => self.typed_users().is_some(),
+            Record::Index => !self.leaving.trim().is_empty(),
+        }
     }
 }
 
@@ -81,8 +85,8 @@ pub trait EpisodeModels: Send + Sync {
         true
     }
 
-    /// Completes a forked report with the list and the index, in a request of its
-    /// own when they can change. The default is for adapters whose fork summary
+    /// Completes a forked report with the list and the index, each in a request of
+    /// its own when it can change. The default is for adapters whose fork summary
     /// already carries them.
     async fn complete_report(
         &self,

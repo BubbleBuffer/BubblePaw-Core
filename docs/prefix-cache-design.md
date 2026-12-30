@@ -355,7 +355,7 @@ Call sites:
   message has Generated origin, so it does not close the captured request's open tool
   loop: under the default `tool_loop` reasoning replay the fork replays the same loop
   reasoning as the main request and the wire prefix stays byte-identical.
-- **List and index update** after a forked report stays fresh: it does not carry the chat.
+- **List and index updates** after a forked report stay fresh: they do not carry the chat.
 - **Chapter worker** forks the latest confirmed main capture cut at or extended
   to the chapter's last message (`SummarizingContext::chapter_fork`) with the
   chapter prompt and input as a `chapter_task` reminder, only when the first
@@ -370,7 +370,7 @@ declared, so its miss is never unexplained. The reason is explicit or derived
 from the parent's last request: `side_call_no_capture` (no parent or no confirmed
 capture), `side_call_other_model`, `side_call_settings` (reasoning effort or
 output limit differ), `side_call_episode_input` (a request built without the chat:
-episode-only input, or the list and index update) or
+episode-only input, or a list or index update) or
 `side_call_unforked` (matches the parent but is not forked, for example a
 classical summary, or a chapter fork refused for an unsupported protocol or the
 byte limit). Dedicated decision APIs are unchanged.
@@ -599,7 +599,7 @@ input. `"fork"` requires the fork and fails on an unsupported provider;
 The fork uses the captured main model/route and its generation settings, rather
 than migrating the request to another model in `roles.summary`. That role still
 controls the optional summary output allowance and configured repeats, and runs the
-list and index update. Full-fork
+list and index updates. Full-fork
 route retries start from the captured successful main route and only its explicit
 provider fallbacks; every candidate retains the full-fork request shape.
 The semantic summary length target stays prompt guidance; it is not converted

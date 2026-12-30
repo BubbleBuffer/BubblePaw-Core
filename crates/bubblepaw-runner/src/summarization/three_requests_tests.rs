@@ -1,6 +1,6 @@
-//! The three small requests of a compaction: the report from a fork cut at the
-//! span end, the list and the index without the chat, and the note on the open
-//! work from a fork at the end of the chat.
+//! The small requests of a compaction: the report from a fork cut at the span
+//! end, the list and the index without the chat, and the note on the open work
+//! from a fork at the end of the chat.
 use super::*;
 use crate::lcm::RESUME_AFTER_COMPACTION;
 use bubblepaw_core::{
@@ -32,8 +32,10 @@ fn asks(request: &ModelRequest) -> &'static str {
         .last()
         .map(|message| message.text().into_owned())
         .unwrap_or_default();
-    if request.system_prompt.starts_with("You keep two records") {
+    if request.system_prompt.starts_with("You keep the list") {
         "list"
+    } else if request.system_prompt.starts_with("You keep the index") {
+        "index"
     } else if task.starts_with("Before messages ") {
         "report"
     } else if task.starts_with("Before the older part of this chat") {
@@ -53,7 +55,6 @@ struct Recorder {
 impl Recorder {
     fn answer(&self, request: ModelRequest) -> Result<ModelResponse> {
         let asked = asks(&request);
-        let system = request.system_prompt.clone();
         let mut requests = self.requests.lock().unwrap();
         requests.push(request);
         let mut response = ModelResponse::default();
@@ -65,16 +66,8 @@ impl Recorder {
                     .count();
                 response.text = format!("# Step {round}\n{}", report(round));
             }
-            "list" => {
-                if system.contains("2. The index") {
-                    response.text = format!("=== ARCHIVE ===\n{FOLDED}\n\n");
-                }
-                if system.contains("1. The list") {
-                    response
-                        .text
-                        .push_str(&format!("=== STILL APPLIES ===\n{RULE}"));
-                }
-            }
+            "list" => response.text = format!("=== STILL APPLIES ===\n{RULE}"),
+            "index" => response.text = format!("=== ARCHIVE ===\n{FOLDED}"),
             "note" => match self.note {
                 Note::Text => response.text = NOTE.into(),
                 Note::Error => {
@@ -324,10 +317,6 @@ async fn each_compaction_sends_only_the_requests_it_needs() -> Result<()> {
         "the report is cut at the span end, the note sees the whole chat"
     );
     assert!(sent[1].tools.is_empty() && sent[1].messages.len() == 1);
-    assert!(
-        sent[1].system_prompt.contains("1. The list")
-            && !sent[1].system_prompt.contains("2. The index")
-    );
     let asked = sent[1].messages[0].text();
     assert!(asked.contains(&typed), "the typed message arrives whole");
     assert!(asked.contains(&report(1)), "{asked}");
@@ -350,14 +339,27 @@ async fn each_compaction_sends_only_the_requests_it_needs() -> Result<()> {
     chat.step("m9", "m10", 9_000)?;
     chat.step("m11", "m12", 150)?;
     let (built, sent) = chat.compact(PrepareMode::Request).await?;
-    assert_eq!(kinds(&sent), ["report", "list", "note"]);
-    assert!(
-        sent[1].system_prompt.contains("2. The index")
-            && !sent[1].system_prompt.contains("1. The list")
-    );
+    assert_eq!(kinds(&sent), ["report", "index", "note"]);
     let asked = sent[1].messages[0].text();
-    assert!(asked.contains(&report(1)), "{asked}");
+    assert!(
+        asked.contains("[E1, messages 0-2]") && asked.contains(&report(1)),
+        "{asked}"
+    );
     assert!(!asked.contains("The list so far") && !asked.contains(&report(3)));
+    assert_eq!((holding(&built, FOLDED), holding(&built, RULE)), (1, 1));
+
+    // Both at once are still two requests.
+    chat.store.append_batch(&[msg(
+        &chat.session,
+        "m13",
+        Role::User,
+        Some(MessageOrigin::Typed),
+        "also pin the version",
+    )])?;
+    chat.step("m14", "m15", 9_000)?;
+    chat.step("m16", "m17", 150)?;
+    let (built, sent) = chat.compact(PrepareMode::Request).await?;
+    assert_eq!(kinds(&sent), ["report", "index", "list", "note"]);
     assert_eq!((holding(&built, FOLDED), holding(&built, RULE)), (1, 1));
     Ok(())
 }

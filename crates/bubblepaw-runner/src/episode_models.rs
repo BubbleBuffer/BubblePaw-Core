@@ -1,7 +1,7 @@
 //! Episode model adapters. Credentials and HTTP payloads never enter the archive or trace.
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
-use bubblepaw_context::lcm_archive::memory_reply;
+use bubblepaw_context::lcm_archive::{Record, record_reply};
 use bubblepaw_core::{
     BranchView, CancellationToken, Message, MessageOrigin, ModelRequest, RequestKind, Role, Usage,
 };
@@ -302,30 +302,32 @@ impl EpisodeModels for HttpEpisodeModels {
         input: SummaryInput,
         mut report: SummaryResult,
     ) -> Result<SummaryResult> {
-        if !input.memory_can_change() {
-            report
-                .summary
-                .push_str("\n\n=== STILL APPLIES ===\nunchanged");
-            return Ok(report);
+        let written = report.summary.clone();
+        let mut blocks = Vec::new();
+        // One after the other: the request log holds one open request per kind.
+        for record in [Record::Index, Record::List] {
+            let Some((system, user)) = crate::lcm::render_record_prompt(record, &input, &written)
+            else {
+                continue;
+            };
+            let response = self
+                .chat(
+                    "summary",
+                    &input.session_id,
+                    system,
+                    user,
+                    Some(bubblepaw_core::ContextState::SIDE_CALL_EPISODE_INPUT),
+                    &|text| record_reply(text, record).is_some(),
+                )
+                .await?;
+            blocks.push(record_reply(&response.text, record).expect("the reply was accepted"));
+            report.usage.add(&response.usage);
         }
-        let list_asked = input.typed_users().is_some();
-        let index_asked = !input.leaving.trim().is_empty();
-        let (system, user) = crate::lcm::render_memory_prompt(&input, &report.summary);
-        let response = self
-            .chat(
-                "summary",
-                &input.session_id,
-                system,
-                user,
-                Some(bubblepaw_core::ContextState::SIDE_CALL_EPISODE_INPUT),
-                &|text| memory_reply(text, list_asked, index_asked).is_some(),
-            )
-            .await?;
-        let blocks =
-            memory_reply(&response.text, list_asked, index_asked).expect("the reply was accepted");
+        if !input.can_change(Record::List) {
+            blocks.push("=== STILL APPLIES ===\nunchanged".to_owned());
+        }
         report.summary.push_str("\n\n");
-        report.summary.push_str(&blocks);
-        report.usage.add(&response.usage);
+        report.summary.push_str(&blocks.join("\n\n"));
         Ok(report)
     }
     async fn note_fork(

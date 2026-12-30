@@ -1,8 +1,8 @@
-//! The summary requests: the report a fork of the running chat writes, the update
-//! of the list and the index that follows it, the note on the open work, and the
+//! The summary requests: the report a fork of the running chat writes, the updates
+//! of the list and of the index that follow it, the note on the open work, and the
 //! one-piece request of a fresh conversation.
 
-use crate::episode_models::SummaryInput;
+use crate::{episode_models::SummaryInput, lcm_archive::Record};
 use std::{collections::HashMap, sync::OnceLock};
 
 pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
@@ -136,63 +136,53 @@ pub fn render_report_prompt(input: &SummaryInput) -> String {
     with_focus(prompt, input)
 }
 
-/// The request without the chat that updates the list and the index after
-/// `report`: its system prompt and its message. Each holds only the parts that
-/// can change: the list after typed messages, the index when episodes leave.
-pub fn render_memory_prompt(input: &SummaryInput, report: &str) -> (String, String) {
-    let mut items = Vec::new();
-    let mut forms = String::new();
-    let mut blocks = Vec::new();
-    let users = input.typed_users();
-    let leaving = input.leaving.trim();
-    if users.is_some() {
-        items.push(fill(
-            part("memory_list"),
-            &[("{list_tokens}", &input.list_tokens.to_string())],
-        ));
+/// The request without the chat that brings one record up to date after
+/// `report`: its system prompt and its message. `None` when the record cannot
+/// change.
+pub fn render_record_prompt(
+    record: Record,
+    input: &SummaryInput,
+    report: &str,
+) -> Option<(String, String)> {
+    if !input.can_change(record) {
+        return None;
     }
-    if !leaving.is_empty() {
-        items.push(fill(
-            part("memory_index"),
-            &[
-                ("{archive_tokens}", &input.archive_tokens.to_string()),
-                ("{leaving}", leaving),
-                ("{index_rules}", part("index_rules")),
-            ],
-        ));
-        forms.push_str(part("archive_form"));
-    }
-    if let Some(users) = users {
-        forms.push_str(part("list_form"));
-        blocks.push(fill(
-            part("memory_typed"),
-            &[
-                ("{list}", or_empty(&input.list)),
-                ("{first}", &input.first.to_string()),
-                ("{last}", &input.last.to_string()),
-                ("{users}", users),
-                ("{episode}", &input.episode.to_string()),
-                ("{report}", report.trim()),
-            ],
-        ));
-    }
-    if !leaving.is_empty() {
-        blocks.push(fill(
-            part("memory_leaving"),
-            &[
-                ("{archive}", or_empty(&input.archive)),
-                ("{leaving_text}", &input.leaving_text),
-            ],
-        ));
-    }
-    let system = fill(
-        part("memory"),
-        &[
-            ("{items}", &items.join("\n")),
-            ("{forms}", forms.trim_end()),
-        ],
-    );
-    (system, blocks.join("\n\n"))
+    let first = input.first.to_string();
+    let last = input.last.to_string();
+    Some(match record {
+        Record::List => (
+            fill(
+                part("list"),
+                &[("{list_tokens}", &input.list_tokens.to_string())],
+            ),
+            fill(
+                part("list_input"),
+                &[
+                    ("{list}", or_empty(&input.list)),
+                    ("{first}", &first),
+                    ("{last}", &last),
+                    ("{users}", input.users.trim()),
+                    ("{report}", report.trim()),
+                ],
+            ),
+        ),
+        Record::Index => (
+            fill(
+                part("index"),
+                &[
+                    ("{archive_tokens}", &input.archive_tokens.to_string()),
+                    ("{index_rules}", part("index_rules")),
+                ],
+            ),
+            fill(
+                part("index_input"),
+                &[
+                    ("{archive}", or_empty(&input.archive)),
+                    ("{leaving_text}", &input.leaving_text),
+                ],
+            ),
+        ),
+    })
 }
 
 /// What a fork at the end of the chat is asked while its work is open.

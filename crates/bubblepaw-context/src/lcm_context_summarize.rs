@@ -4,8 +4,8 @@ use crate::{
     episode_models::{SummaryInput, SummaryResult, summary_output_reason},
     history_snapshot::HistorySnapshot,
     lcm::{self, EpisodeSummaryInput, SummaryConfig},
-    lcm_archive::{self, MemorySizes},
-    lcm_memory::{MemoryEpisode, has_open_work, render_episode, running_span},
+    lcm_archive::{self, MemorySizes, Record},
+    lcm_memory::{has_open_work, running_span},
     lcm_render::render_span_range,
     lcm_tokens::text_tokens,
 };
@@ -76,7 +76,8 @@ impl SpanRequest<'_> {
         })
     }
 
-    /// The episodes that leave the context now, in full.
+    /// The episodes that leave the context now, in full, each under the source
+    /// its index lines name.
     fn leaving_episodes(&self) -> Result<String> {
         let mut blocks = Vec::new();
         for episode in self
@@ -84,11 +85,15 @@ impl SpanRequest<'_> {
             .iter()
             .filter(|episode| self.leaving.contains(&episode.ordinal))
         {
-            blocks.push(render_episode(&MemoryEpisode {
-                episode,
-                start: self.snapshot.position(&episode.first_message_id)?,
-                end: self.snapshot.position(&episode.last_message_id)? + 1,
-            }));
+            let parsed = lcm_archive::parse(&episode.summary, &episode.title);
+            blocks.push(format!(
+                "[E{}, messages {}-{}]\n# {}\n{}",
+                episode.ordinal,
+                self.snapshot.position(&episode.first_message_id)?,
+                self.snapshot.position(&episode.last_message_id)?,
+                parsed.title,
+                parsed.episode
+            ));
         }
         Ok(blocks.join("\n\n"))
     }
@@ -195,13 +200,18 @@ impl LcmContext {
         req: &SpanRequest<'_>,
     ) -> Result<(usize, SummaryResult, Option<(usize, String)>)> {
         let (cut, input, mut summary) = self.report_span(req).await?;
-        // The list and the index follow a forked report in a request of their own,
+        // The list and the index follow a forked report in requests of their own,
         // whose failure fails the summary like that of a fresh one.
         if let Some(input) = input {
+            // Each of them has the time of one request.
+            let requests = [Record::Index, Record::List]
+                .into_iter()
+                .filter(|record| input.can_change(*record))
+                .count();
             summary = self
                 .counted_summary(
                     req.session,
-                    req.config.timeout,
+                    req.config.timeout * requests.max(1) as u32,
                     req.cancellation,
                     self.models.complete_report(input, summary),
                 )

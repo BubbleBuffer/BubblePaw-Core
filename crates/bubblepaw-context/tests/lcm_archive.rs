@@ -406,7 +406,7 @@ async fn missing_archive_keeps_episodes_visible_and_asks_again() -> Result<()> {
         if round == 3 {
             let inputs = models.span_inputs.lock().unwrap();
             let input = &inputs[3];
-            assert!(input.leaving_text.contains("## Episode 1 (messages 0-"));
+            assert!(input.leaving_text.contains("[E1, messages 0-"));
             assert_eq!(input.leaving, "1-2");
             assert_eq!(store.context_episodes(&session.id)?.len(), 4);
         }

@@ -109,7 +109,7 @@ impl Provider for BranchMock {
         _cancellation: CancellationToken,
     ) -> Result<ModelResponse> {
         // The list request follows a report; anything else is a fresh summary.
-        let text = if request.system_prompt.starts_with("You keep two records") {
+        let text = if request.system_prompt.starts_with("You keep the list") {
             "=== STILL APPLIES ===\nunchanged"
         } else {
             self.fork.map_or("ok", |_| "# Fresh\nSpan only.")

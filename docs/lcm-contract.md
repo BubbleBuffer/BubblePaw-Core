@@ -99,7 +99,7 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   fresh request over bounded span-only input. `episode` always sends the fresh request.
 
 The fresh request asks for the report, the list and, when episodes leave, the index in
-one reply. A compaction that forks sends up to three small requests instead
+one reply. A compaction that forks sends up to four small requests instead
 (`summary_prompt.txt` holds all their texts):
 
 1. **Report.** A fork of the captured main prefix, cut right after the last message of
@@ -107,15 +107,15 @@ one reply. A compaction that forks sends up to three small requests instead
    that starts with a `# ` title and calls no tool. The message is sent as plain text,
    without a `<harness>` wrapper. The reply counts when it starts with `# ` (a code
    fence around it is removed) and calls no tool. Anything else is a failed fork.
-2. **List and index.** A fresh request without tools and without the chat, sent only if
-   the user typed in the span or episodes leave the context. It holds only the parts
-   that can change: for the list, the list so far, the typed messages in full and the
-   report; for the index, the index so far and the leaving episodes in full. It uses the
-   summary role's models and the retry rules of the fresh request. A reply that lacks an
-   asked part, or leaves it empty, counts as a failed request, so the stored list and
-   index are never replaced by nothing. If the request still fails, the summary fails
-   like a failed fresh summary. When nothing can change, no request is sent and the
-   stored list and index stay.
+2. **List and index.** Each is a fresh request of its own, without tools and without the
+   chat. The list is asked only if the user typed in the span: its request holds the list
+   so far, the typed messages in full and the report. The index is asked only if episodes
+   leave the context: its request holds the index so far and the leaving episodes in full,
+   each under the source its lines name. Both use the summary role's models and the retry
+   rules of the fresh request. A reply that lacks its part, or leaves it empty, counts as
+   a failed request, so the stored list and index are never replaced by nothing. If a
+   request still fails, the summary fails like a failed fresh summary. A record that is
+   not asked about stays as stored.
 3. **Note.** Once the summary is complete, a fork at the end of the chat asks for a short
    plain-text note on the open work: what to edit next, what is verified, what remains
    and the next step. It is sent only while the latest turn is still open (it has an
