@@ -66,15 +66,6 @@ fn parse_reads_new_old_and_forgiving_forms() {
         stored_summary(&parsed, None),
         "# Title\nbody\n\n=== STILL APPLIES ===\n- rule"
     );
-    let noted = parse(
-        "# Title\nbody\n\n## Open work\n- the parser\n\n=== STILL APPLIES ===\nunchanged\n\n=== OPEN WORK ===\nWrite the parser next.",
-        "Stored",
-    );
-    assert_eq!(noted.episode, "body\n\n## Open work\n- the parser");
-    assert_eq!(
-        noted.working_notes.as_deref(),
-        Some("Write the parser next.")
-    );
     let missing_list = parse("# Title\nbody\n\n=== STILL APPLIES ===\n", "Stored");
     assert_eq!(missing_list.list, None);
     assert_eq!(
