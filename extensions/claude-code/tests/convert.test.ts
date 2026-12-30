@@ -24,7 +24,7 @@ describe("message translation for a rebuild", () => {
 		expect(messages[0].content).toContain("<system-note>");
 		const calls = messages[2].content as any[];
 		expect(calls[0]).toEqual({ type: "text", text: "Reading." });
-		expect(calls[1]).toEqual({ type: "tool_use", id: "toolu_1", name: "mcp__bubblepaw__js", input: { code: "1" } });
+		expect(calls[1]).toEqual({ type: "tool_use", id: "toolu_1", name: "js", input: { code: "1" } });
 		expect(calls[2].id).toBe("call_2_x");
 		expect(sanitizedIds.get("call:2/x")).toBe("call_2_x");
 		const results = messages[3].content as any[];
@@ -68,7 +68,7 @@ describe("message translation for a rebuild", () => {
 			const resultRecord = lines.find((r) => r.type === "user" && Array.isArray(r.message.content) && r.message.content[0]?.type === "tool_result");
 			expect(resultRecord.message.content.map((b: any) => b.tool_use_id)).toEqual(["toolu_a", "toolu_b"]);
 			const callRecord = lines.find((r) => r.type === "assistant");
-			expect(callRecord.message.content.map((b: any) => b.name)).toEqual(["mcp__bubblepaw__js", "mcp__bubblepaw__js"]);
+			expect(callRecord.message.content.map((b: any) => b.name)).toEqual(["js", "js"]);
 
 			// Rewriting in place keeps the id; forceRotate takes a new one.
 			const again = writeSession({ priors, cwd: dir, claudeDir: dir, previousId: written.sessionId! });

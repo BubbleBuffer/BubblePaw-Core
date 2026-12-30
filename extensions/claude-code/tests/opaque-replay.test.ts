@@ -44,7 +44,8 @@ for (const nonStreaming of [false, true]) test(`${nonStreaming ? "fallback" : "s
 	expected[3].name = "js";
 	expect(hash(replayContent(message, "haiku"))).toBe(hash(expected));
 	const converted = convertMessages([message, tool("toolu_signed", "result")], "haiku").messages;
-	expect(hash(converted[0].content)).toBe(hash(blocks));
+	// A block stored under the old prefixed name comes back under the plain one.
+	expect(hash(converted[0].content)).toBe(hash(expected));
 	const dir = mkdtempSync(join(tmpdir(), "bubblepaw-opaque-"));
 	try {
 		const written = writeSession({ priors: [user("go"), message, tool("toolu_signed", "result")], cwd: dir, claudeDir: dir, previousId: "00000000-0000-4000-8000-000000000001", model: "haiku" });
@@ -57,7 +58,7 @@ for (const nonStreaming of [false, true]) test(`${nonStreaming ? "fallback" : "s
 		}
 		const saved = records(dir).find((record) => record.type === "assistant");
 		expect(saved).toBeDefined();
-		expect(hash(saved.message.content)).toBe(hash(blocks));
+		expect(hash(saved.message.content)).toBe(hash(expected));
 	} finally { rmSync(dir, { recursive: true, force: true }); provider.closeSession("s"); }
 });
 

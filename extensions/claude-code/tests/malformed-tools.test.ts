@@ -48,7 +48,7 @@ for (const nonStreaming of [false, true]) test(`${nonStreaming ? "fallback" : "s
 });
 
 test("explicit native null arguments reach the host as null and a rebuilt history as an empty object", async () => {
-	const fake = fakeQuery([{ sessionId: "cc", turns: [{ nonStreaming: true, blocks: [{ type: "tool_use", id: "null", name: "mcp__bubblepaw__js", input: null }], tools: [{ id: "null", name: "js", input: {} }] }, { text: "done" }] }]);
+	const fake = fakeQuery([{ sessionId: "cc", turns: [{ nonStreaming: true, blocks: [{ type: "tool_use", id: "null", name: "js", input: null }], tools: [{ id: "null", name: "js", input: {} }] }, { text: "done" }] }]);
 	const provider = new ClaudeCodeProvider({ query: fake.fn, writeSession: () => ({ sessionId: null, records: 0, warnings: [] }) });
 	const firstUser = user("go");
 	const first = await provider.step(request([firstUser]), 1, () => {});
@@ -90,7 +90,7 @@ test("completed fallback empty-object call stays valid for an object tool with n
 });
 
 test("completed native fallback without input is retained as invalid null instead of executable empty object", async () => {
-	const fake = fakeQuery([{ sessionId: "cc", turns: [{ nonStreaming: true, blocks: [{ type: "tool_use", id: "missing", name: "mcp__bubblepaw__js" }], tools: [{ id: "missing", name: "js", input: {} }] }, { text: "done" }] }]);
+	const fake = fakeQuery([{ sessionId: "cc", turns: [{ nonStreaming: true, blocks: [{ type: "tool_use", id: "missing", name: "js" }], tools: [{ id: "missing", name: "js", input: {} }] }, { text: "done" }] }]);
 	const provider = new ClaudeCodeProvider({ query: fake.fn, writeSession: () => ({ sessionId: null, records: 0, warnings: [] }) });
 	const firstUser = user("go");
 	const first = await provider.step(request([firstUser]), 1, () => {});
@@ -105,7 +105,7 @@ for (const fixture of [
 ] as const) test(`completed streamed tool ${fixture.name}`, async () => {
 	async function* events() {
 		yield { type: "stream_event", event: { type: "message_start", message: { id: "native-missing", usage: { input_tokens: 2 } } } };
-		yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "native", name: "mcp__bubblepaw__js", ...fixture.native } } };
+		yield { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "native", name: "js", ...fixture.native } } };
 		if ("delta" in fixture) yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: fixture.delta } } };
 		yield { type: "stream_event", event: { type: "content_block_stop", index: 0 } };
 		yield { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 3 } } };

@@ -19,7 +19,7 @@ const FILE = [
 	{ type: "queue-operation", operation: "enqueue" },
 	rec("user", "u1", "go"),
 	{ type: "attachment", uuid: "att1", attachment: { type: "x" } },
-	rec("assistant", "a1", [{ type: "tool_use", id: "t1", name: "mcp__bubblepaw__js", input: {} }], "m1"),
+	rec("assistant", "a1", [{ type: "tool_use", id: "t1", name: "js", input: {} }], "m1"),
 	rec("user", "r1", [{ type: "tool_result", tool_use_id: "t1", content: "one" }, { type: "text", text: "<system-note>\nnote\n</system-note>" }]),
 	rec("assistant", "a2k", [{ type: "thinking", thinking: "hm", signature: "s" }], "m2"),
 	rec("assistant", "a2t", [{ type: "text", text: "done" }], "m2"),
@@ -76,7 +76,7 @@ describe("the fork cut", () => {
 	test("takes a call to a tool we do not serve, and Claude Code's refusal of it, as part of the reply", () => {
 		const todo = (mid: string) => rec("assistant", "bad", [{ type: "tool_use", id: "t0", name: "todo", input: {} }], mid);
 		const refusal = rec("user", "no", [{ type: "tool_result", tool_use_id: "t0", content: "No such tool", is_error: true }]);
-		const call = (mid: string) => rec("assistant", "a1", [{ type: "tool_use", id: "t1", name: "mcp__bubblepaw__js", input: {} }], mid);
+		const call = (mid: string) => rec("assistant", "a1", [{ type: "tool_use", id: "t1", name: "js", input: {} }], mid);
 		const prefix = [user("go"), assistant("let me", calls), tool("t1", "one")];
 		const said = rec("assistant", "a0", [{ type: "text", text: "let me" }], "m1");
 		// Claude Code goes on in a new API message, or the same one had both calls.
@@ -140,7 +140,7 @@ describe("a summary fork on the step engine", () => {
 		const [run] = fake.runs;
 		// Nothing answered the call but an error, and the SDK's permission hook refuses any call.
 		expect(run.toolResults.every((r) => r.result.isError)).toBe(true);
-		expect(await run.options.canUseTool("mcp__bubblepaw__js", {})).toMatchObject({ behavior: "deny" });
+		expect(await run.options.canUseTool("js", {})).toMatchObject({ behavior: "deny" });
 		expect(run.closed).toBe(true);
 	});
 
