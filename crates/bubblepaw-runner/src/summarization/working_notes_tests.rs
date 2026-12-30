@@ -244,10 +244,10 @@ async fn working_notes_from_the_end_of_the_chat_reach_the_tail_once() -> Result<
     assert!(episodes[0].summary.contains("check-7"));
     let tail = built.messages.last().unwrap().text().into_owned();
     let list = tail.find("the whole list").expect("task list");
-    let notes = tail.find("<harness kind=\"working_notes\">Working notes at message 4 (a newer user message takes precedence):\nVerify with check-7 next.\n\nContinue with the next step.</harness>");
+    let notes = tail.find(&format!("<harness kind=\"working_notes\">Working notes at message 4 (a newer user message takes precedence):\nVerify with check-7 next.\n\n{RESUME_AFTER_COMPACTION}</harness>"));
     assert!(notes.is_some_and(|notes| list < notes), "{tail}");
     assert_eq!(holding(&built, "check-7"), 1);
-    assert_eq!(holding(&built, RESUME_AFTER_COMPACTION), 0);
+    assert_eq!(holding(&built, RESUME_AFTER_COMPACTION), 1);
 
     chat.step("m5", "m6", 2_500)?;
     chat.step("m7", "m8", 150)?;

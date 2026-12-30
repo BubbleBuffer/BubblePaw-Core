@@ -365,7 +365,7 @@ impl LcmContext {
             Some((at, notes)) => held.insert(
                 session.into(),
                 format!(
-                    "Working notes at message {at} (a newer user message takes precedence):\n{notes}\n\nContinue with the next step."
+                    "Working notes at message {at} (a newer user message takes precedence):\n{notes}\n\n{RESUME_AFTER_COMPACTION}"
                 ),
             ),
             None => held.remove(session),

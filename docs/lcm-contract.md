@@ -80,9 +80,10 @@ once each and in this order; nothing before them changes:
    `LcmContext::with_task_list`; the runner host and the SDK's `HostBuilder` do.
 3. `working_notes`: the notes the summary brought back, under the line
    `Working notes at message N (a newer user message takes precedence):` and closed
-   with `Continue with the next step.`
-4. `resume`: without notes, the instruction to carry on, after an automatic
-   compaction only.
+   with the instruction to carry on, which says that there is room left and that
+   further summaries happen by themselves.
+4. `resume`: without notes, that instruction alone, after an automatic compaction
+   only.
 
 A manual compaction queues the inventory, the list and the notes for the next request.
 One that applies nothing sends no list and no notes.
