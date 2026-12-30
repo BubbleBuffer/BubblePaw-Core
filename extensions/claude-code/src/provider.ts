@@ -38,10 +38,9 @@ export type QueryFn = (args: { prompt: any; options: any }) => AsyncIterable<any
 };
 
 /** Applied to every Claude Code process (pcb's CC_CHILD_ENV): claude.ai MCP
- *  servers stay out, our tools keep their own names instead of
- *  `mcp__bubblepaw__<name>`, and BubblePaw owns compaction. Without auto-compaction Claude
- *  Code refuses requests 23k tokens below the window, before BubblePaw summarizes;
- *  the override leaves the limit to the API. */
+ *  servers stay out, our tools keep their own names, and BubblePaw owns
+ *  compaction. Without auto-compaction Claude Code refuses requests 23k tokens
+ *  below the window, before BubblePaw summarizes; the override leaves that to the API. */
 export const CC_CHILD_ENV = { ENABLE_CLAUDEAI_MCP_SERVERS: "0", CLAUDE_AGENT_SDK_MCP_NO_PREFIX: "1", DISABLE_AUTO_COMPACT: "1", CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE: "10000000" } as const;
 
 /** BubblePaw owns context files; Claude Code must not load its own (pcb). */
