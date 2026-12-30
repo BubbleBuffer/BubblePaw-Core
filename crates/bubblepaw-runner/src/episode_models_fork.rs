@@ -100,12 +100,22 @@ pub(super) async fn summarize_fork_attempt(
         .or(request.max_output_tokens);
     request.session_id.clear();
     request.history = Default::default();
+    // Twice the targets the request states, because reasoning comes on top.
+    let room_needed = (end > last || prompt.notes).then(|| {
+        let archive = if prompt.leaving.trim().is_empty() {
+            0
+        } else {
+            prompt.archive_tokens
+        };
+        let notes = if prompt.notes { prompt.list_tokens } else { 0 };
+        2 * (prompt.episode_tokens + prompt.list_tokens + archive + notes)
+    });
     let admission::ForkSize {
         input_bytes,
         tokens,
         output_reserve,
         window,
-    } = admission::admit_fork(models, fork, session_id, &request)?;
+    } = admission::admit_fork(models, fork, session_id, &mut request, room_needed)?;
     if let Some(trace) = &models.trace {
         trace.runtime_info(json!({
                 "event":"episode_summary_input", "mode":"fork", "session_id":session_id,
@@ -143,6 +153,7 @@ pub(super) async fn summarize_fork_attempt(
             model: &model,
             attempt,
             require_list: !prompt.users.trim().is_empty() && prompt.users.trim() != "(none)",
+            room_needed,
         },
         &|text| summary_output_reason("summary_fork", text).is_none(),
     )
@@ -192,6 +203,8 @@ pub(super) struct ForkCall<'a> {
     pub attempt: usize,
     /// Whether the span contains typed user text, so the reply needs the list.
     pub require_list: bool,
+    /// As for `admission::admit_fork`, which checks every retry again.
+    pub room_needed: Option<usize>,
 }
 
 /// Send a fork of the parent prefix. The fork keeps the parent's tools so the
@@ -219,6 +232,7 @@ pub(super) async fn dispatch_fork(
         model,
         attempt,
         require_list,
+        room_needed,
     } = call;
     let mut usage = Usage::default();
     let mut tool_retry_used = false;
@@ -348,7 +362,7 @@ pub(super) async fn dispatch_fork(
             tool_retry_used = true;
             refuse_tool_calls(&mut request, session, response);
         }
-        admission::admit_fork(models, fork, session, &request)
+        admission::admit_fork(models, fork, session, &mut request, room_needed)
             .map_err(|error| with_episode_usage(error, usage.clone()))?;
     }
 }

@@ -105,6 +105,9 @@ extensions declaring `summary_fork` (such as `extensions/claude-code`).
   applied summary makes unusable. The notes stay in the stored episode summary, but
   not in the archive or `<harness kind="lcm_memory">`. A reply without them is
   accepted as it is.
+- The fork at the end, or one that asks for notes, is admitted when the window still
+  holds twice the token targets the request states; the main turn's output reserve is
+  not asked for again.
 - If the fork at the end is impossible (`fork_impossible`) or the provider reports a
   context overflow, the summary is asked from the prefix cut at the span end, without
   notes. The steps below start from there.

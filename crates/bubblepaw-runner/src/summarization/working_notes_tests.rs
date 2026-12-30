@@ -79,10 +79,33 @@ struct Chat {
     provider: Arc<dyn Provider>,
     ctx: LcmContext,
     state: ContextState,
+    max_output: Option<u32>,
 }
 
 impl Chat {
+    /// A small chat whose threshold is a cap far below the window.
     fn new(reply: &'static str, refuse_first: bool) -> Result<Self> {
+        let config = SummaryConfig {
+            lcm: LcmConfig {
+                raw_tail_tokens: 120,
+                output_reserve_tokens: 1_000,
+                ..Default::default()
+            },
+            context_window: Some(100_000),
+            threshold_cap: 3_000,
+            ..Default::default()
+        };
+        Self::with(reply, refuse_first, config, [2_500, 150], None)
+    }
+
+    /// `results` are the sizes of the two tool results, in words.
+    fn with(
+        reply: &'static str,
+        refuse_first: bool,
+        config: SummaryConfig,
+        results: [usize; 2],
+        max_output: Option<u32>,
+    ) -> Result<Self> {
         let store = Store::in_memory()?;
         let session = store.create_session("working notes")?.id;
         let forks = Arc::new(Mutex::new(Vec::new()));
@@ -98,16 +121,6 @@ impl Chat {
             Arc::new(ProviderRegistry::new("mock", provider.clone())),
             None,
         )?);
-        let config = SummaryConfig {
-            lcm: LcmConfig {
-                raw_tail_tokens: 120,
-                output_reserve_tokens: 1_000,
-                ..Default::default()
-            },
-            context_window: Some(100_000),
-            threshold_cap: 3_000,
-            ..Default::default()
-        };
         let ctx = LcmContext::new(
             store.clone(),
             provider.clone(),
@@ -125,6 +138,7 @@ impl Chat {
             provider,
             ctx,
             state: ContextState::default(),
+            max_output,
         };
         chat.store.append_batch(&[msg(
             &chat.session,
@@ -133,9 +147,9 @@ impl Chat {
             Some(MessageOrigin::Typed),
             "rotate secret",
         )])?;
-        chat.step("m1", "m2", 2_500)?;
+        chat.step("m1", "m2", results[0])?;
         chat.dispatched(chat.store.messages(&chat.session)?);
-        chat.step("m3", "m4", 150)?;
+        chat.step("m3", "m4", results[1])?;
         Ok(chat)
     }
 
@@ -158,6 +172,7 @@ impl Chat {
             model: "mock/test-model".into(),
             session_id: self.session.clone(),
             messages,
+            max_output_tokens: self.max_output,
             ..Default::default()
         }
     }
@@ -245,6 +260,33 @@ async fn working_notes_from_the_end_of_the_chat_reach_the_tail_once() -> Result<
         .expect("memory block");
     assert!(!memory.text().contains("check-7"));
     assert_eq!(holding(&built, "check-7"), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chat_at_the_default_trigger_gets_notes_if_the_summary_has_room() -> Result<()> {
+    // Window minus reserve starts the summary, so the main turn's reserve is gone.
+    // A large episode target leaves less room than the reply needs.
+    for (episode_target, end) in [(0, "m4"), (8_000, "m2")] {
+        let config = SummaryConfig {
+            lcm: LcmConfig {
+                raw_tail_tokens: 120,
+                summary_target_tokens: episode_target,
+                ..Default::default()
+            },
+            context_window: Some(40_000),
+            ..Default::default()
+        };
+        let chat = Chat::with(NOTES, false, config, [12_000, 14_000], Some(20_000))?;
+        let built = chat.next_request().await?;
+        let forks = chat.forks.lock().unwrap();
+        assert_eq!(forks.iter().map(fork_end).collect::<Vec<_>>(), [end]);
+        // Past the cut, the output limit is cut to the room left.
+        let limit = forks[0].max_output_tokens.expect("output limit");
+        assert_eq!(limit < 20_000, end == "m4", "{limit}");
+        let noted = holding(&built, "<harness kind=\"working_notes\">");
+        assert_eq!(noted, usize::from(end == "m4"));
+    }
     Ok(())
 }
 
