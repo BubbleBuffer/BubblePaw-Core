@@ -38,6 +38,13 @@ pub(super) fn diagnostic_line(text: &str, secrets: &[String]) -> String {
     crate::adapter::redacted_line(line.unwrap_or(""), &secrets, MAX_DIAGNOSTIC_BYTES)
 }
 
+fn with_detail(message: &str, raw: &str, secrets: &[String]) -> String {
+    match diagnostic_line(raw, secrets) {
+        detail if detail.is_empty() => message.to_owned(),
+        detail => format!("{message}: {detail}"),
+    }
+}
+
 /// A JSON-RPC error whose `data` carries the provider error kind. A rate limit
 /// with a `limit_type` (a subscription usage cap, e.g. `five_hour`) keeps that
 /// type and `resets_at` in the message, so it is distinguishable from a plain 429.
@@ -73,13 +80,14 @@ pub(super) fn rpc_error(error: &Value, secrets: &[String]) -> ProviderError {
                 }
             }
             ProviderErrorKind::Context => "extension context limit exceeded".to_owned(),
-            ProviderErrorKind::Transient => "extension request failed transiently".to_owned(),
-            // The one kind whose fixed message says nothing about what broke:
-            // keep a redacted, truncated line of the extension's own text.
-            ProviderErrorKind::Fatal => match diagnostic_line(raw_message, secrets) {
-                detail if detail.is_empty() => "extension request failed".to_owned(),
-                detail => format!("extension request failed: {detail}"),
-            },
+            // The kinds whose fixed message says nothing about what broke: keep a
+            // redacted, truncated line of the extension's own text.
+            ProviderErrorKind::Transient => {
+                with_detail("extension request failed transiently", raw_message, secrets)
+            }
+            ProviderErrorKind::Fatal => {
+                with_detail("extension request failed", raw_message, secrets)
+            }
         }
     };
     let message = if data

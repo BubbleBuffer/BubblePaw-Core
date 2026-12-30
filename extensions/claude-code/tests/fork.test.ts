@@ -28,12 +28,13 @@ const FILE = [
 ];
 const calls = [{ id: "t1", name: "js", arguments: {} }];
 const history = [user("go"), assistant("", calls), tool("t1", "one"), assistant("done"), user("next: ZEBRAQUILT"), assistant("later")];
+const cut = (records: readonly any[], prefix: any[]) => forkCut(records, prefix, new Set(["js"])).at;
 
 describe("the fork cut", () => {
 	test("is the last record of the message it ends, whatever was written after it", () => {
-		expect(forkCut(FILE, history.slice(0, 4))).toBe("a2t"); // thinking and text records are one message
-		expect(forkCut(FILE, history.slice(0, 3))).toBe("r1"); // a result, with the turn's runtime note
-		expect(forkCut(FILE, history.slice(0, 2))).toBe("a1");
+		expect(cut(FILE, history.slice(0, 4))).toBe("a2t"); // thinking and text records are one message
+		expect(cut(FILE, history.slice(0, 3))).toBe("r1"); // a result, with the turn's runtime note
+		expect(cut(FILE, history.slice(0, 2))).toBe("a1");
 	});
 
 	test("at a user message is the last record that ends with its text", () => {
@@ -42,39 +43,64 @@ describe("the fork cut", () => {
 		const placeholder = rec("assistant", "p", [{ type: "text", text: "No response requested." }], "m9", { message: { id: "m9", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "No response requested." }] } });
 		const rebuilt = [...FILE.slice(0, 5), placeholder, rec("user", "u2", "catalog\n\nfacts"), rec("user", "u3", "steered"), ...FILE.slice(5, 7)];
 		const prefix = [...history.slice(0, 3), user("catalog"), user("facts")];
-		expect(forkCut(FILE, history.slice(0, 1))).toBe("u1");
-		expect(forkCut(rebuilt, prefix)).toBe("u2");
-		expect(forkCut(rebuilt, [...prefix, user("steered"), assistant("done")])).toBe("a2t");
+		expect(cut(FILE, history.slice(0, 1))).toBe("u1");
+		expect(cut(rebuilt, prefix)).toBe("u2");
+		expect(cut(rebuilt, [...prefix, user("steered"), assistant("done")])).toBe("a2t");
 	});
 
 	test("is refused unless the file holds exactly that conversation up to it", () => {
 		const cases: Array<[string, any[], any[]]> = [
 			["at a user message the file shows otherwise", FILE, [user("stop")]],
 			["a tool id the file lacks", FILE, [user("go"), assistant("", [{ id: "other", name: "js", arguments: {} }])]],
-			["a reply not fully written", FILE.filter((r) => r.uuid !== "a2t"), history.slice(0, 4)],
+			["a reply not fully written", FILE.slice(0, 6), history.slice(0, 4)],
+			["a tool id the file's last reply may still get", FILE.slice(0, 4), [user("go"), assistant("", [...calls, { id: "t2", name: "js", arguments: {} }])]],
 			["a message the file lacks", FILE.slice(0, 5), history.slice(0, 4)],
 			["a steering text in the cut's record", [...FILE.slice(0, 4), rec("user", "r1", [{ type: "tool_result", tool_use_id: "t1", content: "one" }, { type: "text", text: "stop that" }]), ...FILE.slice(5)], history.slice(0, 3)],
 		];
 		for (const [name, records, prefix] of cases) {
-			expect(() => forkCut(records, prefix), name).toThrow(ProviderError);
+			expect(() => cut(records, prefix), name).toThrow(ProviderError);
 		}
-		// Only the cuts no later flush can fix are reported as impossible (the host then summarizes that episode without a fork).
-		const kinds = cases.map(([, records, prefix]) => { try { forkCut(records, prefix); } catch (e) { return (e as ProviderError).forkImpossible; } });
-		expect(kinds).toEqual([true, false, false, false, true]);
+		// Only the cuts no later flush can fix (the file disagrees before its last record) are reported as impossible: the host does not retry those.
+		const kinds = cases.map(([, records, prefix]) => { try { cut(records, prefix); } catch (e) { return (e as ProviderError).forkImpossible; } });
+		expect(kinds).toEqual([true, true, false, false, false, true]);
+	});
+
+	test("reads a steered message from the attachment record Claude Code writes for it", () => {
+		const steered = { type: "attachment", uuid: "q1", attachment: { type: "queued_command", prompt: [{ type: "text", text: "stop that" }] } };
+		const records = [...FILE.slice(0, 5), steered, ...FILE.slice(5, 7)];
+		const prefix = [...history.slice(0, 3), user("stop that")];
+		expect(cut(records, prefix)).toBe("q1");
+		expect(cut(records, [...prefix, assistant("done")])).toBe("a2t");
+	});
+
+	test("takes a call to a tool we do not serve, and Claude Code's refusal of it, as part of the reply", () => {
+		const todo = (mid: string) => rec("assistant", "bad", [{ type: "tool_use", id: "t0", name: "todo", input: {} }], mid);
+		const refusal = rec("user", "no", [{ type: "tool_result", tool_use_id: "t0", content: "No such tool", is_error: true }]);
+		const call = (mid: string) => rec("assistant", "a1", [{ type: "tool_use", id: "t1", name: "mcp__bubblepaw__js", input: {} }], mid);
+		const prefix = [user("go"), assistant("let me", calls), tool("t1", "one")];
+		const said = rec("assistant", "a0", [{ type: "text", text: "let me" }], "m1");
+		// Claude Code goes on in a new API message, or the same one had both calls.
+		for (const next of ["m2", "m1"]) {
+			const records = [FILE[1], said, todo("m1"), refusal, call(next), FILE[4]];
+			expect(cut(records, prefix), next).toBe("r1");
+			expect(cut(records, prefix.slice(0, 2)), next).toBe("a1");
+		}
+		// The refusal written after the served call stays inside the cut.
+		expect(cut([FILE[1], said, call("m1"), todo("m1"), refusal], prefix.slice(0, 2))).toBe("no");
 	});
 
 	test("takes a system message and a user message as one turn", () => {
-		expect(forkCut(FILE, [system("summary"), user("go"), ...history.slice(1, 4)])).toBe("a2t");
+		expect(cut(FILE, [system("summary"), user("go"), ...history.slice(1, 4)])).toBe("a2t");
 	});
 });
 
 describe("a summary fork on the step engine", () => {
-	function fixture(script: Parameters<typeof fakeQuery>[0]) {
+	function fixture(script: Parameters<typeof fakeQuery>[0], records: readonly any[] = FILE) {
 		const dir = mkdtempSync(join(tmpdir(), "fork-"));
 		const mirror: Mirror = { ccSessionId: "cc1", epoch: "e1", cursor: 5, lastStep: { toolUseIds: [] }, model: "haiku", needsRebuild: false, forceRotate: false, cwd: dir };
 		const path = getSessionPath("cc1", dir, dir);
 		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, FILE.map((r) => JSON.stringify(r)).join("\n") + "\n");
+		writeFileSync(path, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
 		const fake = fakeQuery(script);
 		const provider = new ClaudeCodeProvider({ query: fake.fn, cwd: dir, claudeDir: dir });
 		provider.mirrors.set("s", mirror);
@@ -96,6 +122,14 @@ describe("a summary fork on the step engine", () => {
 		expect(provider.mirrors.get("s")).toBe(mirror);
 		expect(mirror).toEqual(before);
 		expect(provider.lives.size).toBe(0);
+	});
+
+	test("tool results Claude Code has not been given yet go in the fork's message, cut after the reply that asked", async () => {
+		const { provider, fake } = fixture([{ sessionId: "fork1", turns: [{ text: "SUMMARY" }] }], FILE.slice(0, 4));
+		expect((await provider.summaryFork(fork(history.slice(0, 3)), 1, () => {})).text).toBe("SUMMARY");
+		const [run] = fake.runs;
+		expect(run.options.resumeSessionAt).toBe("a1");
+		expect(run.content).toEqual([{ type: "tool_result", tool_use_id: "t1", content: "one", is_error: false }, { type: "text", text: control }]);
 	});
 
 	test("a tool call in the fork's reply fails the call and runs nothing", async () => {

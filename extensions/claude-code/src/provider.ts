@@ -22,7 +22,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { appendFileSync } from "node:fs";
 import { bubblepawToolName, MCP_SERVER_NAME, oneOffPrompt } from "./convert.js";
 import { cancelled, classify, classifyThrown, logStderr, resultErrorText, type FailureContext } from "./errors.js";
-import { forkCut, forkOptions, forkParts, readRecords } from "./fork.js";
+import { forkCut, forkOptions, forkParts, forkPrompt, readRecords } from "./fork.js";
 import { createToolServer, ParkingLot } from "./mcp-server.js";
 import { decide, notesText, stableCount, writeSession, type Decision, type Mirror } from "./mirror.js";
 import { makePromptStream, userMessage, type PromptStream } from "./prompt-stream.js";
@@ -724,20 +724,20 @@ export class ClaudeCodeProvider {
 		const { prefix, prompt } = forkParts(request);
 		const mirror = this.mirrors.get(request.session_id ?? "");
 		if (!mirror || mirror.needsRebuild || (mirror.model && mirror.model !== request.model)) throw new ProviderError("transient", "no mirrored session to fork");
-		const cut = forkCut(readRecords(mirror, this.opts.claudeDir), prefix);
+		const { at, pending } = forkCut(readRecords(mirror, this.opts.claudeDir), prefix, new Set(request.tools.map((t) => t.name)));
 		const live = new Live("", request.model, request.tools.map((t) => t.name), null, options);
 		const mcpServers = request.tools.length ? { [MCP_SERVER_NAME]: createToolServer(MCP_SERVER_NAME, request.tools, live.lot) } : undefined;
 		const queryOpts: any = {
 			...queryOptions({ cwd: this.cwd, model: request.model, systemPrompt: request.system_prompt, env: this.opts.env, systemPromptMode: this.opts.systemPromptMode }),
 			...options.native,
 			...(mcpServers ? { mcpServers } : {}),
-			...forkOptions(mirror.ccSessionId, cut),
+			...forkOptions(mirror.ccSessionId, at),
 			stderr: (data: string) => logStderr(data, this.opts.env, (line) => this.log(line)),
 		};
 		delete queryOpts.allowDangerouslySkipPermissions;
 		let handle: ReturnType<QueryFn>;
 		try {
-			handle = this.query({ prompt, options: queryOpts });
+			handle = this.query({ prompt: forkPrompt(pending, prompt), options: queryOpts });
 		} catch (error) {
 			throw classifyThrown(error);
 		}

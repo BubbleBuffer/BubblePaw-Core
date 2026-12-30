@@ -8,14 +8,17 @@
 // `resumeSessionAt` + `forkSession` cut the copy at a record uuid and
 // `persistSession: false` keeps the fork's own file from being written, so a
 // fork leaves nothing behind. The cut is found by aligning the session file's
-// records with the request's messages (`forkCut`); where the two do not line up
-// or the file is not complete up to the cut, the fork fails `transient`, and the
-// host's gather asks again later.
+// records with the request's messages (`forkCut`). Tool results (and what rides
+// with them) that Claude Code has not been given yet are in no file; they go in
+// the fork's own user message (`forkPrompt`). The file is only appended to: where
+// it ends early or in a reply still being written the fork fails `transient`, and
+// where an earlier record disagrees it is reported `forkImpossible`.
 
 import { getSessionPath } from "cc-session-io";
 import { readFileSync } from "node:fs";
-import { sanitizeToolId } from "./convert.js";
+import { bubblepawToolName, sanitizeToolId, systemAsUserText } from "./convert.js";
 import { isEphemeral, type Mirror } from "./mirror.js";
+import { userMessage } from "./prompt-stream.js";
 import { ProviderError, type Message, type ModelRequest } from "./types.js";
 
 /** What the fork resumes from: the stable messages up to the cut, and the one
@@ -61,6 +64,24 @@ export function readRecords(mirror: Mirror, claudeDir?: string): any[] {
 	return records;
 }
 
+/** The fork's one user message: what the session file does not hold yet, then
+ *  the summary request. A string where there is nothing to carry, else a prompt
+ *  stream of that one message (tool results need content blocks; the SDK keeps
+ *  the CLI's input open until the run ends). */
+export function forkPrompt(pending: readonly Message[], prompt: string) {
+	if (pending.length === 0) return prompt;
+	const cache = new Map<string, string>();
+	const held = pending.map((m) =>
+		m.role === "tool"
+			? { type: "tool_result" as const, tool_use_id: sanitizeToolId(m.tool_call_id ?? "", cache), content: m.content ?? "", is_error: Boolean(m.is_error) }
+			: { type: "text" as const, text: m.role === "system" ? systemAsUserText(m.content) : m.content || "[empty]" },
+	);
+	const content = [...held, { type: "text" as const, text: prompt }];
+	return (async function* () {
+		yield userMessage(content);
+	})();
+}
+
 /** A cut this session file can never be forked at, as opposed to one not written yet. */
 function impossible(reason: string): ProviderError {
 	const error = new ProviderError("fatal", `no fork cut possible: ${reason}`);
@@ -75,34 +96,51 @@ function unavailable(reason: string): ProviderError {
 /** The session file's conversation in message terms: an assistant message
  *  (its records share one API message id; `text` says one carried text), one
  *  tool result, or one block of user text (`note`: a runtime note, which rides
- *  along with a turn and is no BubblePaw message). `rec` is its record. The
- *  placeholder reply Claude Code writes itself when it resumes a session that
- *  ends without one (model `<synthetic>`) is left out. */
+ *  along with a turn and is no BubblePaw message). `rec` is its record. A
+ *  steered message is an attachment record (`queued_command`), not a user one.
+ *  The placeholder reply Claude Code writes itself when it resumes a session
+ *  that ends without one (model `<synthetic>`) is left out, and so is a call to
+ *  a tool we do not serve: Claude Code answers it itself inside the same step,
+ *  so the records around it are one message (`open`). */
 type Item =
-	| { k: "a"; uuid: string; mid: string; ids: string[]; text: boolean; rec: number }
+	| { k: "a"; uuid: string; mid: string; ids: string[]; text: boolean; rec: number; open: boolean }
 	| { k: "t"; uuid: string; id: string; rec: number }
 	| { k: "u"; uuid: string; rec: number; note: boolean; text: string };
 
-function items(records: readonly any[]): Item[] {
+function items(records: readonly any[], served: ReadonlySet<string>): Item[] {
 	const out: Item[] = [];
+	const rejected = new Set<string>();
 	records.forEach((r, rec) => {
-		if ((r?.type !== "user" && r?.type !== "assistant") || r.isSidechain || r.isMeta || !r.uuid || r.message?.model === "<synthetic>") return;
-		const content = r.message?.content;
+		const steered = r?.type === "attachment" && r.attachment?.type === "queued_command";
+		if ((!steered && r?.type !== "user" && r?.type !== "assistant") || r.isSidechain || r.isMeta || !r.uuid || r.message?.model === "<synthetic>") return;
+		const content = steered ? r.attachment.prompt : r.message?.content;
 		const blocks: any[] = Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
 		if (r.type === "assistant") {
-			const ids = blocks.filter((b) => b.type === "tool_use").map((b) => b.id as string);
+			const calls = blocks.filter((b) => b.type === "tool_use");
+			for (const b of calls) if (!bubblepawToolName(b.name, served)) rejected.add(b.id);
+			const ids = calls.filter((b) => !rejected.has(b.id)).map((b) => b.id as string);
 			const text = blocks.some((b) => b.type === "text" && b.text);
 			const prev = out.at(-1);
-			if (prev?.k === "a" && r.message?.id && prev.mid === r.message.id) {
+			if (prev?.k === "a" && (prev.open || (r.message?.id && prev.mid === r.message.id))) {
 				prev.uuid = r.uuid;
+				prev.mid = r.message?.id ?? "";
 				prev.ids.push(...ids);
 				prev.text ||= text;
 				prev.rec = rec;
-			} else out.push({ k: "a", uuid: r.uuid, mid: r.message?.id ?? "", ids, text, rec });
+				prev.open = false;
+			} else out.push({ k: "a", uuid: r.uuid, mid: r.message?.id ?? "", ids, text, rec, open: false });
 			return;
 		}
 		for (const b of blocks) {
-			if (b.type === "tool_result") out.push({ k: "t", uuid: r.uuid, id: b.tool_use_id, rec });
+			if (b.type === "tool_result" && rejected.has(b.tool_use_id)) {
+				// The cut of the message before it takes the refusal along.
+				const prev = out.at(-1);
+				if (prev) {
+					prev.uuid = r.uuid;
+					prev.rec = rec;
+					if (prev.k === "a") prev.open = true;
+				}
+			} else if (b.type === "tool_result") out.push({ k: "t", uuid: r.uuid, id: b.tool_use_id, rec });
 			else {
 				const text = typeof b.text === "string" ? b.text : "";
 				out.push({ k: "u", uuid: r.uuid, rec, note: text.startsWith("<system-note>"), text });
@@ -112,25 +150,42 @@ function items(records: readonly any[]): Item[] {
 	return out;
 }
 
-/** The uuid of the session file's record that ends `prefix`, or an error when
- *  the file does not hold exactly that conversation up to it. Tool-use ids and
- *  the order of assistant messages, tool results and user turns are compared; a
- *  run of user and system messages is one turn however it was written. A cut
- *  at a user message needs a record of the run that ends with its text; without
- *  one, or inside a record (results and a steering text in one record), it is
- *  refused. */
-export function forkCut(records: readonly any[], prefix: readonly Message[]): string {
-	const list = items(records);
+/** Where to cut the session file for `prefix`: the uuid of the record that ends
+ *  what the file holds of it, and the messages after that which it does not hold
+ *  yet (only tool results and user turns, at the very end of the file). An error
+ *  when the file holds a different conversation. Tool-use ids and the order of
+ *  assistant messages, tool results and user turns are compared; a run of user
+ *  and system messages is one turn however it was written. A cut at a user
+ *  message needs a record of the run that ends with its text; without one, or
+ *  inside a record (results and a steering text in one record), it is refused.
+ *  `served` names the tools of the request. */
+export function forkCut(records: readonly any[], prefix: readonly Message[], served: ReadonlySet<string>): { at: string; pending: Message[] } {
+	const list = items(records, served);
 	const cache = new Map<string, string>();
 	let j = 0;
 	let last: Item | undefined;
+	let calls: string[] = [];
+	let pending: Message[] = [];
 	const skipNotes = () => {
 		while (list[j]?.k === "u" && (list[j] as { note: boolean }).note) j++;
+	};
+	// Appending never changes a record before the last one.
+	const mismatch = (reason: string, settled: boolean) => (settled ? impossible(reason) : unavailable(reason));
+	/** The rest of the prefix, when the file ends here and it can all be handed over. */
+	const unsent = (p: number) => {
+		const rest = prefix.slice(p);
+		const fits = rest.every((m) => m.role !== "assistant" && (m.role !== "tool" || calls.includes(sanitizeToolId(m.tool_call_id ?? "", cache))));
+		return j >= list.length && last && fits ? rest : undefined;
 	};
 	for (let p = 0; p < prefix.length; p++) {
 		const m = prefix[p];
 		if (m.role === "user" || m.role === "system") {
-			if (list[j]?.k !== "u") throw unavailable("a user turn is missing from the session file");
+			const rest = unsent(p);
+			if (rest) {
+				pending = rest;
+				break;
+			}
+			if (list[j]?.k !== "u") throw mismatch("a user turn is missing from the session file", j < list.length);
 			const start = j;
 			while (list[j]?.k === "u") last = list[j++];
 			while (prefix[p + 1]?.role === "user" || prefix[p + 1]?.role === "system") p++;
@@ -147,15 +202,21 @@ export function forkCut(records: readonly any[], prefix: readonly Message[]): st
 			const item = list[j];
 			const ids = (m.tool_calls ?? []).map((c) => sanitizeToolId(c.id, cache));
 			if (item?.k !== "a" || ids.length !== item.ids.length || ids.some((id) => !item.ids.includes(id))) {
-				throw unavailable("an assistant message does not match the session file");
+				throw mismatch("an assistant message does not match the session file", j < list.length - 1 || (!!item && item.k !== "a"));
 			}
-			if (m.content && !item.text) throw unavailable("an assistant message is not fully written yet");
+			if (m.content && !item.text) throw mismatch("an assistant message is not fully written yet", j < list.length - 1);
+			calls = ids;
 			last = item;
 			j++;
 		} else {
 			skipNotes();
+			const rest = unsent(p);
+			if (rest) {
+				pending = rest;
+				break;
+			}
 			const item = list[j];
-			if (item?.k !== "t" || item.id !== sanitizeToolId(m.tool_call_id ?? "", cache)) throw unavailable("a tool result does not match the session file");
+			if (item?.k !== "t" || item.id !== sanitizeToolId(m.tool_call_id ?? "", cache)) throw mismatch("a tool result does not match the session file", j < list.length);
 			last = item;
 			j++;
 		}
@@ -163,5 +224,5 @@ export function forkCut(records: readonly any[], prefix: readonly Message[]): st
 	if (!last) throw unavailable("the session file holds no conversation");
 	const next = list[j];
 	if (next?.rec === last.rec && !(next.k === "u" && next.note)) throw impossible("the cut falls inside a record");
-	return last.uuid;
+	return { at: last.uuid, pending };
 }

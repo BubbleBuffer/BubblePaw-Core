@@ -40,6 +40,8 @@ export interface ScriptTurn {
 export interface FakeRun {
 	options: any;
 	prompt: string;
+	/** The first prompt-stream message's content. */
+	content?: unknown;
 	toolResults: Array<{ id: string; result: any }>;
 	/** Prompt-stream messages after the first (steering), with their priority. */
 	steers: Array<{ text: string; priority?: string }>;
@@ -82,6 +84,7 @@ export function fakeQuery(scripts: FakeScript[]) {
 			else {
 				const first = await prompt.next();
 				const content = first.value?.message?.content;
+				run.content = content;
 				run.prompt = Array.isArray(content) ? content.map((b: any) => b.text ?? "").join("") : String(content ?? "");
 			}
 			// Keep reading the prompt stream, as the SDK pumps it to stdin: every
