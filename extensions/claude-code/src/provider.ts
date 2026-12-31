@@ -268,6 +268,7 @@ export class ClaudeCodeProvider {
 		}
 
 		let resumeId: string | null;
+		let resumeAt: string | undefined;
 		let prompt: string;
 		let path: StepLog["path"];
 		let reason: string | undefined;
@@ -289,6 +290,7 @@ export class ClaudeCodeProvider {
 			});
 			for (const warning of written.warnings) this.log(`rebuild warning: ${warning}`);
 			resumeId = written.sessionId;
+			resumeAt = written.resumeAt;
 			prompt = rebuild.prompt;
 			path = resumeId ? "rebuild" : "fresh";
 			reason = rebuild.reason;
@@ -299,7 +301,7 @@ export class ClaudeCodeProvider {
 		this.lives.set(key, live);
 		return this.track(stepId, live, key, request, path, reason, () => {
 			const promise = this.await(live, stepId, onText);
-			this.start(live, request, prompt, resumeId);
+			this.start(live, request, prompt, resumeId, resumeAt);
 			return promise;
 		});
 	}
@@ -371,7 +373,7 @@ export class ClaudeCodeProvider {
 		});
 	}
 
-	private start(live: Live, request: ModelRequest, prompt: string, resumeId: string | null): void {
+	private start(live: Live, request: ModelRequest, prompt: string, resumeId: string | null, resumeAt?: string): void {
 		const promptStream = makePromptStream();
 		void promptStream.push(userMessage([{ type: "text", text: prompt }])).catch(() => {});
 		live.promptStream = promptStream;
@@ -388,7 +390,7 @@ export class ClaudeCodeProvider {
 			}),
 			...live.requestOptions.native,
 			...(mcpServers ? { mcpServers } : {}),
-			...(resumeId ? { resume: resumeId } : {}),
+			...(resumeId ? { resume: resumeId, ...(resumeAt ? { resumeSessionAt: resumeAt } : {}) } : {}),
 			stderr: (data: string) => logStderr(data, this.opts.env, (line) => this.log(line)),
 		};
 		let handle: ReturnType<QueryFn>;
