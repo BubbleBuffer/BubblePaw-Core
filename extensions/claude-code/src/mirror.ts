@@ -182,6 +182,9 @@ export interface WriteResult {
 	sessionId: string | null;
 	records: number;
 	warnings: string[];
+	/** Set when the file ends in a user record: resume at this uuid. A plain resume makes Claude Code
+	 *  add its own reply "No response requested." there, which the model then takes for its words. */
+	resumeAt?: string;
 }
 
 /** pcb's REBUILD: write a Claude Code session JSONL holding `priors`. Rewrites the
@@ -209,7 +212,8 @@ export function writeSession(opts: {
 	if (repaired.length) session.importMessages(repaired);
 	session.save();
 	const warnings = verifyWrittenSession(session.jsonlPath, session.sessionId, session.records.length);
-	return { sessionId: session.sessionId, records: session.records.length, warnings };
+	const last: any = session.records.at(-1);
+	return { sessionId: session.sessionId, records: session.records.length, warnings, ...(last?.type === "user" ? { resumeAt: last.uuid } : {}) };
 }
 
 /** pcb src/session-verify.ts. */
