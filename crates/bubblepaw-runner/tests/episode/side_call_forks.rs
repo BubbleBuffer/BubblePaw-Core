@@ -246,7 +246,9 @@ async fn summary_fork_sends_the_parent_prefix_with_its_cache_tiers() -> Result<(
     assert!(
         sent[0].messages.len() == 4
             && sent[0].messages[3].role == Role::User
-            && sent[0].messages[3].text().starts_with("Before messages ")
+            && sent[0].messages[3]
+                .text()
+                .contains("write a short plain-text report")
             && sent[0].cache_tiers == Some(PARENT_TIERS)
     );
     let built = f.built()?;

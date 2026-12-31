@@ -245,7 +245,7 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
     let request = sent[0].messages.last().expect("appended summary request");
     assert!(request.role == Role::User && request.origin == Some(MessageOrigin::Generated));
     let control = request.text();
-    assert!(control.starts_with("Before messages 0-"));
+    assert!(control.contains("write a short plain-text report"));
     assert!(!control.contains("TASK ANCHOR"));
     assert!(!control.contains("PREVIOUS EPISODE"));
 

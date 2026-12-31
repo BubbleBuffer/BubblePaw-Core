@@ -127,11 +127,7 @@ pub fn render_summary_prompt(input: &SummaryInput) -> String {
 pub fn render_report_prompt(input: &SummaryInput) -> String {
     let prompt = fill(
         part("report"),
-        &[
-            ("{first}", &input.first.to_string()),
-            ("{last}", &input.last.to_string()),
-            ("{episode_tokens}", &input.episode_tokens.to_string()),
-        ],
+        &[("{episode_tokens}", &input.episode_tokens.to_string())],
     );
     with_focus(prompt, input)
 }

@@ -146,7 +146,7 @@ async fn paid_route_recomputes_its_own_native_source_mapping() -> Result<()> {
         let msgs = rows[idx].1["messages"].as_array().unwrap();
         let ctrl = msgs.last().unwrap()["content"].as_str().unwrap();
         assert!(
-            ctrl.starts_with("Before messages 0-2 ")
+            ctrl.contains("write a short plain-text report")
                 && rows[idx].1.to_string().contains("MIDDLE_EXACT_FAILURE")
         );
         assert!(!rows[idx].1.to_string().contains("BOUNDED_INPUT_SENTINEL"));

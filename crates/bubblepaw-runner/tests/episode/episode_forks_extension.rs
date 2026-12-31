@@ -164,7 +164,7 @@ async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_fork
     let control = last["content"].as_str().unwrap();
     assert!(
         last["role"] == "user"
-            && control.starts_with("Before messages 0-4 ")
+            && control.contains("write a short plain-text report")
             && !control.contains("FUTURE")
     );
 

@@ -83,7 +83,7 @@ async fn serialized_fork_preserves_native_prefix_tools_route_and_main_continuati
     assert_eq!(messages[prefix.len()]["role"], "user");
     let control = messages[prefix.len()]["content"].as_str().unwrap();
     assert!(control.starts_with(
-        "Before messages 0-2 of this chat are folded out of context, write a short plain-text report on them (at most about 2000 tokens)"
+        "Before the older part of this chat is folded out of context, write a short plain-text report (at most about 2000 tokens)"
     ));
     // The list and the index are not the fork's business.
     assert!(!control.contains("STILL APPLIES") && !control.contains("typed"));
@@ -171,7 +171,7 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
     let rows = f.wire.requests.lock().unwrap();
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let control = msgs.last().unwrap()["content"].as_str().unwrap();
-    assert!(control.starts_with("Before messages 0-4 "));
+    assert!(control.contains("write a short plain-text report"));
     assert_eq!(
         msgs[2]["content"],
         "[host notice] canonical inventory unchanged"
@@ -237,7 +237,7 @@ async fn unknown_window_still_forks_and_future_source_is_excluded() -> Result<()
     assert!(!s.contains("FUTURE_EVENT_MUST_NOT_LEAK") && s.contains("OLDER_CONTEXT_SENTINEL"));
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let sel = msgs.last().unwrap()["content"].as_str().unwrap();
-    assert!(sel.starts_with("Before messages 0-2 ") && !sel.contains("source-old"));
+    assert!(sel.contains("write a short plain-text report") && !sel.contains("source-old"));
     assert_eq!(msgs[0]["content"], "Frozen original opening instructions");
     Ok(())
 }
@@ -308,7 +308,7 @@ async fn fork_control_prompt_does_not_depend_on_session_history_tools() -> Resul
         let rows = f.wire.requests.lock().unwrap();
         let msgs = rows[0].1["messages"].as_array().unwrap();
         let control = msgs.last().unwrap()["content"].as_str().unwrap();
-        assert!(control.starts_with("Before messages 0-2 "));
+        assert!(control.contains("write a short plain-text report"));
         assert!(control.contains("at most about 2000 tokens"));
         assert!(!control.contains("history retrieval tools"));
         prompts.push(control.to_owned());

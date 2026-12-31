@@ -129,7 +129,7 @@ async fn fork_reads_the_cache(
     let mut control = message(
         "",
         Role::User,
-        "Before messages 0-2 of this chat are folded out of context, write a short plain-text report on them. Plain text only, no tool calls.",
+        "Before the older part of this chat is folded out of context, write a short plain-text report. Plain text only, no tool calls.",
     );
     control.origin = Some(MessageOrigin::Generated);
     fork.messages.push(control);

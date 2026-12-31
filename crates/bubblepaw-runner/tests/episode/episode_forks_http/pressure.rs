@@ -15,7 +15,7 @@ struct PressureWire {
 
 /// The task of a report fork or of a note fork.
 fn asks_fork(text: &str) -> bool {
-    text.starts_with("Before messages ") || text.starts_with("Before the older part of this chat")
+    text.starts_with("Before the older part of this chat")
 }
 
 async fn pressure_reply(

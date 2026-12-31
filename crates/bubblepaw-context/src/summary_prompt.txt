@@ -37,9 +37,9 @@ The index so far:
 <the whole index>
 
 @@ report
-Before messages {first}-{last} of this chat are folded out of context, write a short plain-text report on them (at most about {episode_tokens} tokens) so you can carry on without them:
-- What was asked and what was done, with the exact names, paths, values, test results and errors you will need again.
-- What was decided and the reason given, what failed, and what is still open.
+Before the older part of this chat is folded out of context, write a short plain-text report (at most about {episode_tokens} tokens) so you can pick up right where you are:
+- What is done and what you found out, with the exact names, paths, values, test results and errors you will need again.
+- What is decided and why, what failed, and what is still open.
 - Values that exist only in this chat (tallies, data, definitions), in full.
 Start with a line `# ` and a specific title. Plain text only, no tool calls.
 @@ list

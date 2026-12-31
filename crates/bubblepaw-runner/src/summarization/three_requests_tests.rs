@@ -37,7 +37,7 @@ fn asks(request: &ModelRequest) -> &'static str {
         "list"
     } else if request.system_prompt.starts_with("You keep the index") {
         "index"
-    } else if task.starts_with("Before messages ") {
+    } else if task.contains("write a short plain-text report") {
         "report"
     } else if task.starts_with("Before the older part of this chat") {
         "note"

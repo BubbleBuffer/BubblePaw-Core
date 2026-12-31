@@ -237,7 +237,7 @@ async fn messages_fork_keeps_signed_thinking_prefix_and_marks_the_cut() -> Resul
     );
     assert_eq!(blocks[0]["cache_control"], json!({"type":"ephemeral"}));
     let ctrl = blocks[1]["text"].as_str().unwrap();
-    assert!(ctrl.starts_with("Before messages 0-4 "));
+    assert!(ctrl.contains("write a short plain-text report"));
     Ok(())
 }
 
@@ -294,7 +294,7 @@ async fn responses_and_codex_forks_keep_reasoning_prefix_instructions_and_cache_
         fi.len() == mi.len() + 1 && &fi[..mi.len()] == mi && fi[4]["encrypted_content"] == "ENC2"
     );
     let ctrl = fi[mi.len()]["content"][0]["text"].as_str().unwrap();
-    assert!(ctrl.starts_with("Before messages 0-4 "));
+    assert!(ctrl.contains("write a short plain-text report"));
 
     let (cbase, crows) = serve("/responses", events).await?;
     let dir = tempfile::tempdir()?;
