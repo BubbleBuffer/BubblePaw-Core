@@ -38,6 +38,19 @@ export class Turn {
 	lastMessageId: string | undefined;
 	/** Ids of the user messages this step pushed into the running query. */
 	steered: string[] = [];
+	/** A summary fork: a tool call does not end the step. It is denied, the model
+	 *  answers again, and only that last reply is the step's content. */
+	fork = false;
+	denied = false;
+
+	/** The results Claude Code wrote for a fork's refused calls: what came before
+	 *  them is no part of the reply. Its usage stays counted. */
+	dropDenied(message: any): void {
+		if (!this.fork || !message?.content?.some?.((b: any) => b.type === "tool_result")) return;
+		this.denied = true;
+		this.blocks = [];
+		this.blockStart = 0;
+	}
 
 	toolCalls(): ToolCall[] {
 		return this.blocks.filter((b): b is Extract<Block, { type: "tool" }> => b.type === "tool").map((b) => ({ id: b.id, name: b.name, arguments: b.args }));
@@ -134,6 +147,19 @@ export class Turn {
 	dropAbandoned(): void {
 		this.blocks.splice(this.blockStart);
 		this.streamOpen = false;
+	}
+}
+
+/** A one-off result is the aggregate for its whole isolated query: it replaces the
+ *  per-message totals and keeps the model they named, plus the thinking delta. */
+export function aggregateOneOff(turn: Turn, usage: any): void {
+	const reasoning = turn.totals().reasoning_tokens;
+	const model = turn.reportedModel();
+	turn.usage.clear();
+	turn.messageModels.clear();
+	turn.recordUsage(undefined, usage, model);
+	if (usage.output_tokens_details?.thinking_tokens == null && reasoning !== undefined) {
+		turn.recordUsage(undefined, { output_tokens_details: { thinking_tokens: reasoning } });
 	}
 }
 

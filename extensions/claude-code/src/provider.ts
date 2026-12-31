@@ -22,7 +22,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { appendFileSync } from "node:fs";
 import { bubblepawToolName, MCP_SERVER_NAME, oneOffPrompt } from "./convert.js";
 import { cancelled, classify, classifyThrown, logStderr, resultErrorText, type FailureContext } from "./errors.js";
-import { forkCut, forkOptions, forkParts, forkPrompt, readRecords } from "./fork.js";
+import { calledTool, forkCut, forkOptions, forkParts, forkPrompt, readRecords } from "./fork.js";
 import { createToolServer, ParkingLot } from "./mcp-server.js";
 import { decide, notesText, stableCount, writeSession, type Decision, type Mirror } from "./mirror.js";
 import { makePromptStream, userMessage, type PromptStream } from "./prompt-stream.js";
@@ -30,7 +30,7 @@ import { replayState } from "./replay-state.js";
 import { assertUnchangedOptions, requestOptions, type RequestOptions } from "./request-options.js";
 import { ProviderError, type ModelRequest, type ModelResponse, type ToolCall, type Usage } from "./types.js";
 import { rateLimitInfo, type RateLimitInfo } from "./quota.js";
-import { cutInput, reportedFailure, Turn } from "./turn.js";
+import { aggregateOneOff, cutInput, reportedFailure, Turn } from "./turn.js";
 
 export type QueryFn = (args: { prompt: any; options: any }) => AsyncIterable<any> & {
 	interrupt?: () => Promise<unknown>;
@@ -417,7 +417,7 @@ export class ClaudeCodeProvider {
 					live.turn.resultUsage(message.usage, live.returnedUsage, message.modelUsage);
 					if (errorText !== undefined) {
 						const detail = live.turn.syntheticText ? `${errorText}\n${live.turn.syntheticText}` : errorText;
-						this.fail(live, classify(detail, live.failure));
+						this.fail(live, live.turn.fork && message.subtype === "error_max_turns" ? calledTool() : classify(detail, live.failure));
 					} else {
 						this.resultOutput(live, message);
 						if (!live.turn.sawStream && !live.turn.text() && typeof message.result === "string" && message.result) {
@@ -439,6 +439,7 @@ export class ClaudeCodeProvider {
 				if (!live.waiter) continue;
 				if (message.type === "stream_event") this.streamEvent(live, message.event);
 				else if (message.type === "assistant") this.assistantMessage(live, message.message);
+				else if (message.type === "user") live.turn.dropDenied(message.message);
 			}
 			live.alive = false;
 			if (live.waiter && !live.discarded) this.fail(live, new ProviderError("transient", "Claude Code query ended without a result"));
@@ -589,8 +590,8 @@ export class ClaudeCodeProvider {
 					delete block.index;
 				}
 				// Tool calls complete: end the step. The MCP handlers park Claude
-				// Code until the next step delivers the results.
-				if (turn.toolCalls().length > 0) this.finish(live);
+				// Code until the next step delivers the results. A fork delivers none.
+				if (!turn.fork && turn.toolCalls().length > 0) this.finish(live);
 				return;
 		}
 	}
@@ -632,7 +633,7 @@ export class ClaudeCodeProvider {
 			}
 		}
 		turn.recordUsage(message.id, message.usage, message.model);
-		if (sawTool) this.finish(live);
+		if (sawTool && !turn.fork) this.finish(live);
 	}
 
 	/** Session-less steps (summaries): pcb's isolated summary, a separate
@@ -717,8 +718,8 @@ export class ClaudeCodeProvider {
 
 	/** `summary_fork`: a side call branching the mirrored session after the last
 	 *  message before the request's final user message (fork.ts). Never touches
-	 *  the mirror or the parent query; a tool call in the reply fails the call and
-	 *  nothing is run. */
+	 *  the mirror or the parent query. No tool runs: a call is denied and the model
+	 *  answers once more; a second one, or no text after one, fails the call. */
 	async summaryFork(request: ModelRequest, stepId: unknown, onText: (text: string) => void): Promise<ModelResponse> {
 		const options = requestOptions(request);
 		const { prefix, prompt } = forkParts(request);
@@ -726,6 +727,7 @@ export class ClaudeCodeProvider {
 		if (!mirror || mirror.needsRebuild || (mirror.model && mirror.model !== request.model)) throw new ProviderError("transient", "no mirrored session to fork");
 		const { at, pending } = forkCut(readRecords(mirror, this.opts.claudeDir), prefix, new Set(request.tools.map((t) => t.name)));
 		const live = new Live("", request.model, request.tools.map((t) => t.name), null, options);
+		live.turn.fork = true;
 		const mcpServers = request.tools.length ? { [MCP_SERVER_NAME]: createToolServer(MCP_SERVER_NAME, request.tools, live.lot) } : undefined;
 		const queryOpts: any = {
 			...queryOptions({ cwd: this.cwd, model: request.model, systemPrompt: request.system_prompt, env: this.opts.env, systemPromptMode: this.opts.systemPromptMode }),
@@ -754,7 +756,7 @@ export class ClaudeCodeProvider {
 		void this.consume(live, handle);
 		try {
 			const response = await done;
-			if (response.tool_calls.length > 0) throw reportedFailure(new ProviderError("fatal", "the summary fork called a tool; none was run"), live.turn);
+			if (response.tool_calls.length > 0 || (live.turn.denied && !response.text)) throw reportedFailure(calledTool(), live.turn);
 			return { ...response, provider_state: undefined };
 		} finally {
 			this.running.delete(stepId);
@@ -778,19 +780,6 @@ export class ClaudeCodeProvider {
 			live.kill("session closed");
 		}
 		this.mirrors.delete(sessionId);
-	}
-}
-
-/** A one-off result is the aggregate for its whole isolated query: it replaces the
- *  per-message totals and keeps the model they named, plus the thinking delta. */
-function aggregateOneOff(turn: Turn, usage: any): void {
-	const reasoning = turn.totals().reasoning_tokens;
-	const model = turn.reportedModel();
-	turn.usage.clear();
-	turn.messageModels.clear();
-	turn.recordUsage(undefined, usage, model);
-	if (usage.output_tokens_details?.thinking_tokens == null && reasoning !== undefined) {
-		turn.recordUsage(undefined, { output_tokens_details: { thinking_tokens: reasoning } });
 	}
 }
 

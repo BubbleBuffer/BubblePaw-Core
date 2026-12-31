@@ -34,7 +34,8 @@ export function forkParts(request: ModelRequest): { prefix: Message[]; prompt: s
 /** Options that make the query a fork which cannot run a tool: the SDK's
  *  `canUseTool` refuses every call (the host executes tools, never this process,
  *  so a refused call is also never parked for release). Measured: neither the
- *  permission mode nor `canUseTool` changes the cached prefix. */
+ *  permission mode nor `canUseTool` changes the cached prefix. The refusal goes
+ *  back to the model, and `maxTurns` leaves it exactly one more turn to answer. */
 export function forkOptions(parentId: string, cutUuid: string) {
 	return {
 		resume: parentId,
@@ -42,8 +43,14 @@ export function forkOptions(parentId: string, cutUuid: string) {
 		resumeSessionAt: cutUuid,
 		persistSession: false,
 		permissionMode: "default",
+		maxTurns: 2,
 		canUseTool: async () => ({ behavior: "deny" as const, message: "No tools in this task; answer in text." }),
 	};
+}
+
+/** What a fork fails with when calling a tool is all it did with its turns. */
+export function calledTool(): ProviderError {
+	return new ProviderError("fatal", "the summary fork called a tool; none was run");
 }
 
 /** The parent session file's records, without a trailing line still being written. */
