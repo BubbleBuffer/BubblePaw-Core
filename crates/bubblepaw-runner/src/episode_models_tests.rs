@@ -48,7 +48,7 @@ fn summary_prompt_substitutes_episode_values_and_optional_blocks() {
         archive_tokens: 750,
         archive: "### Auth\n- old rule [E1, messages 2-3]".into(),
     };
-    let rendered = fork_requests::summary_instructions(&input, None);
+    let rendered = crate::lcm::render_summary_prompt(&input);
     for expected in [
         "Messages 10-20 are leaving the live context",
         "- (message 10) Fix auth",
@@ -68,7 +68,6 @@ fn summary_prompt_substitutes_episode_values_and_optional_blocks() {
     }
     for placeholder in [
         "{opening}",
-        "{numbers}",
         "{first}",
         "{last}",
         "{users}",
@@ -105,7 +104,7 @@ fn summary_prompt_omits_archive_and_running_blocks_when_not_needed() {
         archive_tokens: 1050,
         archive: String::new(),
     };
-    let rendered = fork_requests::summary_instructions(&input, None);
+    let rendered = crate::lcm::render_summary_prompt(&input);
     assert!(rendered.contains("What the user typed in this part"));
     assert!(rendered.contains("\n(none)\n"));
     assert!(rendered.contains("List so far:\n(empty)\n"));
@@ -114,48 +113,4 @@ fn summary_prompt_omits_archive_and_running_blocks_when_not_needed() {
     assert!(!rendered.contains("=== ARCHIVE ==="));
     assert!(!rendered.contains("For this manual compaction"));
     assert!(rendered.ends_with("=== STILL APPLIES ===\n<the whole list, or unchanged>\n"));
-}
-
-#[test]
-fn message_numbers_lists_messages_by_role_and_joins_tool_results() {
-    let message = |role, origin, calls: &[&str]| Message {
-        role,
-        origin,
-        tool_calls: calls
-            .iter()
-            .map(|name| bubblepaw_core::ToolCall {
-                id: format!("call-{name}"),
-                name: (*name).to_owned(),
-                arguments: serde_json::Value::Null,
-            })
-            .collect(),
-        ..Default::default()
-    };
-    let cases = [
-        (
-            45,
-            vec![
-                message(Role::User, Some(MessageOrigin::Typed), &[]),
-                message(Role::User, Some(MessageOrigin::ChildTask), &[]),
-                message(Role::Assistant, None, &["read", "search"]),
-                message(Role::Tool, None, &[]),
-                message(Role::Tool, None, &[]),
-                message(Role::Assistant, None, &[]),
-            ],
-            "Numbers of these messages:\n45 user\n46 delegated task\n47 assistant: read, search\n48-49 results\n50 assistant",
-        ),
-        (
-            7,
-            vec![
-                message(Role::System, None, &[]),
-                message(Role::User, Some(MessageOrigin::Generated), &[]),
-                message(Role::Tool, None, &[]),
-                message(Role::Assistant, None, &["js"]),
-            ],
-            "Numbers of these messages:\n7 host note\n8 host note\n9 result\n10 assistant: js",
-        ),
-    ];
-    for (first, messages, expected) in cases {
-        assert_eq!(fork_requests::message_numbers(&messages, first), expected);
-    }
 }

@@ -1,5 +1,5 @@
-//! Admission is repeated after appending recovery controls so a retry cannot
-//! exceed the captured fork's byte or physical context budgets.
+//! A fork must fit the captured byte and physical context budgets with its task
+//! appended.
 use super::*;
 
 pub(super) struct ForkSize {
@@ -9,11 +9,16 @@ pub(super) struct ForkSize {
     pub window: Option<usize>,
 }
 
+/// `room_needed` is set for the note fork, which goes past its span. It starts
+/// where the chat is already due for a summary, so with a known window it needs
+/// only the room its own reply takes, not the main turn's reserve, and an output
+/// limit larger than what is left is cut to it.
 pub(super) fn admit_fork(
     models: &HttpEpisodeModels,
     fork: &EpisodeFork,
     session: &str,
-    request: &ModelRequest,
+    request: &mut ModelRequest,
+    room_needed: Option<usize>,
 ) -> Result<ForkSize> {
     let unavailable = |reason: &str| models.fork_unavailable(session, &request.model, reason);
     let input_bytes = bubblepaw_core::prepared_request_bytes(request)?;
@@ -46,14 +51,28 @@ pub(super) fn admit_fork(
         (Some(configured), Some(physical)) => Some(configured.min(physical)),
         (configured, physical) => configured.or(physical),
     };
-    let output_reserve = request
-        .max_output_tokens
-        .map(|tokens| tokens as usize)
-        .unwrap_or(0)
-        .max(fork.output_reserve_tokens);
-    if window.is_some_and(|window| tokens.saturating_add(output_reserve) > window) {
-        return Err(unavailable("context_window_limit"));
-    }
+    let output_reserve = match (room_needed, window) {
+        (Some(needed), Some(window)) => {
+            let room = window.saturating_sub(tokens);
+            if room < needed {
+                return Err(unavailable("context_window_limit"));
+            }
+            let room = u32::try_from(room).unwrap_or(u32::MAX);
+            request.max_output_tokens = request.max_output_tokens.map(|limit| limit.min(room));
+            needed
+        }
+        _ => {
+            let reserve = request
+                .max_output_tokens
+                .map(|tokens| tokens as usize)
+                .unwrap_or(0)
+                .max(fork.output_reserve_tokens);
+            if window.is_some_and(|window| tokens.saturating_add(reserve) > window) {
+                return Err(unavailable("context_window_limit"));
+            }
+            reserve
+        }
+    };
     Ok(ForkSize {
         input_bytes,
         tokens,

@@ -1,4 +1,5 @@
 //! Summary model trait, request/response types, and output validation.
+use crate::lcm_archive::Record;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use bubblepaw_core::{ModelRequest, Provider, Usage};
@@ -18,6 +19,8 @@ pub struct SummaryInput {
     pub span_text: String,
     pub first: usize,
     pub last: usize,
+    /// The typed messages of the span with their numbers: previews for the
+    /// one-piece request, whole for the request that follows a forked report.
     pub users: String,
     pub episode: usize,
     pub episode_tokens: usize,
@@ -25,10 +28,27 @@ pub struct SummaryInput {
     pub list: String,
     pub running: bool,
     pub leaving: String,
-    /// Leaving episodes the model does not see in its own context.
+    /// The leaving episodes in full.
     pub leaving_text: String,
     pub archive_tokens: usize,
     pub archive: String,
+}
+
+impl SummaryInput {
+    /// The typed messages of the span, if there are any.
+    pub fn typed_users(&self) -> Option<&str> {
+        let users = self.users.trim();
+        (!users.is_empty() && users != "(none)").then_some(users)
+    }
+
+    /// Whether `record` can change: the list after typed messages in the span,
+    /// the index when episodes leave the context now.
+    pub fn can_change(&self, record: Record) -> bool {
+        match record {
+            Record::List => self.typed_users().is_some(),
+            Record::Index => !self.leaving.trim().is_empty(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -36,6 +56,8 @@ pub struct EpisodeFork {
     pub request: ModelRequest,
     pub first_message_id: String,
     pub last_message_id: String,
+    /// The last message the fork sees: `last_message_id` or a later one.
+    pub end_message_id: String,
     /// The immutable provider generation used to prepare the captured request.
     pub provider: Arc<dyn Provider>,
     pub max_request_bytes: usize,
@@ -61,6 +83,28 @@ pub trait EpisodeModels: Send + Sync {
 
     fn has_history_tools(&self, _session: &str) -> bool {
         true
+    }
+
+    /// Completes a forked report with the list and the index, each in a request of
+    /// its own when it can change. `fork` is the one that wrote the report. The default is for adapters whose fork summary
+    /// already carries them.
+    async fn complete_report(
+        &self,
+        _input: SummaryInput,
+        _fork: EpisodeFork,
+        report: SummaryResult,
+    ) -> Result<SummaryResult> {
+        Ok(report)
+    }
+
+    /// A short note on the open work and what it cost, from a fork at the end of
+    /// the chat.
+    async fn note_fork(
+        &self,
+        _input: SummaryInput,
+        _fork: EpisodeFork,
+    ) -> Result<Option<(String, Usage)>> {
+        Ok(None)
     }
 
     async fn summarize_fork(

@@ -161,7 +161,11 @@ pub fn after_compaction(store: Store) -> crate::lcm_context::TaskList {
         if items.is_empty() {
             return Ok(None);
         }
-        let mut text = format!("Current task list ({}):\n{}", counts(&items), lines(&items));
+        let mut text = format!(
+            "Task list as last updated with todo ({}):\n{}",
+            counts(&items),
+            lines(&items)
+        );
         if history {
             text.push_str(HISTORY_HINT);
         }

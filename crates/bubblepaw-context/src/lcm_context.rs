@@ -3,7 +3,7 @@ use crate::{
     CatalogWindowResolver, ContextLive, RuntimeInventory,
     episode_models::{EpisodeFork, EpisodeModels},
     history_snapshot::HistorySnapshot,
-    lcm::{RESUME_AFTER_COMPACTION, SummaryConfig},
+    lcm::SummaryConfig,
     lcm_tokens::{
         IMAGE_ATTACHMENT_TOKENS, TokenCache, canonical_message_tokens, message_fingerprint,
         source_reasoning_tokens,
@@ -65,6 +65,8 @@ pub struct LcmContext {
     pub(super) captures: Arc<Mutex<HashMap<String, Arc<fork::CapturedRequest>>>>,
     token_cache: Arc<Mutex<TokenCache>>,
     pub(super) prefix_changes: Arc<Mutex<HashMap<String, String>>>,
+    /// What the model reads last after the summary just applied: kind and text.
+    pub(super) continuations: Arc<Mutex<HashMap<String, (&'static str, String)>>>,
     automatic: bool,
     pub(super) surface_refresh: Option<SurfaceRefresh>,
     task_list: Option<TaskList>,
@@ -104,6 +106,7 @@ impl LcmContext {
             captures: Arc::default(),
             token_cache: Arc::default(),
             prefix_changes: Arc::default(),
+            continuations: Arc::default(),
             automatic: true,
             surface_refresh: None,
             task_list: None,
@@ -184,7 +187,7 @@ impl LcmContext {
         let snapshot = HistorySnapshot::index(&self.store, session)?;
         let config = self.config_for(session, "");
         Ok(self
-            .build_fork(session, &snapshot, first, last, &config)?
+            .build_fork(session, &snapshot, first, last, last, &config)?
             .map(|(fork, _)| fork))
     }
 
@@ -388,6 +391,8 @@ impl LcmContext {
             }
         }
         if applied && let Some(list) = &self.task_list {
+            // The whole list follows; a waiting reminder would print it twice.
+            writer.discard_pending_reminders(&["todo_reminder:"]);
             match list(session, self.models.has_history_tools(session)) {
                 Ok(Some(text)) => writer.remind_fresh("todo", &text),
                 Ok(None) => {}
@@ -395,10 +400,10 @@ impl LcmContext {
                 Err(error) => tracing::warn!(%error, "Could not read the task list"),
             }
         }
-        if applied && !manual && self.notes.is_some() {
-            // Its own kind: inside the inventory it would change that text,
-            // and the plain inventory would be sent again a step later.
-            writer.remind_fresh("resume", RESUME_AFTER_COMPACTION);
+        // Its own kind: inside the inventory it would change that text,
+        // and the plain inventory would be sent again a step later.
+        if applied && let Some((kind, text)) = self.continuations.lock().unwrap().get(session) {
+            writer.remind_fresh(kind, text);
         }
         Ok(())
     }
@@ -470,9 +475,11 @@ impl ContextPreparation for LcmContext {
     fn release_session(&self, session: &str) {
         self.captures.lock().unwrap().remove(session);
         self.meters.lock().unwrap().remove(session);
+        self.continuations.lock().unwrap().remove(session);
     }
 
     fn take_prefix_change(&self, session_id: &str) -> Option<String> {
+        self.continuations.lock().unwrap().remove(session_id);
         self.prefix_changes.lock().unwrap().remove(session_id)
     }
 

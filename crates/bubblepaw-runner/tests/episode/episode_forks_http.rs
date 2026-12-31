@@ -83,15 +83,10 @@ async fn serialized_fork_preserves_native_prefix_tools_route_and_main_continuati
     assert_eq!(messages[prefix.len()]["role"], "user");
     let control = messages[prefix.len()]["content"].as_str().unwrap();
     assert!(control.starts_with(
-        "This chat has grown long, so messages 0-2 leave your context after this reply."
+        "Before the older part of this chat is folded out of context, write a short plain-text report (at most about 2000 tokens)"
     ));
-    for needle in [
-        "message 2 is only where the snapshot ends.\n\nNumbers of these messages:\n0 user\n1 assistant: js\n2 result\n\nWhat the user typed in this part",
-        "1. Progress report 1, at most about 2000 tokens.",
-        "List so far:\n(empty)\n\nReply exactly in this form:\n# <title>\n<report>\n\n=== STILL APPLIES ===",
-    ] {
-        assert!(control.contains(needle), "missing: {needle}");
-    }
+    // The list and the index are not the fork's business.
+    assert!(!control.contains("STILL APPLIES") && !control.contains("typed"));
     assert!(!control.contains("Source mapping:"));
     assert!(messages.iter().any(|m| {
         m["content"]
@@ -133,8 +128,6 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         )?;
         let mut si = input();
         si.episode_tokens = 400;
-        si.leaving = "1-2".into();
-        si.archive = "### Earlier\n- old fact [E1, messages 2-3]".into();
         m.summarize_fork(si, fork(f.registry.clone(), original))
             .await?;
         let rows = f.wire.requests.lock().unwrap();
@@ -146,9 +139,7 @@ async fn fork_output_allowance_preserves_main_default_unless_summary_role_overri
         );
         let msgs = body["messages"].as_array().unwrap();
         let control = msgs.last().unwrap()["content"].as_str().unwrap();
-        assert!(control.contains("Progress report 1, at most about 400 tokens"));
-        assert!(control.contains("3. Episodes 1-2 leave the context now"));
-        assert!(control.contains("- old fact [E1, messages 2-3]"));
+        assert!(control.contains("at most about 400 tokens"));
     }
     Ok(())
 }
@@ -180,10 +171,7 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
     let rows = f.wire.requests.lock().unwrap();
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let control = msgs.last().unwrap()["content"].as_str().unwrap();
-    assert!(control.contains(
-        "Numbers of these messages:\n0 user\n1 host note\n2 delegated task\n3 assistant: js\n4 result"
-    ));
-    assert!(!control.contains("Source mapping:"));
+    assert!(control.contains("write a short plain-text report"));
     assert_eq!(
         msgs[2]["content"],
         "[host notice] canonical inventory unchanged"
@@ -198,28 +186,33 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
 }
 
 #[tokio::test]
-async fn a_second_returned_tool_call_fails_after_one_refusal_and_both_are_billed() -> Result<()> {
+async fn a_tool_call_in_the_report_fork_is_refused_and_asked_once_more() -> Result<()> {
     let returned = json!({"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"new-call","type":"function","function":{"name":"js","arguments":"{\"code\":\"throw 1\"}"}}]}}],"usage":{"prompt_tokens":111,"completion_tokens":17,"prompt_tokens_details":{"cached_tokens":100,"cache_creation_tokens":7},"completion_tokens_details":{"reasoning_tokens":12}}});
-    let f = fixture(vec![returned.clone(), returned]).await?;
-    let error = models(f.registry.clone(), None)?
+    let f = fixture(vec![returned, reply("# Memory\nRecorded.")]).await?;
+    let result = models(f.registry.clone(), None)?
         .summarize_fork(input(), fork(f.registry.clone(), request()))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("tool_call_returned"));
-    let u = decision_error_usage(&error).unwrap();
-    assert_eq!((u.input_tokens, u.output_tokens), (222, 34));
-    let pe = ProviderError::of(&error).unwrap();
-    assert!(!pe.published && pe.kind == ProviderErrorKind::Fatal);
-    let fu = pe.usage.as_ref().unwrap();
+        .await?;
+    assert_eq!(result.summary, "# Memory\nRecorded.");
+    let u = result.usage;
+    assert_eq!((u.input_tokens, u.output_tokens), (111 + 501, 17 + 23));
     assert_eq!(
-        (
-            fu.cache_read_tokens,
-            fu.cache_creation_tokens,
-            fu.reasoning_tokens
-        ),
-        (200, 14, Some(24))
+        (u.cache_read_tokens, u.cache_creation_tokens),
+        (100 + 400, 7)
     );
-    assert_eq!(f.wire.requests.lock().unwrap().len(), 2);
+    let rows = f.wire.requests.lock().unwrap();
+    assert_eq!(rows.len(), 2);
+    let first = rows[0].1["messages"].as_array().unwrap();
+    let second = rows[1].1["messages"].as_array().unwrap();
+    // The first request, the model's call and the refusal of it.
+    assert_eq!(second[..first.len()], first[..]);
+    assert_eq!(second.len(), first.len() + 2);
+    assert_eq!(second[first.len()]["tool_calls"][0]["id"], "new-call");
+    assert_eq!(second[first.len() + 1]["tool_call_id"], "new-call");
+    assert!(
+        second[first.len() + 1]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("No tools in this task"))
+    );
     Ok(())
 }
 
@@ -244,10 +237,7 @@ async fn unknown_window_still_forks_and_future_source_is_excluded() -> Result<()
     assert!(!s.contains("FUTURE_EVENT_MUST_NOT_LEAK") && s.contains("OLDER_CONTEXT_SENTINEL"));
     let msgs = rows[0].1["messages"].as_array().unwrap();
     let sel = msgs.last().unwrap()["content"].as_str().unwrap();
-    assert!(
-        sel.contains("Numbers of these messages:\n0 user\n1 assistant: js\n2 result")
-            && !sel.contains("source-old")
-    );
+    assert!(sel.contains("write a short plain-text report") && !sel.contains("source-old"));
     assert_eq!(msgs[0]["content"], "Frozen original opening instructions");
     Ok(())
 }
@@ -318,8 +308,8 @@ async fn fork_control_prompt_does_not_depend_on_session_history_tools() -> Resul
         let rows = f.wire.requests.lock().unwrap();
         let msgs = rows[0].1["messages"].as_array().unwrap();
         let control = msgs.last().unwrap()["content"].as_str().unwrap();
-        assert!(control.starts_with("This chat has grown long"));
-        assert!(control.contains("Progress report 1, at most about 2000 tokens"));
+        assert!(control.contains("write a short plain-text report"));
+        assert!(control.contains("at most about 2000 tokens"));
         assert!(!control.contains("history retrieval tools"));
         prompts.push(control.to_owned());
     }

@@ -78,6 +78,18 @@ pub(crate) fn running_span(metadata: &[Message], cut: usize) -> bool {
         .any(|turn| turn.first < cut && cut < turn.end)
 }
 
+/// Whether the latest turn is still open: the assistant or a tool has acted in
+/// it and it does not end with an answer.
+pub(crate) fn has_open_work(metadata: &[Message]) -> bool {
+    turns(metadata).last().is_some_and(|turn| {
+        metadata[turn.first..turn.end]
+            .iter()
+            .rev()
+            .find(|message| matches!(message.role, Role::Assistant | Role::Tool))
+            .is_some_and(|message| message.role == Role::Tool || !message.tool_calls.is_empty())
+    })
+}
+
 fn after_answer(earlier: &[Message]) -> bool {
     earlier
         .iter()
@@ -230,4 +242,37 @@ fn push_block(out: &mut String, block: &str) {
         out.push_str("\n\n");
     }
     out.push_str(block);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bubblepaw_core::ToolCall;
+
+    #[test]
+    fn open_work_is_a_latest_turn_without_its_answer() {
+        let message = |role, call: bool| {
+            let mut message = Message::new("session", role, "text".into());
+            if call {
+                message.tool_calls.push(ToolCall {
+                    id: "call".into(),
+                    name: "read".into(),
+                    arguments: serde_json::Value::Null,
+                });
+            }
+            message
+        };
+        let ask = || message(Role::User, false);
+        let call = || message(Role::Assistant, true);
+        let result = || message(Role::Tool, false);
+        let answer = || message(Role::Assistant, false);
+        for (history, open) in [
+            (vec![ask(), call(), result()], true),
+            (vec![ask(), answer(), ask(), call(), result()], true),
+            (vec![ask(), call(), result(), answer(), ask()], false),
+            (vec![ask(), call(), result(), answer()], false),
+        ] {
+            assert_eq!(has_open_work(&history), open, "{history:?}");
+        }
+    }
 }

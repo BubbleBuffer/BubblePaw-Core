@@ -1,7 +1,13 @@
 //! Single-pass compaction, failure suppression, and atomic episode/view commit.
 use super::summarize::SpanRequest;
 use super::*;
-use crate::{history_snapshot::HistorySnapshot, lcm, lcm_archive, lcm_tokens::text_tokens};
+use crate::{
+    history_snapshot::HistorySnapshot,
+    lcm::{self, RESUME_AFTER_COMPACTION},
+    lcm_archive,
+    lcm_memory::has_open_work,
+    lcm_tokens::text_tokens,
+};
 use bubblepaw_core::{
     CancellationToken, ContextEpisode, ContextEvent, ContextEventKind, ContextTrigger,
 };
@@ -148,10 +154,11 @@ impl LcmContext {
             leaving: leaving.clone(),
             sizes,
             focus,
+            manual,
             config: &config,
             cancellation: &cancellation,
         };
-        let (final_cut, summary) = match self.summarize_span(&span_request).await {
+        let (final_cut, summary, note) = match self.summarize_span(&span_request).await {
             Ok(done) => done,
             Err(error) if manual || cancellation.is_cancelled() => return Err(error),
             Err(error) => {
@@ -333,6 +340,11 @@ impl LcmContext {
             surface_rebind.as_ref(),
         )?;
         self.captures.lock().unwrap().remove(session);
+        self.keep_continuation(
+            session,
+            note,
+            !manual && self.notes.is_some() && has_open_work(&snapshot.metadata),
+        );
         if surface_rebind.is_some() {
             self.surface_rebinds.lock().unwrap().insert(session.into());
         }
@@ -349,5 +361,26 @@ impl LcmContext {
             )),
             usage: None,
         })
+    }
+
+    /// Hold what the model reads last after this summary: where its open work stands,
+    /// or else, after an automatic summary in the middle of work, the plain
+    /// instruction to go on. A new question gets neither.
+    fn keep_continuation(&self, session: &str, open_work: Option<(usize, String)>, resume: bool) {
+        let continuation = match open_work {
+            Some((at, notes)) => Some((
+                "open_work",
+                format!(
+                    "Open work at message {at} (a newer user message takes precedence):\n{notes}\n\n{RESUME_AFTER_COMPACTION}"
+                ),
+            )),
+            None if resume => Some(("resume", RESUME_AFTER_COMPACTION.to_owned())),
+            None => None,
+        };
+        let mut held = self.continuations.lock().unwrap();
+        match continuation {
+            Some(continuation) => held.insert(session.into(), continuation),
+            None => held.remove(session),
+        };
     }
 }

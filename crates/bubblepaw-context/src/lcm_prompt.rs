@@ -1,31 +1,34 @@
-//! The summary prompt: one template for the fork of the running chat and for the
-//! fresh conversation, which differ in their first paragraph.
+//! The summary requests: the report a fork of the running chat writes, the updates
+//! of the list and of the index that follow it, the note on the open work, and the
+//! one-piece request of a fresh conversation.
 
-use crate::episode_models::SummaryInput;
-use std::sync::OnceLock;
+use crate::{episode_models::SummaryInput, lcm_archive::Record};
+use std::{collections::HashMap, sync::OnceLock};
 
 pub const SUMMARY_PROMPT: &str = include_str!("summary_prompt.txt");
 
-fn prompt_template() -> &'static [String; 6] {
-    static TEMPLATE: OnceLock<[String; 6]> = OnceLock::new();
-    TEMPLATE.get_or_init(|| {
+/// A part of the prompt file: the one-piece request comes first, without a name,
+/// then the parts after their `@@ name` lines.
+fn part(name: &str) -> &'static str {
+    static PARTS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
         // A Windows checkout can hold CRLF line ends.
         let prompt = SUMMARY_PROMPT.replace("\r\n", "\n");
-        let (base, rest) = prompt.split_once("@@ chat\n").unwrap();
-        let (chat, rest) = rest.split_once("@@ fresh\n").unwrap();
-        let (fresh, rest) = rest.split_once("@@ running\n").unwrap();
-        let (running, rest) = rest.split_once("@@ archive_task\n").unwrap();
-        let (task, form) = rest.split_once("@@ archive_form\n").unwrap();
-        [
-            base,
-            chat.trim_end_matches('\n'),
-            fresh.trim_end_matches('\n'),
-            running.trim_end_matches('\n'),
-            task.trim_end_matches('\n'),
-            form,
-        ]
-        .map(str::to_owned)
-    })
+        let mut chunks = prompt.split("@@ ");
+        // The one-piece request and the archive form keep their line ends.
+        let mut parts = HashMap::from([(String::new(), chunks.next().unwrap().to_owned())]);
+        for chunk in chunks {
+            let (name, text) = chunk.split_once('\n').unwrap();
+            let text = if name == "archive_form" {
+                text
+            } else {
+                text.trim_end_matches('\n')
+            };
+            parts.insert(name.to_owned(), text.to_owned());
+        }
+        parts
+    });
+    &parts[name]
 }
 
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
@@ -49,91 +52,12 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-/// The summary request. `chat_numbers` is given by a fork of the running chat,
-/// with the numbered overview of the span or an empty string; a fresh
-/// conversation gives none.
-pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -> String {
-    let [base, chat_tpl, fresh_tpl, running_tpl, task_tpl, form_tpl] = prompt_template();
-    let first = input.first.to_string();
-    let last = input.last.to_string();
-    let episode = input.episode.to_string();
-    let episode_tokens = input.episode_tokens.to_string();
-    let list_tokens = input.list_tokens.to_string();
-    let numbers = match chat_numbers {
-        Some(numbers) if !numbers.is_empty() => format!("\n\n{numbers}"),
-        _ => String::new(),
-    };
-    let opening = fill(
-        if chat_numbers.is_some() {
-            chat_tpl
-        } else {
-            fresh_tpl
-        },
-        &[
-            ("{first}", &first),
-            ("{last}", &last),
-            ("{numbers}", &numbers),
-        ],
-    );
-    let running = if input.running {
-        fill(running_tpl, &[("{last}", &last)])
-    } else {
-        String::new()
-    };
-    let has_archive = !input.leaving.trim().is_empty();
-    let archive_task = if has_archive {
-        let archive = if input.archive.trim().is_empty() {
-            "(empty)"
-        } else {
-            input.archive.trim()
-        };
-        let archive_tokens = input.archive_tokens.to_string();
-        let leaving_text = if input.leaving_text.is_empty() {
-            "The leaving episodes stand in the memory above under their numbers.".to_owned()
-        } else {
-            format!(
-                "Leaving episodes that are not in the memory above:\n{}",
-                input.leaving_text
-            )
-        };
-        let task = fill(
-            task_tpl,
-            &[
-                ("{leaving}", input.leaving.trim()),
-                ("{archive_tokens}", &archive_tokens),
-                ("{archive}", archive),
-                ("{leaving_text}", &leaving_text),
-            ],
-        );
-        format!("\n{task}")
-    } else {
-        String::new()
-    };
-    let archive_form = if has_archive { form_tpl } else { "" };
-    let users = if input.users.trim().is_empty() {
-        "(none)"
-    } else {
-        input.users.trim()
-    };
-    let list = if input.list.trim().is_empty() {
-        "(empty)"
-    } else {
-        input.list.trim()
-    };
-    let mut prompt = fill(
-        base,
-        &[
-            ("{opening}", &opening),
-            ("{users}", users),
-            ("{episode}", &episode),
-            ("{episode_tokens}", &episode_tokens),
-            ("{list_tokens}", &list_tokens),
-            ("{list}", list),
-            ("{running}", &running),
-            ("{archive_task}", &archive_task),
-            ("{archive_form}", archive_form),
-        ],
-    );
+fn or_empty(text: &str) -> &str {
+    let text = text.trim();
+    if text.is_empty() { "(empty)" } else { text }
+}
+
+fn with_focus(mut prompt: String, input: &SummaryInput) -> String {
     if let Some(focus) = input
         .focus
         .as_deref()
@@ -145,4 +69,122 @@ pub fn render_summary_prompt(input: &SummaryInput, chat_numbers: Option<&str>) -
         ));
     }
     prompt
+}
+
+/// The one-piece request of a fresh conversation: report, list and index together.
+pub fn render_summary_prompt(input: &SummaryInput) -> String {
+    let first = input.first.to_string();
+    let last = input.last.to_string();
+    let episode = input.episode.to_string();
+    let episode_tokens = input.episode_tokens.to_string();
+    let list_tokens = input.list_tokens.to_string();
+    let archive_tokens = input.archive_tokens.to_string();
+    let opening = fill(part("fresh"), &[("{first}", &first), ("{last}", &last)]);
+    let running = if input.running {
+        fill(part("running"), &[("{last}", &last)])
+    } else {
+        String::new()
+    };
+    let (archive_task, archive_form) = if input.leaving.trim().is_empty() {
+        Default::default()
+    } else {
+        let task = fill(
+            part("archive_task"),
+            &[
+                ("{leaving}", input.leaving.trim()),
+                ("{archive_tokens}", &archive_tokens),
+                ("{index_rules}", part("index_rules")),
+                ("{archive}", or_empty(&input.archive)),
+                (
+                    "{leaving_text}",
+                    &format!(
+                        "Leaving episodes that are not in the memory above:\n{}",
+                        input.leaving_text
+                    ),
+                ),
+            ],
+        );
+        (format!("\n{task}"), part("archive_form"))
+    };
+    let prompt = fill(
+        part(""),
+        &[
+            ("{opening}", &opening),
+            ("{users}", input.typed_users().unwrap_or("(none)")),
+            ("{episode}", &episode),
+            ("{episode_tokens}", &episode_tokens),
+            ("{running}", &running),
+            ("{list_tokens}", &list_tokens),
+            ("{list}", or_empty(&input.list)),
+            ("{archive_task}", &archive_task),
+            ("{archive_form}", archive_form),
+        ],
+    );
+    with_focus(prompt, input)
+}
+
+/// What a fork of the running chat is asked: a plain report on the span.
+pub fn render_report_prompt(input: &SummaryInput) -> String {
+    let prompt = fill(
+        part("report"),
+        &[("{episode_tokens}", &input.episode_tokens.to_string())],
+    );
+    with_focus(prompt, input)
+}
+
+/// The request without the chat that brings one record up to date after
+/// `report`: its system prompt and its message. `None` when the record cannot
+/// change.
+pub fn render_record_prompt(
+    record: Record,
+    input: &SummaryInput,
+    report: &str,
+) -> Option<(String, String)> {
+    if !input.can_change(record) {
+        return None;
+    }
+    let first = input.first.to_string();
+    let last = input.last.to_string();
+    Some(match record {
+        Record::List => (
+            fill(
+                part("list"),
+                &[("{list_tokens}", &input.list_tokens.to_string())],
+            ),
+            fill(
+                part("list_input"),
+                &[
+                    ("{list}", or_empty(&input.list)),
+                    ("{first}", &first),
+                    ("{last}", &last),
+                    ("{users}", input.users.trim()),
+                    ("{report}", report.trim()),
+                ],
+            ),
+        ),
+        Record::Index => (
+            fill(
+                part("index"),
+                &[
+                    ("{archive_tokens}", &input.archive_tokens.to_string()),
+                    ("{index_rules}", part("index_rules")),
+                ],
+            ),
+            fill(
+                part("index_input"),
+                &[
+                    ("{archive}", or_empty(&input.archive)),
+                    ("{leaving_text}", &input.leaving_text),
+                ],
+            ),
+        ),
+    })
+}
+
+/// What a fork at the end of the chat is asked while its work is open.
+pub fn render_note_prompt(input: &SummaryInput) -> String {
+    fill(
+        part("note"),
+        &[("{notes_tokens}", &input.list_tokens.to_string())],
+    )
 }

@@ -144,6 +144,7 @@ pub(super) fn fork(registry: Arc<ProviderRegistry>, request: ModelRequest) -> Ep
         request,
         first_message_id: "source-u".into(),
         last_message_id: "source-t".into(),
+        end_message_id: "source-t".into(),
         provider: registry,
         max_request_bytes: 2 * 1024 * 1024,
         context_window: Some(200_000),

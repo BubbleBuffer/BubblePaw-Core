@@ -122,6 +122,7 @@ async fn fork(capabilities: Option<Value>) -> Result<(Result<()>, Vec<Value>)> {
                 request,
                 first_message_id: "source-u".into(),
                 last_message_id: "source-t2".into(),
+                end_message_id: "source-t2".into(),
                 provider: registry,
                 max_request_bytes: 2 * 1024 * 1024,
                 context_window: Some(200_000),
@@ -163,10 +164,7 @@ async fn an_extension_declaring_summary_fork_is_forked_and_without_it_never_fork
     let control = last["content"].as_str().unwrap();
     assert!(
         last["role"] == "user"
-            && control.starts_with("This chat has grown long, so messages 0-4")
-            && control.contains(
-                "Numbers of these messages:\n0 user\n1 assistant: js\n2 result\n3 assistant: js\n4 result"
-            )
+            && control.contains("write a short plain-text report")
             && !control.contains("FUTURE")
     );
 

@@ -101,7 +101,20 @@ fn marker(line: &str) -> Option<Marker> {
     Some(Marker::Archive(digits.parse().unwrap_or(0)))
 }
 
-fn strip_fence(text: &str) -> &str {
+/// `text` with every line quoted that would read as the start of a stored section.
+pub fn quote_markers(text: &str) -> String {
+    let lines: Vec<_> = text
+        .lines()
+        .map(|line| match marker(line) {
+            Some(_) => format!("> {line}"),
+            None => line.to_owned(),
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// The text without a code fence around all of it.
+pub fn strip_fence(text: &str) -> &str {
     let trimmed = text.trim();
     let Some(first_end) = trimmed.find('\n') else {
         return trimmed;
@@ -119,6 +132,45 @@ fn strip_fence(text: &str) -> &str {
         Some(inner) => inner.trim(),
         None => trimmed,
     }
+}
+
+/// What the summary keeps up to date beside the episodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    /// The index of the episodes that left the context.
+    Index,
+    /// What the user said that still applies.
+    List,
+}
+
+/// The block of a reply to the request for `record`, without a preface or another
+/// part. `None` when the part is missing or empty, so that it never replaces what
+/// is stored with nothing.
+pub fn record_reply(text: &str, record: Record) -> Option<String> {
+    let (mut lines, mut part) = (Vec::new(), None);
+    for line in strip_fence(text).lines() {
+        match marker(line) {
+            Some(found) => part = Some(found),
+            None => {
+                let wanted = match record {
+                    Record::Index => matches!(part, Some(Marker::Archive(_))),
+                    Record::List => matches!(part, Some(Marker::List)),
+                };
+                if wanted {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    let body = lines.join("\n").trim().to_owned();
+    // Unlike the list, the index has no `unchanged`: episodes were leaving.
+    if body.is_empty() || record == Record::Index && is_unchanged(&body) {
+        return None;
+    }
+    Some(match record {
+        Record::Index => format!("=== ARCHIVE ===\n{body}"),
+        Record::List => format!("=== STILL APPLIES ===\n{body}"),
+    })
 }
 
 fn split_title(body: &str, stored_title: &str) -> (String, String) {

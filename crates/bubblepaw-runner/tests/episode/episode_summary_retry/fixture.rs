@@ -147,6 +147,7 @@ pub(super) fn fork(provider: Arc<Script>, native: bool) -> EpisodeFork {
         },
         first_message_id: "source-u".into(),
         last_message_id: "source-a".into(),
+        end_message_id: "source-a".into(),
         provider,
         max_request_bytes: 1024 * 1024,
         context_window: Some(200_000),

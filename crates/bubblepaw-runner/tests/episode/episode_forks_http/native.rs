@@ -1,5 +1,5 @@
-//! Native forks keep a delegated main task's tools and use the already declared
-//! call_tool entrypoint for branch-local memory delivery, without wire schemas.
+//! Forks keep a delegated main task's tools and go out without wire schemas; the
+//! report is plain text, and a second tool call fails the fork.
 use super::*;
 use bubblepaw_core::JsonSchema;
 
@@ -51,37 +51,12 @@ pub(super) fn submit(target: &str, summary: &str) -> Value {
 }
 
 #[tokio::test]
-async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_only_memory()
--> Result<()> {
-    let list = "=== STILL APPLIES ===\n- keep the exact path (message 0)";
+async fn native_report_preserves_tools_and_prefix_without_schema() -> Result<()> {
     for structured in [false, true] {
         let text = "# Native memory\nExact evidence [source-t] [call-exact].\nOpen: repair";
-        let returned = if structured {
-            delivery(
-                "call_tool",
-                json!({
-                    "name":"submit_summary",
-                    "arguments":{
-                        "summary":text,
-                        "extra":true,
-                        "title":"ignored",
-                        "sort":"ignored",
-                        "still_applies":list,
-                    },
-                    "task":"ignored envelope extra",
-                }),
-            )
-        } else {
-            submit("submit_summary", text)
-        };
-        let expected = if structured {
-            format!("{text}\n\n{list}")
-        } else {
-            text.to_owned()
-        };
         let f = fixture(vec![
             reply("{\"done\":false}"),
-            returned,
+            reply(text),
             reply("{\"done\":true}"),
         ])
         .await?;
@@ -94,7 +69,7 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
             .summarize_fork(input(), fork(f.registry.clone(), parent.clone()))
             .await?;
         assert_eq!(result.title, "Native memory");
-        assert_eq!(result.summary, expected);
+        assert_eq!(result.summary, text);
         assert_eq!(result.usage.cache_read_tokens, 400);
         assert_eq!(serde_json::to_vec(&parent)?, before);
         f.registry
@@ -114,163 +89,46 @@ async fn native_summary_preserves_tools_and_prefix_without_schema_and_extracts_o
             serde_json::to_vec(&branch["messages"].as_array().unwrap()[..prefix.len()])?,
             serde_json::to_vec(prefix)?
         );
-        let numbers = branch["messages"][prefix.len()]["content"]
-            .as_str()
-            .unwrap();
-        assert!(
-            numbers.contains(
-                "Numbers of these messages:\n0 delegated task\n1 assistant: js\n2 result"
-            )
-        );
-        assert!(!branch["tools"].to_string().contains("submit_summary"));
         assert_eq!(&rows[2].1, main);
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn native_wrong_or_malformed_delivery_is_refused_once_before_correct_return() -> Result<()> {
-    let mut multiple = submit("submit_summary", "must not accept one of several calls");
-    let mut duplicate = multiple["choices"][0]["message"]["tool_calls"][0].clone();
-    duplicate["id"] = "branch-return-extra".into();
-    multiple["choices"][0]["message"]["tool_calls"]
-        .as_array_mut()
-        .unwrap()
-        .push(duplicate);
-    // A long summary often arrives with a quote that was not escaped.
-    let mut unreadable = submit("submit_summary", "memory");
-    unreadable["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
-        r#"{"name":"submit_summary","arguments":{"summary":"said "no" twice"}}"#.into();
-    let wrong = [
-        unreadable,
-        delivery("submit_result", json!({"done":true})),
-        delivery(
-            "call_tool",
-            json!({"name":"submit_result","arguments":{"done":true}}),
+async fn a_second_tool_call_fails_a_native_or_js_fork() -> Result<()> {
+    let mut with_schema = request();
+    with_schema.output_schema = Some(main_schema());
+    for (parent, returned) in [
+        (
+            native_request(true),
+            submit("submit_summary", "# Memory\nRecorded."),
         ),
-        delivery(
-            "js",
-            json!({"code":"await tools.submit_result({done:true})"}),
+        (
+            native_request(true),
+            delivery("submit_result", json!({"done":true})),
         ),
-        submit("submit_chapter", "wrong target"),
-        delivery(
-            "call_tool",
-            json!({"name":"submit_summary","arguments":{"summary":42}}),
+        (with_schema, delivery("submit_result", json!({"done":true}))),
+        (
+            request(),
+            delivery(
+                "js",
+                json!({"code":"await tools.submit_result({done:true})"}),
+            ),
         ),
-        delivery(
-            "call_tool",
-            json!({"name":"submit_summary","arguments":null}),
-        ),
-        multiple,
-    ];
-    for returned in wrong {
-        let text = "# Retry memory\nCorrect extracted summary.\nOpen: none";
-        let f = fixture(vec![returned, reply(text)]).await?;
-        let result = models(f.registry.clone(), None)?
-            .summarize_fork(input(), fork(f.registry.clone(), native_request(true)))
-            .await?;
-        assert_eq!(result.summary, text);
-        assert_eq!(result.usage.input_tokens, 1002);
-        let rows = f.wire.requests.lock().unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].1.get("response_format").is_none());
-        assert!(rows[1].1.get("response_format").is_none());
-        assert_eq!(rows[0].1["tools"], rows[1].1["tools"]);
-        let first = rows[0].1["messages"].as_array().unwrap();
-        let retry = rows[1].1["messages"].as_array().unwrap();
-        assert_eq!(&retry[..first.len()], first);
-        assert!(
-            retry.last().unwrap()["content"]
-                .as_str()
-                .unwrap()
-                .contains("Answer with the complete text")
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn native_wrong_target_exhausts_exactly_one_refusal_retry() -> Result<()> {
-    let wrong = submit("submit_chapter", "# Wrong target\nOpen: none");
-    let f = fixture(vec![wrong.clone(), wrong]).await?;
-    let error = models(f.registry.clone(), None)?
-        .summarize_fork(input(), fork(f.registry.clone(), native_request(true)))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("tool_call_returned"));
-    assert_eq!(decision_error_usage(&error).unwrap().input_tokens, 1002);
-    assert_eq!(f.wire.requests.lock().unwrap().len(), 2);
-    Ok(())
-}
-
-#[tokio::test]
-async fn js_fork_refuses_main_result_and_synthetic_memory_attempts_inside_js() -> Result<()> {
-    for code in [
-        "await tools.submit_result({done:true})",
-        "await tools.submit_summary({summary:'must not execute'})",
     ] {
-        let wrong = delivery("js", json!({"code":code}));
-        let f = fixture(vec![wrong, reply("# JS memory\nRecorded.\nOpen: none")]).await?;
-        let mut parent = request();
-        parent.output_schema = Some(main_schema());
-        let result = models(f.registry.clone(), None)?
-            .summarize_fork(input(), fork(f.registry.clone(), parent))
-            .await?;
-        assert_eq!(result.title, "JS memory");
-        assert_eq!(result.usage.input_tokens, 1002);
-        let rows = f.wire.requests.lock().unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(
-            rows.iter()
-                .all(|(_, body)| body.get("response_format").is_none())
-        );
-        assert_eq!(rows[0].1["tools"], rows[1].1["tools"]);
-        let initial = rows[0].1["messages"].as_array().unwrap();
-        let retried = rows[1].1["messages"].as_array().unwrap();
-        assert_eq!(&retried[..initial.len()], initial);
-        assert_eq!(
-            retried.last().unwrap()["content"],
-            "Error: No tools in this task, and nothing was saved. Answer with the complete text."
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn js_fork_refuses_reserved_submission_and_rejects_other_undeclared_tools() -> Result<()> {
-    for wrong in [
-        delivery("submit_result", json!({"done":true})),
-        delivery(
-            "call_tool",
-            json!({"name":"submit_result","arguments":{"done":true}}),
-        ),
-        submit("submit_summary", "# Wrong delivery\nOpen: none"),
-    ] {
-        let reserved =
-            wrong["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "submit_result";
-        let replies = if reserved {
-            vec![wrong.clone(), wrong]
-        } else {
-            vec![wrong]
-        };
-        let f = fixture(replies).await?;
-        let mut parent = request();
-        parent.output_schema = Some(main_schema());
+        let f = fixture(vec![returned.clone(), returned]).await?;
         let error = models(f.registry.clone(), None)?
             .summarize_fork(input(), fork(f.registry.clone(), parent))
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains(if reserved {
-            "tool_call_returned"
-        } else {
-            "returned an unavailable tool"
-        }));
+        assert!(
+            format!("{error:#}").contains("tool_call_returned"),
+            "{error:#}"
+        );
+        assert_eq!(decision_error_usage(&error).unwrap().input_tokens, 1002);
         let rows = f.wire.requests.lock().unwrap();
-        assert_eq!(rows.len(), if reserved { 2 } else { 1 });
-        if reserved {
-            assert_eq!(rows[0].1["tools"], rows[1].1["tools"]);
-        }
-        assert!(rows[0].1.get("response_format").is_none());
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].1.get("response_format").is_none());
     }
     Ok(())
 }
@@ -299,12 +157,8 @@ async fn native_and_js_plain_text_accept_legacy_schema_without_publishing_it() -
 }
 
 #[tokio::test]
-async fn synthetic_delivery_still_rejects_protocol_only_memory() -> Result<()> {
-    let f = fixture(vec![submit(
-        "submit_summary",
-        "# Memory\n<tool_call>execute</tool_call>",
-    )])
-    .await?;
+async fn a_report_of_protocol_markup_only_is_rejected() -> Result<()> {
+    let f = fixture(vec![reply("# Memory\n<tool_call>execute</tool_call>")]).await?;
     let error = models(f.registry.clone(), None)?
         .summarize_fork(input(), fork(f.registry.clone(), native_request(true)))
         .await

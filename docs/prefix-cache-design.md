@@ -332,24 +332,15 @@ parent's previous end, capped at the fork point), so the fork reads the block th
 parent wrote. It records nothing: the parent's lineage and every other lineage are
 unchanged, and the fork transcript is never merged into history or persisted.
 Tools (including any main-task `submit_result`) and tool choice stay the parent's, so the
-frozen prefix is unchanged. The appended control asks the model to answer with
-the memory itself as plain text without calling any tool, and lists the selected
-messages by number so the summary cites message numbers rather than wire
-positions or ids. A branch-local `submit_summary` call is still understood as a
-fallback (or `submit_chapter` for chapter memory); these synthetic targets are
-fork-local and never registered or advertised as real tools. The extracted
-summary string follows the existing memory validation and chapter `Related:`
-parsing. Providers receive no response schema; the main result contract is the
-stable `submit_result` input schema. Forks refuse `submit_result` without
-executing it, whether called directly, through `call_tool`, or inside JS.
-
-Every other declared tool call, malformed return or set of multiple calls gets an error
-result without execution and is retried once; a call whose arguments are not valid
-JSON counts as malformed. The refusal asks for the complete text as a plain answer,
-because a long summary is easy to escape wrongly inside call arguments. A second wrong call fails as `tool_call_returned` (`dispatch_fork` in
-`src/episode_models_fork.rs`). Usage covers both attempts, and the branch
-transcript is never merged into the main history.
-Undeclared tool names are rejected by the provider adapter before fork dispatch.
+frozen prefix is unchanged. The appended request asks the model to answer in plain
+text without calling any tool. Providers receive no response schema; the main result
+contract is the stable `submit_result` input schema. A fork executes no tool. The
+report fork answers a tool call with an error result and asks once more (the Claude Code
+extension fails the fork at the first call instead); a second call,
+and any call in the note fork, fails as `tool_call_returned` (`send_fork` and its
+callers in `src/episode_models_fork.rs`). The branch transcript is never merged into
+the main history. Undeclared tool names are rejected by the provider adapter
+before the reply reaches the fork.
 
 Byte equality holds for the content, not for the markers: the parent marks its
 frozen end, cold end, its own previous tail and its last block, while the fork
@@ -358,13 +349,15 @@ the prefix with markers removed and check the parent's last block is marked.
 
 Call sites:
 
-- **Summary fork** sends one user message, the summary request, after the cut
-  prefix instead of a tail reminder, and passes the real tiers. (The Claude Code
-  extension puts results its session does not hold yet into that same message.) That message has
-  Generated origin,
-  so it does not close the captured request's open tool loop: under the default
-  `tool_loop` reasoning replay the fork replays the same loop reasoning as the
-  main request and the wire prefix stays byte-identical.
+- **Report and note forks** of a compaction send one user message, their request, after
+  the forked prefix instead of a tail reminder, and pass the real tiers. The report's
+  prefix ends at the span end; the note's runs to the last complete message of the chat
+  (see [LCM contract](lcm-contract.md#fork-and-span-only-input)). (The Claude Code
+  extension puts results its session does not hold yet into that same message.) That
+  message has Generated origin, so it does not close the captured request's open tool
+  loop: under the default `tool_loop` reasoning replay the fork replays the same loop
+  reasoning as the main request and the wire prefix stays byte-identical.
+- **List and index updates** after a forked report stay fresh: they do not carry the chat.
 - **Chapter worker** forks the latest confirmed main capture cut at or extended
   to the chapter's last message (`SummarizingContext::chapter_fork`) with the
   chapter prompt and input as a `chapter_task` reminder, only when the first
@@ -378,7 +371,8 @@ A fresh side call is built with `ContextState::build_side` and is always
 declared, so its miss is never unexplained. The reason is explicit or derived
 from the parent's last request: `side_call_no_capture` (no parent or no confirmed
 capture), `side_call_other_model`, `side_call_settings` (reasoning effort or
-output limit differ), `side_call_episode_input` (explicit episode-only input) or
+output limit differ), `side_call_episode_input` (a request built without the chat:
+episode-only input, or a list or index update) or
 `side_call_unforked` (matches the parent but is not forked, for example a
 classical summary, or a chapter fork refused for an unsupported protocol or the
 byte limit). Dedicated decision APIs are unchanged.
@@ -479,7 +473,7 @@ stderr and, when tracing is on, to the trace as `cache_miss_unexplained` with
 other providers) and `likely_expired` (gap past the lifetime). Expiry
 prediction and UI are out of scope.
 
-Root requests finish in the runtime; fork lineages in `dispatch_fork`, deciders
+Root requests finish in the runtime; fork lineages in `send_fork`, deciders
 in `LlmDecisions::decide_using` and fresh side calls (summary, episode) in
 `EpisodeModels`, each with the response's usage and selected provider. Side
 calls log whether or not tracing is on: the registry attaches its usage store
@@ -528,7 +522,7 @@ be tested; a server cache hit is still best effort and must be measured.
 | Tools-off rounds | For ordinary runs, the first final-budget round keeps `tools` unchanged, queues the `tools_off` reminder and sends no tool-choice change. Only if the model still calls a tool does an enforcement round move definitions from `tools` to `disabled_tools`, keep them on the wire in order, and send the provider's tool choice off (`none`), declaring `tools_off_enforced`. Call parsing accepts only active tools. Required-result runs instead retain `submit_result` and its access wrappers after exhaustion; ordinary targets remain blocked. Missing-result reminders also leave declarations unchanged. | The reminder round is an `append` with the same declared set and tool choice. The enforcement round is a `frozen_change`, because the active/inactive split moves. Changing API `tool_choice` can lose reuse on the tested route (controlled fork below). Chat and Responses `tool_choice: none` is not measured yet. |
 | Execution modes and live tools | Native core declarations or the opt-in `js` declaration are persisted for the whole chat. Live tool publication updates dispatch and discovery. | Notices announce changes; apply refreshes the cold catalog. Declarations stay fixed; only the skill and memory-file prompt content may be rebound at apply. |
 | Chat reasoning replay | Default `tool_loop` remains configurable; the DeepSeek Flash free/Go worker models explicitly select `all`, matching their tool-use contract. | Preserve compatible native reasoning across completed turns and length continuations; retain adapter/model/route guards. |
-| Episode summaries | Default `summary_input = "auto"` (`"fork"` forces it) forks where the provider supports it and captures the final main request and appends branch-local system/user controls through the selected complete span boundary. The opening prompt, declarations and compatible native reasoning are preserved. | Same source route and provider generation; no branch tool dispatch or main mirror mutation. Span-only input remains explicit/configurable fallback with categorical diagnostics. |
+| Episode summaries | Default `summary_input = "auto"` (`"fork"` forces it) forks where the provider supports it and captures the final main request and appends one branch-local request: the report after the selected complete span boundary, the note after the end of the chat. The opening prompt, declarations and compatible native reasoning are preserved. | Same source route and provider generation; no branch tool dispatch or main mirror mutation. Span-only input remains explicit/configurable fallback with categorical diagnostics. |
 | Single-stage LCM | Compaction summarizes uncovered complete turns into immutable `ContextEpisode` spans and renders them in order (by turn, older ones shorter) into one `<harness kind="lcm_memory">` user message before the raw suffix. Stored summaries never change; the message is rendered anew at each compaction and stays byte-identical until the next. | Only one `<harness kind="lcm_memory">` prefix is maintained; a complete call/result boundary and advancing coverage are required. |
 | Native thinking at apply | Replay compatibility currently checks adapter/model/route; earlier live work proved that changing signed-thinking prefixes can cause rejection. | An apply boundary needs its own native-thinking qualification. Complete call/result groups alone do not prove that retained signed state remains valid under a changed earlier prefix. |
 | Provider fallback | Free-first routing records actual route provenance and sticks to the successful route per source session. Auxiliary retries stay within the actual candidate. Token admission considers the largest known rendered input across still-reachable alternatives. | Free and Go are separate cache domains. A resumed session with Go reasoning must not be sized only as a cold free-route request. |
@@ -590,30 +584,33 @@ Implemented for Chat in r6 and corrected by the 2026-10-19 contract; the
 Messages and Responses adapters and the Claude Code extension fork too
 (2026-11-10). Each maps the source IDs to its own wire positions (Chat: message
 index; Messages: `turn.block`, where adjacent user-role messages share a turn and
-the two controls become extra blocks of the last turn; Responses: input item index).
+the request becomes an extra block of the last turn; Responses: input item index).
 A Messages fork's cut block carries a cache breakpoint through the parent tier
 (`previous_len`), so it reads the main request's cache entry. The Claude Code extension forks the mirrored Claude Code session at the
 cut (`resume` + `forkSession` + `resumeSessionAt`, nothing persisted), so the fork
-reads the main session's cache; its positions are message ordinals and the two
-controls travel as one user message (see [providers](providers.md#summary-fork-over-the-extension-protocol)).
+reads the main session's cache; its positions are message ordinals and the request
+travels as one user message (see [providers](providers.md#summary-fork-over-the-extension-protocol)).
 A Responses fork
-appends two input items (a system item and a user item) to the same `input`;
-the ChatGPT-Codex subscription backend's acceptance of a system item in mid-input
-is checked only by the live test `provider_live_forks::codex_fork_reads_cache`.
+appends the request as an input item to the same `input`; the ChatGPT-Codex
+subscription backend is checked only by the live test
+`provider_live_forks::codex_fork_reads_cache`.
 `context.lcm.summary_input = "auto"` is the default: it forks when the captured
 route's provider supports summary forks and otherwise summarizes from episode
 input. `"fork"` requires the fork and fails on an unsupported provider;
 `"episode"` selects the earlier compact source method explicitly.
 The fork uses the captured main model/route and its generation settings, rather
 than migrating the request to another model in `roles.summary`. That role still
-controls the optional summary output allowance and configured repeats. Full-fork
+controls the optional summary output allowance and configured repeats, and runs the
+list and index updates. Full-fork
 route retries start from the captured successful main route and only its explicit
 provider fallbacks; every candidate retains the full-fork request shape.
 The semantic summary length target stays prompt guidance; it is not converted
 into a hard thinking-plus-answer output cap. With no explicit role override,
 the original main output setting (including no limit) is retained. Admission
 reserves that actual allowance, or configured `context.lcm.output_reserve_tokens`
-when no hard output limit exists.
+when no hard output limit exists. The note fork starts where that reserve is already
+used up, so with a known window it needs only twice the target its request states, and
+an output limit larger than the room left is sent as that room.
 
 The core observes the final logical request after admission, tool-surface and
 steering changes and before provider dispatch. The captured provider generation
@@ -641,7 +638,7 @@ the main serving prefix. Idle hidden-child cleanup waits for its final backgroun
 drain asynchronously before releasing the capture, preserving resumed captures.
 
 The branch leaves API tool choice and declarations unchanged. Its appended
-system control says tool execution is unavailable; returned tool calls are
+request asks for plain text; returned tool calls are
 rejected with their reported usage and never executed. Snapshot/cursor and fork
 control records never enter canonical main history. Fork dispatch bypasses main
 sticky-route/session-mirror mutation and uses the successful main fallback route.

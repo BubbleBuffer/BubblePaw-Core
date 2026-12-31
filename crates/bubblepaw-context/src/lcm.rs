@@ -13,13 +13,17 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 pub const DEFAULT_RAW_TAIL_TOKENS: usize = 32_000;
 
-pub use crate::lcm_prompt::{SUMMARY_PROMPT, render_summary_prompt};
+pub use crate::lcm_prompt::{
+    SUMMARY_PROMPT, render_note_prompt, render_record_prompt, render_report_prompt,
+    render_summary_prompt,
+};
 
 pub const HISTORY_RETRIEVAL_INSTRUCTION: &str = "Continue from this memory. It is shortened and covers only what came before the messages below, which are newer. It keeps the gist and pointers like [E3, messages 40-52], not every exact error, command, number or earlier version. When you need something about earlier work that is not stated here exactly, or two notes differ, open the episode or messages with history_read, or find them with history_search, before you answer or act on it. A file in the workspace does not tell you what the user said.";
 
-/// Follows the runtime inventory after an applied compaction, so the last thing
-/// the model reads is to go on and not a status line that invites a recap.
-pub const RESUME_AFTER_COMPACTION: &str = "The conversation was just summarized to save space. That is not the end of the task, and the messages after the summary are newer than it. Carry on with the user's latest request from where you were until it is finished. Do not stop to recap.";
+/// The last thing the model reads after an applied compaction. It says that there is
+/// room left: models tend to take a summary in the middle of large work as a sign
+/// that they are running out of it, and stop at a partial result.
+pub const RESUME_AFTER_COMPACTION: &str = "Older messages were folded into memory. You have a fresh context window ahead, and further summaries happen automatically if needed. Keep going through every remaining part until the whole request is finished; do not stop at a partial checkpoint unless the user asked for one.";
 
 /// Input policy for span summary calls.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

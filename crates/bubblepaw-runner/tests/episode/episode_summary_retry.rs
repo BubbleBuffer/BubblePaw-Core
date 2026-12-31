@@ -3,7 +3,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bubblepaw_core::{
     CancellationToken, Message, MessageOrigin, ModelRequest, ModelResponse, Provider,
-    ProviderError, ReasoningEffort, Role, StreamCallback, ToolCall, ToolDefinition, Usage,
+    ProviderError, ReasoningEffort, Role, StreamCallback, ToolDefinition, Usage,
 };
 use bubblepaw_runner::{
     episode_models::{
@@ -62,141 +62,6 @@ async fn fresh_summary_recovers_reasoning_only_once() -> Result<()> {
 }
 
 #[tokio::test]
-async fn shared_fork_recovery_preserves_main_prefix_and_bills_both_answers() -> Result<()> {
-    for (native, succeeds) in [(true, true), (false, false)] {
-        let final_response = if native && succeeds {
-            let mut result = response("");
-            result.tool_calls.push(ToolCall {
-                id: "memory-return".into(),
-                name: "call_tool".into(),
-                arguments: json!({"name": "submit_summary", "arguments": {"summary": SUMMARY}}),
-            });
-            result
-        } else {
-            response(if succeeds { SUMMARY } else { "" })
-        };
-        let (provider, models) = fixture(vec![response(""), final_response])?;
-        let captured = fork(provider.clone(), native);
-        let original = captured.request.clone();
-        let result = models
-            .summarize_fork(summary(), captured)
-            .await
-            .map(|r| (r.summary, r.usage));
-        if succeeds {
-            let (text, usage) = result?;
-            assert!(text.contains("The parser fix passed"));
-            assert_usage(&usage, 2);
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().contains("empty_output"), "{error:#}");
-            assert_usage(
-                ProviderError::of(&error).unwrap().usage.as_ref().unwrap(),
-                2,
-            );
-        }
-        let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_nudge(&requests[0], &requests[1]);
-        assert!(
-            requests[0].system_prompt == original.system_prompt
-                && requests[0].messages[..2] == original.messages
-        );
-        assert_eq!(
-            serde_json::to_value(&requests[0].tools)?,
-            serde_json::to_value(&original.tools)?
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn fork_empty_recovery_obeys_context_and_byte_admission_and_retains_usage() -> Result<()> {
-    for byte_limit in [false, true] {
-        let (provider, models) = fixture(vec![response("")])?;
-        let mut captured = fork(provider.clone(), false);
-        if byte_limit {
-            let (probe, probe_models) = fixture(vec![response(SUMMARY)])?;
-            probe_models
-                .summarize_fork(summary(), fork(probe.clone(), false))
-                .await?;
-            captured.max_request_bytes =
-                bubblepaw_core::prepared_request_bytes(&probe.requests.lock().unwrap()[0])?;
-        } else {
-            captured.context_window = Some(100);
-        }
-        let error = models
-            .summarize_fork(summary(), captured)
-            .await
-            .unwrap_err();
-        let tag = if byte_limit {
-            "request_byte_limit"
-        } else {
-            "context_window_limit"
-        };
-        assert!(error.to_string().contains(tag), "{error:#}");
-        assert_usage(
-            ProviderError::of(&error).unwrap().usage.as_ref().unwrap(),
-            1,
-        );
-        assert_eq!(provider.requests.lock().unwrap().len(), 1);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn fork_tool_refusal_and_empty_recovery_have_separate_single_retry_bounds() -> Result<()> {
-    let mut tool = response("");
-    tool.tool_calls.push(ToolCall {
-        id: "attempted-tool".into(),
-        name: "js".into(),
-        arguments: json!({"code":"throw 1"}),
-    });
-    for (empty_first, succeeds) in [(true, true), (false, false)] {
-        let replies = if empty_first {
-            vec![response(""), tool.clone(), response(SUMMARY)]
-        } else {
-            vec![tool.clone(), response(""), response("")]
-        };
-        let (provider, models) = fixture(replies)?;
-        let result = models
-            .summarize_fork(summary(), fork(provider.clone(), false))
-            .await;
-        if succeeds {
-            assert_usage(&result?.usage, 3);
-        } else {
-            let error = result.unwrap_err();
-            assert!(error.to_string().contains("empty_output"), "{error:#}");
-            assert_usage(
-                ProviderError::of(&error).unwrap().usage.as_ref().unwrap(),
-                3,
-            );
-        }
-        let requests = provider.requests.lock().unwrap();
-        let final_req = requests.last().unwrap();
-        let refusals: Vec<_> = final_req
-            .messages
-            .iter()
-            .filter(|m| m.role == Role::Tool)
-            .collect();
-        assert_eq!(requests.len(), 3);
-        assert_eq!(
-            final_req
-                .messages
-                .iter()
-                .filter(|m| m.text().starts_with(RETRY))
-                .count(),
-            1
-        );
-        assert!(
-            refusals.len() == 1
-                && refusals[0].is_error
-                && refusals[0].tool_call_id.as_deref() == Some("attempted-tool")
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn empty_output_includes_bounded_visible_reasoning_from_native_states() -> Result<()> {
     let reasoning = format!("{}DO_NOT_INCLUDE_TAIL", "猫".repeat(500));
     let states = [
@@ -230,10 +95,12 @@ async fn empty_output_includes_bounded_visible_reasoning_from_native_states() ->
         let preview = detail.split_once("reasoning preview: ").unwrap().1;
         assert!(preview.chars().count() == 500 && preview == "猫".repeat(500));
         assert!(!detail.contains("DO_NOT_INCLUDE_TAIL") && !detail.contains("OPAQUE_SIGNATURE"));
-        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        // A fork is one request; the fresh request nudges an empty reply once.
+        let calls = if as_fork { 1 } else { 2 };
+        assert_eq!(provider.requests.lock().unwrap().len(), calls);
         assert_usage(
             ProviderError::of(&error).unwrap().usage.as_ref().unwrap(),
-            2,
+            calls as u64,
         );
     }
     let mut reply = response("");
