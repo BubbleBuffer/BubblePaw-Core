@@ -78,6 +78,6 @@ The episodes that leave now, in full:
 @@ note
 Before the older part of this chat is folded out of context, write a short plain-text note (at most about {notes_tokens} tokens) for your next turn so you can pick up right where you are:
 - The files, interfaces, and exact names or values you plan to edit or add next, and any constraints they must satisfy.
-- What is already changed and verified, what still remains, and any open error.
+- What is already changed and verified, what still remains, what is still unverified or open to check in the code, and any open error.
 - Your immediate next step.
 Plain text only, no tool calls.

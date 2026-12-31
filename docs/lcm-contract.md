@@ -109,7 +109,9 @@ one reply. A compaction that forks sends up to four small requests instead
    `# `: text before that line is dropped and never stored, and a code fence around the
    report is removed. A reply that calls a tool gets an error result for each call and
    is asked once more; nothing is run. A second tool call, or a reply without such a
-   line, is a failed fork.
+   line, is a failed fork. Through the Claude Code extension the first tool call already
+   fails it: asked again there, the model wrote the report after 1 of 11 refused calls
+   (Haiku 5.5, 2026-12-31), so the fresh request takes over at once.
 2. **List and index.** Each is a fresh request of its own, without tools and without the
    chat. The list is asked only if the user typed in the span: its request holds the list
    so far, the typed messages in full and the report. The index is asked only if episodes

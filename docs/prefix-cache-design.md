@@ -335,7 +335,8 @@ Tools (including any main-task `submit_result`) and tool choice stay the parent'
 frozen prefix is unchanged. The appended request asks the model to answer in plain
 text without calling any tool. Providers receive no response schema; the main result
 contract is the stable `submit_result` input schema. A fork executes no tool. The
-report fork answers a tool call with an error result and asks once more; a second call,
+report fork answers a tool call with an error result and asks once more (the Claude Code
+extension fails the fork at the first call instead); a second call,
 and any call in the note fork, fails as `tool_call_returned` (`send_fork` and its
 callers in `src/episode_models_fork.rs`). The branch transcript is never merged into
 the main history. Undeclared tool names are rejected by the provider adapter
