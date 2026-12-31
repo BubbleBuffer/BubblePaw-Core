@@ -132,28 +132,16 @@ describe("a summary fork on the step engine", () => {
 		expect(run.content).toEqual([{ type: "tool_result", tool_use_id: "t1", content: "one", is_error: false }, { type: "text", text: control }]);
 	});
 
-	const call = { id: "toolu_x", name: "js", input: { code: "rm -rf /" } };
-	const usage = (output: number) => ({ input_tokens: 1, cache_read_input_tokens: 100, output_tokens: output });
-
-	test("a denied tool call gets one more turn, whose text alone is the reply", async () => {
-		const { provider, fake } = fixture([{ sessionId: "fork1", turns: [{ text: "Let me look first.", tools: [call], usage: usage(3) }, { text: "SUMMARY", usage: usage(7) }] }]);
-		const response = await provider.summaryFork(fork(history.slice(0, 4)), 1, () => {});
-		expect([response.text, response.tool_calls]).toEqual(["SUMMARY", []]);
-		expect(response.usage).toMatchObject({ input_tokens: 202, cache_read_tokens: 200, output_tokens: 10 });
+	test("a tool call in the fork's reply fails the call and runs nothing", async () => {
+		const { provider, fake } = fixture([{ sessionId: "fork1", turns: [{ tools: [{ id: "toolu_x", name: "js", input: { code: "rm -rf /" } }] }] }]);
+		const error = await provider.summaryFork(fork(history.slice(0, 4)), 1, () => {}).catch((e) => e);
+		expect(error).toBeInstanceOf(ProviderError);
+		expect(error.kind).toBe("fatal");
 		const [run] = fake.runs;
-		// Nothing ran: the call was answered by the permission hook's refusal.
-		expect(run.toolResults.map((r) => r.result)).toEqual([{ isError: true, content: [{ type: "text", text: "No tools in this task; answer in text." }] }]);
+		// Nothing answered the call but an error, and the SDK's permission hook refuses any call.
+		expect(run.toolResults.every((r) => r.result.isError)).toBe(true);
+		expect(await run.options.canUseTool("js", {})).toMatchObject({ behavior: "deny" });
 		expect(run.closed).toBe(true);
-	});
-
-	test("calling a tool again, or saying nothing after the refusal, fails the call", async () => {
-		for (const [name, second] of [["a second call", { tools: [{ ...call, id: "toolu_y" }] }], ["no text", {}]] as Array<[string, object]>) {
-			const { provider, fake } = fixture([{ sessionId: "fork1", turns: [{ tools: [call], usage: usage(3) }, { ...second, usage: usage(7) }] }]);
-			const error = await provider.summaryFork(fork(history.slice(0, 4)), 1, () => {}).catch((e) => e);
-			expect([error.kind, error.message], name).toEqual(["fatal", "the summary fork called a tool; none was run"]);
-			expect(error.usage, name).toMatchObject({ output_tokens: 10 });
-			expect(fake.runs[0].toolResults.every((r) => r.result.isError), name).toBe(true);
-		}
 	});
 
 	test("without a consistent cut it fails before starting any query, impossible only at a user message it does not show", async () => {

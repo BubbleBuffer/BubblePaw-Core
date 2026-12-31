@@ -163,20 +163,11 @@ export function fakeQuery(scripts: FakeScript[]) {
 					// Claude Code may run MCP calls one after another; do that, so a
 					// result delivered before its call is parked exercises the queue.
 					for (const tool of turn.tools) {
-						// As Claude Code does: a denied call never reaches the MCP server.
-						const verdict = await options.canUseTool?.(tool.name, tool.input);
-						const result = verdict?.behavior === "deny"
-							? { isError: true, content: [{ type: "text", text: verdict.message }] }
-							: await client.callTool({ name: tool.name, arguments: tool.input as any, _meta: { [TOOL_USE_ID_META]: tool.id } });
+						const result = await client.callTool({ name: tool.name, arguments: tool.input as any, _meta: { [TOOL_USE_ID_META]: tool.id } });
 						run.toolResults.push({ id: tool.id, result });
 						run.events.push(`result:${tool.id}`);
 					}
-					yield { type: "user", session_id: script.sessionId, message: { role: "user", content: turn.tools.map((t) => ({ type: "tool_result", tool_use_id: t.id })) } };
-					// The result messages count as a turn; past the limit the query ends.
-					if (n >= options.maxTurns) {
-						yield { type: "result", subtype: "error_max_turns", is_error: true, errors: [`Reached maximum number of turns (${options.maxTurns})`], session_id: script.sessionId };
-						return;
-					}
+					yield { type: "user", session_id: script.sessionId, message: { role: "user", content: [] } };
 				}
 			}
 			if (script.throwAfterTurns !== undefined) throw new Error(script.throwAfterTurns);
