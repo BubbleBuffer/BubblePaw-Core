@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { getSessionPath } from "cc-session-io";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { classify, classifyThrown, resetsAtIso } from "../src/errors.js";
 import { ParkingLot } from "../src/mcp-server.js";
 import { ClaudeCodeProvider, type StepLog } from "../src/provider.js";
 import { ProviderError } from "../src/types.js";
 import { fakeQuery } from "./fake-sdk.js";
-import { note, request, stored, tool, user } from "./helpers.js";
+import { assistant, note, request, stored, tool, user } from "./helpers.js";
 
 function setup(scripts: Parameters<typeof fakeQuery>[0]) {
 	const fake = fakeQuery(scripts);
@@ -121,6 +125,26 @@ describe("step engine with a fake Claude Code", () => {
 		expect(fake.runs[1].options.resume).toBe("rebuilt-2");
 		expect(fake.runs[1].prompt).toContain("Continue the task");
 		expect(steps.map((s) => [s.path, s.reason])).toEqual([["fresh", "no mirror"], ["rebuild", "new epoch"]]);
+	});
+
+	test("a rebuilt file that ends in a user record is resumed at that record", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "resume-at-"));
+		try {
+			const call = assistant("", [{ id: "toolu_1", name: "js", arguments: {} }]);
+			const ends: Array<[any[], boolean]> = [
+				[[user("go"), call, tool("toolu_1", "r")], true],
+				[[user("go"), assistant("done"), user("next")], false],
+			];
+			for (const [messages, atRecord] of ends) {
+				const fake = fakeQuery([{ sessionId: "cc1", turns: [{ text: "ok" }] }]);
+				await new ClaudeCodeProvider({ query: fake.fn, cwd: dir, claudeDir: dir }).step(request(messages), 1, () => {});
+				const { resume, resumeSessionAt } = fake.runs[0].options;
+				const last = JSON.parse(readFileSync(getSessionPath(resume, dir, dir), "utf8").trim().split("\n").at(-1)!);
+				expect(resumeSessionAt).toBe(atRecord ? last.uuid : undefined);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("non-streaming fallback message still returns its tool call", async () => {
