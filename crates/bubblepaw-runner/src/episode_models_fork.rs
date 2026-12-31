@@ -13,7 +13,13 @@ struct Task<'a> {
     text: String,
     /// As for `admission::admit_fork`.
     room_needed: Option<usize>,
+    /// A reply that calls a tool is refused and the model asked once more.
+    retry_tool_call: bool,
 }
+
+/// The tool result a fork's model gets when it calls a tool anyway.
+const TOOL_REFUSAL: &str =
+    "No tools in this task, and nothing was saved. Answer with the complete text.";
 
 /// One attempt at the report, from a fork cut at the span end.
 pub(super) async fn summarize_fork_attempt(
@@ -28,10 +34,11 @@ pub(super) async fn summarize_fork_attempt(
         kind,
         text: crate::lcm::render_report_prompt(prompt),
         room_needed: None,
+        retry_tool_call: true,
     };
     let (response, model, usage) = send_fork(models, &prompt.session_id, fork, route, task).await?;
     let reasoning = ProviderRegistry::reply_reasoning(&response);
-    let text = strip_fence(&response.text).to_owned();
+    let text = fork_report(&response.text).to_owned();
     let reason = if !response.tool_calls.is_empty() {
         Some("tool_call_returned")
     } else if !text.is_empty() && !text.starts_with("# ") {
@@ -77,6 +84,7 @@ pub(super) async fn note_fork_attempt(
         text: crate::lcm::render_note_prompt(prompt),
         // Twice the target the request states, because reasoning comes on top.
         room_needed: Some(2 * prompt.list_tokens),
+        retry_tool_call: false,
     };
     let (response, model, usage) =
         send_fork(models, &prompt.session_id, fork, &route, task).await?;
@@ -100,8 +108,10 @@ pub(super) async fn note_fork_attempt(
 }
 
 /// Send the parent prefix up to the fork's end message with the task after it.
-/// The fork keeps the parent's tools so the prefix stays byte-identical, and is
-/// measured against the prompt cache. Returns the reply, its model and its usage.
+/// The fork keeps the parent's tools so the prefix stays byte-identical. Where the
+/// task allows it, a tool call gets an error result and one more request. Each
+/// request is measured against the prompt cache. Returns the last reply, its model
+/// and the usage of every request.
 async fn send_fork(
     models: &HttpEpisodeModels,
     session_id: &str,
@@ -211,82 +221,151 @@ async fn send_fork(
         .collect::<Vec<_>>();
     // The request follows the parent prefix, with the parent's cold and
     // previous-tail breakpoints.
-    let sent =
+    let mut sent =
         models
             .context_route
             .fork(request, session_id, fork_point, "summary_fork", &cold, None);
-    // Summary forks use RequestKind::SummaryFork, so they never declare or
-    // cause a main-loop break.
-    let cache_pending = models.trace.as_ref().and_then(|_| {
-        let shape = fork.provider.wire_shape(&sent)?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let cache = models.context_route.cache();
-        cache.start(
-            &id,
-            session_id,
-            RequestKind::SummaryFork,
-            shape,
-            request_components(&sent),
-        );
-        Some((cache, id))
-    });
-    let sent_model = sent.model.clone();
-    let started = Instant::now();
-    let response = match fork.provider.branch(&sent.model) {
-        Some(branch) => branch.generate_branch(sent, CancellationToken::new()).await,
-        None => Err(anyhow!("Provider does not support isolated summary forks")),
-    };
-    let observed_usage = response
-        .as_ref()
-        .ok()
-        .and_then(|response| response.usage.clone())
-        .or_else(|| {
-            response
-                .as_ref()
-                .err()
-                .and_then(bubblepaw_core::ProviderError::of)
-                .and_then(|error| error.usage.clone())
+    let mut usage = Usage::default();
+    let mut retry = task.retry_tool_call;
+    loop {
+        // Summary forks use RequestKind::SummaryFork, so they never declare or
+        // cause a main-loop break.
+        let cache_pending = models.trace.as_ref().and_then(|_| {
+            let shape = fork.provider.wire_shape(&sent)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            let cache = models.context_route.cache();
+            cache.start(
+                &id,
+                session_id,
+                RequestKind::SummaryFork,
+                shape,
+                request_components(&sent),
+            );
+            Some((cache, id))
         });
-    let usage = observed_usage.clone().unwrap_or_default();
-    let selected_route = response
-        .as_ref()
-        .ok()
-        .and_then(ModelResponse::selected_route);
-    // Without usage there is nothing to attribute, so the pending entry is dropped.
-    let cache_outcome = cache_pending.and_then(|(cache, id)| match &observed_usage {
-        Some(usage) => cache.finish(&id, Some(usage), selected_route, true),
-        None => {
-            cache.abandon(&id);
-            None
-        }
-    });
-    models.context_route.finish(
-        session_id,
-        "summary_fork",
-        selected_route
-            .and_then(|route| route.split_once('/'))
-            .map_or("", |(provider, _)| provider),
-        &sent_model,
-        observed_usage.as_ref(),
-        response
+        let sent_model = sent.model.clone();
+        let again = retry.then(|| sent.clone());
+        let started = Instant::now();
+        let response = match fork.provider.branch(&sent.model) {
+            Some(branch) => branch.generate_branch(sent, CancellationToken::new()).await,
+            None => Err(anyhow!("Provider does not support isolated summary forks")),
+        };
+        let observed_usage = response
             .as_ref()
             .ok()
-            .and_then(bubblepaw_core::RequestLogRow::reported_breakpoints),
-    );
-    let answered = response
-        .as_ref()
-        .is_ok_and(|response| response.tool_calls.is_empty());
-    trace_call(
-        models.trace.as_ref(),
-        task.kind,
-        &model,
-        &usage,
-        started,
-        if answered { "ok" } else { "error" },
-        cache_outcome.as_ref().map(|outcome| outcome.metrics()),
-    );
-    let response = response.map_err(|error| with_episode_usage(error, usage.clone()))?;
-    Ok((response, model, usage))
+            .and_then(|response| response.usage.clone())
+            .or_else(|| {
+                response
+                    .as_ref()
+                    .err()
+                    .and_then(bubblepaw_core::ProviderError::of)
+                    .and_then(|error| error.usage.clone())
+            });
+        let this = observed_usage.clone().unwrap_or_default();
+        usage.add(&this);
+        let selected_route = response
+            .as_ref()
+            .ok()
+            .and_then(ModelResponse::selected_route);
+        // Without usage there is nothing to attribute, so the pending entry is dropped.
+        let cache_outcome = cache_pending.and_then(|(cache, id)| match &observed_usage {
+            Some(usage) => cache.finish(&id, Some(usage), selected_route, true),
+            None => {
+                cache.abandon(&id);
+                None
+            }
+        });
+        models.context_route.finish(
+            session_id,
+            "summary_fork",
+            selected_route
+                .and_then(|route| route.split_once('/'))
+                .map_or("", |(provider, _)| provider),
+            &sent_model,
+            observed_usage.as_ref(),
+            response
+                .as_ref()
+                .ok()
+                .and_then(bubblepaw_core::RequestLogRow::reported_breakpoints),
+        );
+        let answered = response
+            .as_ref()
+            .is_ok_and(|response| response.tool_calls.is_empty());
+        trace_call(
+            models.trace.as_ref(),
+            task.kind,
+            &model,
+            &this,
+            started,
+            if answered { "ok" } else { "error" },
+            cache_outcome.as_ref().map(|outcome| outcome.metrics()),
+        );
+        let response = response.map_err(|error| with_episode_usage(error, usage.clone()))?;
+        let Some(mut next) = again.filter(|_| !response.tool_calls.is_empty()) else {
+            return Ok((response, model, usage));
+        };
+        retry = false;
+        refuse_tool_calls(&mut next, session_id, response);
+        admission::admit_fork(models, fork, session_id, &mut next, task.room_needed)
+            .map_err(|error| with_episode_usage(error, usage.clone()))?;
+        sent = models
+            .context_route
+            .fork(next, session_id, fork_point, "summary_fork", &cold, None);
+    }
+}
+
+/// Answer every tool call with an error result, so the side transcript stays valid
+/// for the next request. Nothing is run.
+fn refuse_tool_calls(request: &mut ModelRequest, session: &str, response: ModelResponse) {
+    let message = |role, content: Vec<_>| Message {
+        id: String::new(),
+        session_id: session.to_owned(),
+        role,
+        origin: None,
+        content,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        provider_state: None,
+        is_error: false,
+        created_at: String::new(),
+        ..Default::default()
+    };
+    request.messages.push(Message {
+        tool_calls: response.tool_calls.clone(),
+        provider_state: response.provider_state,
+        ..message(
+            Role::Assistant,
+            bubblepaw_core::reply_blocks(&response.thinking, &response.text),
+        )
+    });
+    for call in response.tool_calls {
+        request.messages.push(Message {
+            tool_call_id: Some(call.id),
+            is_error: true,
+            ..message(
+                Role::Tool,
+                bubblepaw_core::text_blocks(TOOL_REFUSAL.to_owned()),
+            )
+        });
+    }
+}
+
+/// The report in a report fork's reply: from its first `# ` line, so a short
+/// lead-in is never stored, and without a code fence around it. A reply with no
+/// such line is returned whole.
+fn fork_report(reply: &str) -> &str {
+    let whole = strip_fence(reply);
+    let Some(at) = report_start(whole) else {
+        return whole;
+    };
+    // A fence opened on the line above the heading goes with the lead-in.
+    let above = whole[..at].trim_end().rfind('\n').map_or(0, |end| end + 1);
+    let unfenced = strip_fence(&whole[above..]);
+    if unfenced.starts_with("# ") {
+        unfenced
+    } else {
+        &whole[at..]
+    }
 }
 
 /// Where the report begins: at the first line that starts with `# `.

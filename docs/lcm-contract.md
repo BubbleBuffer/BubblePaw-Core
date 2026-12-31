@@ -105,8 +105,11 @@ one reply. A compaction that forks sends up to four small requests instead
 1. **Report.** A fork of the captured main prefix, cut right after the last message of
    the span, plus one host-generated user message asking for a short plain-text report
    that starts with a `# ` title and calls no tool. The message is sent as plain text,
-   without a `<harness>` wrapper. The reply counts when it starts with `# ` (a code
-   fence around it is removed) and calls no tool. Anything else is a failed fork.
+   without a `<harness>` wrapper. The reply counts when it has a line that starts with
+   `# `: text before that line is dropped and never stored, and a code fence around the
+   report is removed. A reply that calls a tool gets an error result for each call and
+   is asked once more; nothing is run. A second tool call, or a reply without such a
+   line, is a failed fork.
 2. **List and index.** Each is a fresh request of its own, without tools and without the
    chat. The list is asked only if the user typed in the span: its request holds the list
    so far, the typed messages in full and the report. The index is asked only if episodes

@@ -261,7 +261,14 @@ async fn http_episode_models_fork_uses_compact_control_and_records_summary_fork_
 async fn a_fork_reply_without_a_report_falls_back_to_the_fresh_conversation() -> Result<()> {
     for (reply, title) in [
         ("My notes stay with me.", "Fresh"),
-        ("My notes stay with me.\n# Report\nSecret rotated.", "Fresh"),
+        (
+            "My notes stay with me.\n# Report\nSecret rotated.",
+            "Report",
+        ),
+        (
+            "My notes stay with me.\n```markdown\n# Report\nSecret rotated.\n```",
+            "Report",
+        ),
         ("# Report\nSecret rotated.", "Report"),
         ("```markdown\n# Report\nSecret rotated.\n```", "Report"),
     ] {
@@ -311,6 +318,7 @@ async fn a_fork_reply_without_a_report_falls_back_to_the_fresh_conversation() ->
         assert_eq!(episodes.len(), 1, "{reply}");
         assert_eq!(episodes[0].title, title, "{reply}");
         assert!(!episodes[0].summary.contains("notes stay"), "{reply}");
+        assert!(!episodes[0].summary.contains("```"), "{reply}");
     }
     Ok(())
 }

@@ -334,10 +334,11 @@ unchanged, and the fork transcript is never merged into history or persisted.
 Tools (including any main-task `submit_result`) and tool choice stay the parent's, so the
 frozen prefix is unchanged. The appended request asks the model to answer in plain
 text without calling any tool. Providers receive no response schema; the main result
-contract is the stable `submit_result` input schema. A fork executes no tool and asks
-no second time: a reply with a tool call fails as `tool_call_returned` (`send_fork` and
-its callers in `src/episode_models_fork.rs`), and the branch transcript is never merged
-into the main history. Undeclared tool names are rejected by the provider adapter
+contract is the stable `submit_result` input schema. A fork executes no tool. The
+report fork answers a tool call with an error result and asks once more; a second call,
+and any call in the note fork, fails as `tool_call_returned` (`send_fork` and its
+callers in `src/episode_models_fork.rs`). The branch transcript is never merged into
+the main history. Undeclared tool names are rejected by the provider adapter
 before the reply reaches the fork.
 
 Byte equality holds for the content, not for the markers: the parent marks its

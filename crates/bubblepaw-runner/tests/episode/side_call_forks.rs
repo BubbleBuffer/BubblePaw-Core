@@ -280,14 +280,14 @@ async fn fresh_side_calls_declare_why_they_are_not_forks() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_returned_tool_call_fails_the_fork_without_a_second_request() -> Result<()> {
+async fn a_tool_call_in_the_note_fork_gets_no_second_request() -> Result<()> {
     let f = fixture()?;
     let parent = parent();
     f.parent(&parent);
     *f.provider.tool_calls.lock().unwrap() = 1;
     let error = f
         .models
-        .summarize_fork(summary(&f.session), f.fork(&parent, "m3"))
+        .note_fork(summary(&f.session), f.fork(&parent, "m3"))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("tool_call_returned") && f.requests().len() == 1);

@@ -1,5 +1,5 @@
 //! Forks keep a delegated main task's tools and go out without wire schemas; the
-//! report is plain text, and any tool call fails the fork.
+//! report is plain text, and a second tool call fails the fork.
 use super::*;
 use bubblepaw_core::JsonSchema;
 
@@ -95,7 +95,7 @@ async fn native_report_preserves_tools_and_prefix_without_schema() -> Result<()>
 }
 
 #[tokio::test]
-async fn any_tool_call_fails_a_native_or_js_fork_at_once() -> Result<()> {
+async fn a_second_tool_call_fails_a_native_or_js_fork() -> Result<()> {
     let mut with_schema = request();
     with_schema.output_schema = Some(main_schema());
     for (parent, returned) in [
@@ -116,7 +116,7 @@ async fn any_tool_call_fails_a_native_or_js_fork_at_once() -> Result<()> {
             ),
         ),
     ] {
-        let f = fixture(vec![returned]).await?;
+        let f = fixture(vec![returned.clone(), returned]).await?;
         let error = models(f.registry.clone(), None)?
             .summarize_fork(input(), fork(f.registry.clone(), parent))
             .await
@@ -125,10 +125,10 @@ async fn any_tool_call_fails_a_native_or_js_fork_at_once() -> Result<()> {
             format!("{error:#}").contains("tool_call_returned"),
             "{error:#}"
         );
-        assert_eq!(decision_error_usage(&error).unwrap().input_tokens, 501);
+        assert_eq!(decision_error_usage(&error).unwrap().input_tokens, 1002);
         let rows = f.wire.requests.lock().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].1.get("response_format").is_none());
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].1.get("response_format").is_none());
     }
     Ok(())
 }

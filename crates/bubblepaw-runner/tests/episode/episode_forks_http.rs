@@ -186,28 +186,33 @@ async fn fork_mapping_preserves_typed_generated_and_child_task_provenance() -> R
 }
 
 #[tokio::test]
-async fn a_returned_tool_call_fails_the_fork_at_once_and_is_billed() -> Result<()> {
+async fn a_tool_call_in_the_report_fork_is_refused_and_asked_once_more() -> Result<()> {
     let returned = json!({"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"new-call","type":"function","function":{"name":"js","arguments":"{\"code\":\"throw 1\"}"}}]}}],"usage":{"prompt_tokens":111,"completion_tokens":17,"prompt_tokens_details":{"cached_tokens":100,"cache_creation_tokens":7},"completion_tokens_details":{"reasoning_tokens":12}}});
-    let f = fixture(vec![returned]).await?;
-    let error = models(f.registry.clone(), None)?
+    let f = fixture(vec![returned, reply("# Memory\nRecorded.")]).await?;
+    let result = models(f.registry.clone(), None)?
         .summarize_fork(input(), fork(f.registry.clone(), request()))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("tool_call_returned"));
-    let u = decision_error_usage(&error).unwrap();
-    assert_eq!((u.input_tokens, u.output_tokens), (111, 17));
-    let pe = ProviderError::of(&error).unwrap();
-    assert!(!pe.published && pe.kind == ProviderErrorKind::Fatal);
-    let fu = pe.usage.as_ref().unwrap();
+        .await?;
+    assert_eq!(result.summary, "# Memory\nRecorded.");
+    let u = result.usage;
+    assert_eq!((u.input_tokens, u.output_tokens), (111 + 501, 17 + 23));
     assert_eq!(
-        (
-            fu.cache_read_tokens,
-            fu.cache_creation_tokens,
-            fu.reasoning_tokens
-        ),
-        (100, 7, Some(12))
+        (u.cache_read_tokens, u.cache_creation_tokens),
+        (100 + 400, 7)
     );
-    assert_eq!(f.wire.requests.lock().unwrap().len(), 1);
+    let rows = f.wire.requests.lock().unwrap();
+    assert_eq!(rows.len(), 2);
+    let first = rows[0].1["messages"].as_array().unwrap();
+    let second = rows[1].1["messages"].as_array().unwrap();
+    // The first request, the model's call and the refusal of it.
+    assert_eq!(second[..first.len()], first[..]);
+    assert_eq!(second.len(), first.len() + 2);
+    assert_eq!(second[first.len()]["tool_calls"][0]["id"], "new-call");
+    assert_eq!(second[first.len() + 1]["tool_call_id"], "new-call");
+    assert!(
+        second[first.len() + 1]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("No tools in this task"))
+    );
     Ok(())
 }
 
