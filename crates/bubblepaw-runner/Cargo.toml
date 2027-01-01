@@ -135,12 +135,12 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 sha2 = { version = "0.11", optional = true }
 regex = { version = "1", optional = true }
 ignore = { version = "0.4", optional = true }
-rquickjs = { version = "0.14", optional = true }
+rquickjs = { version = "0.15", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 tiktoken-rs = { version = "0.12", optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
-qrcode = { version = "0.14", default-features = false, optional = true }
+qrcode = { version = "0.15", default-features = false, optional = true }
 zeroize = "1.9"
 
 [dev-dependencies]
@@ -155,7 +155,7 @@ bubblepaw-runner = { path = ".", features = ["test-fixtures"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [lints]
 workspace = true
